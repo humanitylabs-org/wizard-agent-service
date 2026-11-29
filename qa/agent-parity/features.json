@@ -2758,6 +2758,7 @@
       "source_refs": [
         "wizard-ux/web/core/chats-inboxrows.js",
         "wizard-ux/web/core/chats-sent.js",
+        "wizard-ux/web/core/chats-listpaint.js",
         "wizard-ux/web/live-channels.js",
         "server/service.mjs"
       ],
@@ -2767,7 +2768,9 @@
         "wizard-ux/tests/chat-avatars.test.mjs",
         "wizard-ux/tests/qa-chat-avatars.cjs",
         "wizard-ux/tests/desktop-chats-switcher.test.mjs",
-        "wizard-ux/tests/qa-desktop-chats-switcher.cjs"
+        "wizard-ux/tests/qa-desktop-chats-switcher.cjs",
+        "wizard-ux/tests/filter-menu.test.mjs",
+        "wizard-ux/tests/qa-chats-filter-menu.cjs"
       ],
       "fixture": null,
       "policy_exemptions": []
