@@ -12,6 +12,7 @@
 import { existsSync, readFileSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { atomicStoreWrite, validAgentId } from './thread-reference.mjs'
+import { neverNeedsYou } from './status-never.mjs'
 
 export const TRACKER_TWEAK = 'wizard/thread-tracker'
 export const ITEM_STATES = new Set(['running', 'needs_you', 'done', 'blocked'])
@@ -95,9 +96,11 @@ export const countItems = (items, seenFor = item => item.seen_at >= item.updated
 }
 
 export class ThreadItemStore {
-  constructor(path = '', { now = () => Date.now() } = {}) {
+  // statusNever(agent): the states that agent may never set (issue 748); its needs_you items are kept as done.
+  constructor(path = '', { now = () => Date.now(), statusNever = () => new Set() } = {}) {
     this.path = path
     this.now = now
+    this.statusNever = statusNever
     this.data = empty()
     if (!path || !existsSync(path)) return
     try {
@@ -120,7 +123,8 @@ export class ThreadItemStore {
   /** One reply's items. The newest reply wins per id; the same reply read again only fills in its message id. */
   ingest(agent, thread, { items, at, messageId = null, tryIt = false }) {
     if (!validAgentId(agent || 'hermes') || !THREAD_ID.test(String(thread || ''))) return false
-    const valid = normalizeItems(items)
+    const never = neverNeedsYou(this.statusNever(agent || 'hermes'))
+    const valid = normalizeItems(items).map(item => never && item.state === 'needs_you' ? { ...item, state: 'done' } : item)
     const when = seconds(at)
     if (!valid.length || !when) return false
     const key = keyOf(agent, thread)
@@ -221,6 +225,34 @@ export class ThreadItemStore {
   }
 
   /** What the agent is told about this thread's tracker, so it reuses ids instead of inventing new ones. */
+  /** Issue 748, once per agent: items that agent marked needs_you before it was told never to are kept as done.
+   *  Returns how many items moved (0 when this agent was moved already). */
+  demoteNeedsYou(agent) {
+    if (!validAgentId(agent || '')) return 0
+    const done = this.data.status_never_done ??= []
+    if (done.includes(agent)) return 0
+    let moved = 0
+    for (const [key, thread] of Object.entries(this.data.threads)) {
+      if (!key.startsWith(`${agent}/`)) continue
+      for (const item of Object.values(thread.items || {})) {
+        if (item.state !== 'needs_you') continue
+        item.state = 'done'; delete item.try; moved++
+      }
+    }
+    done.push(agent)
+    this.#save()
+    return moved
+  }
+
+  /** Issue 748: this agent may use needs_you again, so a later return of the rule moves its items once more. */
+  forgetStatusNever(agent) {
+    const done = this.data.status_never_done
+    if (!Array.isArray(done) || !done.includes(agent)) return false
+    this.data.status_never_done = done.filter(id => id !== agent)
+    this.#save()
+    return true
+  }
+
   runNote(agent, thread) {
     const items = this.list(agent, thread).slice(0, 20).map(({ id, title, state }) => ({ id, title, state }))
     return items.length ? `Thread tracker, current asks in this thread (data): ${JSON.stringify(items)}` : ''

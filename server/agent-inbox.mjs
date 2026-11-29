@@ -15,6 +15,7 @@ import { dirname } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { atomicStoreWrite, validAgentId } from './thread-reference.mjs'
 import { normalizeStatus, parseStatusObject } from './thread-status.mjs'
+import { demoteStatus, neverNeedsYou } from './status-never.mjs'
 import { planSweep, composeCard, cardView, yesToAllTargets, DEFAULT_LINKS } from './agent-sweep.mjs'
 import { MAX_ATTENTION_VOTES, voteRow } from './attention-votes.mjs'
 
@@ -119,10 +120,12 @@ export function textForModel(record, { privateModel = false } = {}) {
 }
 
 export class AgentInboxStore {
-  constructor(path = '', { now = () => Date.now(), log = message => console.warn(message) } = {}) {
+  // statusNever(agent): the states that agent may never set (issue 748). Such an agent's lines never file needs_you.
+  constructor(path = '', { now = () => Date.now(), log = message => console.warn(message), statusNever = () => new Set() } = {}) {
     this.path = path
     this.now = now
     this.log = log
+    this.statusNever = statusNever
     this.data = { schema: 1, records: {}, check: null }
     if (!path || !existsSync(path)) return
     try {
@@ -140,6 +143,8 @@ export class AgentInboxStore {
         if (parsed.doors && typeof parsed.doors === 'object' && !Array.isArray(parsed.doors)) this.data.doors = parsed.doors
         // Result reader (issue 630): how many finished runs it filed, fell back on, and disagreed with a status line.
         if (parsed.reader && typeof parsed.reader === 'object' && !Array.isArray(parsed.reader)) this.data.reader = parsed.reader
+        // Issue 748: agents whose earlier needs_you records were moved to fyi once.
+        if (Array.isArray(parsed.status_never_done)) this.data.status_never_done = parsed.status_never_done
         // Attention votes (issue 746): the owner's Didn't need me / Should've notified me, newest first.
         if (Array.isArray(parsed.attention_votes)) this.data.attention_votes = parsed.attention_votes
       }
@@ -499,18 +504,26 @@ export class AgentInboxStore {
 
   #apply(record, status, raw, { final, continues }) {
     const answered = record.state === 'answered'
+    // Issue 748: an agent that may never mark a thread needs_you files its needs_you as fyi, never holds a task back
+    // with confirm, and files a check as a confirm ask (as the Smart inbox does), never as needs_you.
+    const never = neverNeedsYou(this.statusNever(record.agent || 'hermes'))
+    if (never) status = demoteStatus(status, this.statusNever(record.agent || 'hermes'))
     record.last_update = status.ask
     record.updated_at = this.now()
     // Each status line carries its own decision: an earlier line's recommendation and answer tokens never stick to a
     // later one. The deadline is the task's (often set at capture), so it stays unless a line names a new one.
     Object.assign(record, { recommendation: '', options: {}, default_option: null, confirm: false })
     withExtras(record, extrasOf(raw))
+    if (never) record.confirm = false
     // News from the worker: a stalled record is no longer failed (issue 607).
     const stalled = record.failed === true && Boolean(record.stale_at)
     delete record.failed
     // A line that asks the owner to confirm (send, book, buy, publish, delete) is never done: it waits on him.
     if (record.confirm === true && (status.state === 'done' || status.state === 'fyi')) status = { ...status, state: 'needs_you' }
-    if (status.state === 'needs_you' || status.state === 'check') {
+    if (never && status.state === 'check') {
+      record.state = 'new'; record.kind = 'confirm'; record.ask = status.ask
+      if (answered) { record.surfaced_count = 0; record.answer = null }
+    } else if (status.state === 'needs_you' || status.state === 'check') {
       record.state = 'new'; record.kind = 'needs_you'; record.ask = status.ask
       // A new question after an answer is a fresh ask: it starts its own sweep count.
       if (answered) { record.surfaced_count = 0; record.answer = null }
@@ -525,6 +538,32 @@ export class AgentInboxStore {
       record.state = 'new'; record.kind = 'fyi'
     } else if (record.state === 'stale') record.state = 'running' // news again
     else if (stalled) { record.state = 'running'; record.kind = 'note' } // a stalled task that sends progress runs again
+  }
+
+  /** Issue 748, once per agent: that agent's records waiting on the owner because of its own status line (not a failed
+   *  start or a stalled task) become fyi. Returns how many moved (0 when this agent was moved already). */
+  demoteNeedsYou(agent) {
+    if (!agent || agent === 'hermes') return 0
+    const done = this.data.status_never_done ??= []
+    if (done.includes(agent)) return 0
+    let moved = 0
+    for (const record of Object.values(this.data.records)) {
+      if (record.agent !== agent || record.kind !== 'needs_you' || record.failed === true || record.last_update === START_FAILED) continue
+      if (!['new', 'surfaced', 'parked'].includes(record.state)) continue
+      record.kind = 'fyi'; record.confirm = false; record.updated_at = this.now(); moved++
+    }
+    done.push(agent)
+    this.#save()
+    return moved
+  }
+
+  /** Issue 748: this agent may use needs_you again, so a later return of the rule moves its records once more. */
+  forgetStatusNever(agent) {
+    const done = this.data.status_never_done
+    if (!Array.isArray(done) || !done.includes(agent)) return false
+    this.data.status_never_done = done.filter(id => id !== agent)
+    this.#save()
+    return true
   }
 
   /** Running records with no update for 6 hours, or past their deadline, have stalled: they fail and wait on the
