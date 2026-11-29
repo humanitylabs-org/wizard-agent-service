@@ -3124,6 +3124,23 @@
       ],
       "fixture": null,
       "policy_exemptions": []
+    },
+    {
+      "id": "chats-open-row",
+      "description": "humanitylabs-org/wizard-ux issue 2126 (a bug fix, on for everyone): with a chat open beside the Chats list (the AI apps sidebar list and a Desks (Classic) Chats window's list pane), exactly the open thread's row is marked current (aria-current) and drawn with Messenger's selected look, the skin's accent at 16%, clearly stronger than hover and kept on hover; opening another thread moves the mark. The same shared row and the same mark for main, host-profile, container and restricted threads listed together; each opens with its own agent. Shell only: no Service, route or message change.",
+      "layer": "ux",
+      "how_to_test": "In wizard-ux run node --test tests/inbox-rows.test.mjs (the real shared row renderer: only the open thread carries aria-current) and the browser proof wizard-ux/tests/qa-chats-open-row.cjs (desktop 1440x960, Desks and AI apps, six skins dark and light, synthetic transport with a main agent plus a host-profile, container and restricted agent: the open row is the only one marked, at least 2x the hover contrast, equal to Messenger's accent-16% fill, for each kind, its messages read with its own agent; QA_EXPECT=broken with main's web confirms the old faint or missing mark). Synthetic evidence, not live box proof.",
+      "source_refs": [
+        "wizard-ux/web/core/chats-listpaint.js",
+        "wizard-ux/web/core/chats-inboxrows.js",
+        "wizard-ux/web/core/chats.css"
+      ],
+      "reference_tests": [
+        "wizard-ux/tests/inbox-rows.test.mjs",
+        "wizard-ux/tests/qa-chats-open-row.cjs"
+      ],
+      "fixture": null,
+      "policy_exemptions": []
     }
   ]
 }
