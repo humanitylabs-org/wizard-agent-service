@@ -70,7 +70,7 @@ import { APP_WAKE_CONTRACT, APP_WAKE_RUN_PREFIX, createWakeLedger, parseWakeEven
 import { AgentInboxStore, INBOX_RUN_PREFIX, CHECK_WINDOW_MS, DAILY_DOOR, START_FAILED, appDoor, recordApp } from './agent-inbox.mjs'
 import { SentLog } from './sent-log.mjs'
 import { isSweepPhrase, isScheduledSweep, withCardRow, WAITING_CAP, DONE_CAP } from './agent-sweep.mjs'
-import { createCatchUp, startsCatchUp, CATCH_UP_SENT_SWITCH } from './catch-up.mjs'
+import { createCatchUp, startsCatchUp } from './catch-up.mjs'
 import { AlertRulesFile, createAlertGate, privateRouter } from './agent-alerts.mjs'
 import { createWorkspaceStore } from './workspaces.mjs'
 import { replyRules, routeUtterance, dumpTitle, deadlineFrom } from './voice-router.mjs'
@@ -3213,10 +3213,6 @@ function buildWizardServer(options, lifetime) {
   // inbox behave exactly as before.
   const smartInboxSwitchOn = createChannelsSwitch({ id: SMART_INBOX_SWITCH, readLook: () => pages?.read('wizard-look', 'look.json')?.text, ttlMs: options.smartInboxTtlMs ?? 3000 })
   const smartInboxOn = () => channelPart(options.smartInbox, smartInboxSwitchOn)
-  // Catch me up clears Sent (issue 710): the owner's `wizard/catch-up-sent` switch in the Look file; WIZARD_CATCH_UP_SENT
-  // '1' forces it on, '0' off. Off: the catch-up, its tool and the Sent log behave exactly as before.
-  const catchUpSentSwitchOn = createChannelsSwitch({ id: CATCH_UP_SENT_SWITCH, readLook: () => pages?.read('wizard-look', 'look.json')?.text, ttlMs: options.catchUpSentTtlMs ?? 3000 })
-  const catchUpSentOn = () => channelPart(options.catchUpSent, catchUpSentSwitchOn)
   // Archive stays archived (wizard-ux issue 2063): the owner's `wizard/archive-hold` switch in the Look file;
   // WIZARD_ARCHIVE_HOLD '1' forces it on, '0' off. Off: a thread archived mid-run comes back with its reply (issue 1997).
   const archiveHoldSwitchOn = createChannelsSwitch({ id: ARCHIVE_HOLD_SWITCH, readLook: () => pages?.read('wizard-look', 'look.json')?.text, ttlMs: options.archiveHoldTtlMs ?? 3000 })
@@ -4796,8 +4792,9 @@ function buildWizardServer(options, lifetime) {
     },
     skipThreads: () => fixedChannelThreads(resolve(bridgeOsHome || wizardOsHome(), 'channels.sqlite'), MAIN_AGENT_ID),
     // Issue 710: the threads the Sent tab shows, any age (the Sent log's threads; with Smart inbox on, every other listed
-    // thread too), with what the shell keys off: archived, snoozed (unless he sent after the snooze), running.
-    sentOn: () => agentInboxOn() && catchUpSentOn(),
+    // thread too), with what the shell keys off: archived, snoozed (unless he sent after the snooze), running. On for
+    // everyone (the wizard/catch-up-sent switch was removed) wherever the agent inbox keeps the Sent log.
+    sentOn: () => agentInboxOn(),
     readSent: () => catchUpSentThreads(),
     readSession: async (id) => {
       try { const value = await hermesJson(`/api/sessions/${encodeURIComponent(id)}`); return value?.session ?? (value?.id ? value : null) }
@@ -7850,7 +7847,7 @@ function buildWizardServer(options, lifetime) {
             const typed = typedRoutingState()
             // Issue 710: a thread the catch-up archived while it was older than the chat listing has no list row the shell
             // can see archived, so its sends from before the clear are left out (until it is listed again, not archived).
-            const gone = catchUpSentOn() ? catchUp.cleared() : {}
+            const gone = catchUp.cleared()
             const back = id => canonicalSessionCache.sessions?.some?.(row => String(row?.id) === id && !row.archived)
             const rows = page.rows.filter(row => !(row.thread_id && Object.hasOwn(gone, row.thread_id) && (Number(row.at) || 0) <= gone[row.thread_id].at && !back(row.thread_id))).map(row => {
               const view = sentView(row), judged = typed.verdicts.get(row.id)

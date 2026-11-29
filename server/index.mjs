@@ -221,8 +221,6 @@ server = createWizardServer({
   autoTags: envChoice(process.env.WIZARD_AUTO_TAGS),
   // Smart inbox (issue 667): follows the owner's `wizard/smart-inbox` switch; '1' forces it on, '0' off.
   smartInbox: envChoice(process.env.WIZARD_SMART_INBOX),
-  // Catch me up clears Sent (issue 710): follows the owner's `wizard/catch-up-sent` switch; '1' forces it on, '0' off.
-  catchUpSent: envChoice(process.env.WIZARD_CATCH_UP_SENT),
   // Archive stays archived (wizard-ux issue 2063): follows the owner's `wizard/archive-hold` switch; '1' forces it on, '0' off.
   archiveHold: envChoice(process.env.WIZARD_ARCHIVE_HOLD),
   // Local app routes (wizard-app-manager issue 629): on for everyone; '0' turns them off on this box.

@@ -1,5 +1,5 @@
-// Issue 710: catch me up clears Sent (switch wizard/catch-up-sent, off by default). Every finished thread in Sent, any
-// age, is one count line in Clear all; "clear" archives them, "clear except N" keeps the named ones, running threads
+// Issue 710: catch me up clears Sent (on for everyone; the wizard/catch-up-sent switch was removed). Every finished
+// thread in Sent, any age, is one count line in Clear all; "clear" archives them, "clear except N" keeps the named ones, running threads
 // and threads waiting on the owner are never offered, and a revived thread comes back at the next catch-up.
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -48,7 +48,7 @@ function box(threads: Thread[], { on = true, smart = false } = {}) {
 
 const sentLine = (note: string) => note.slice(note.indexOf('Finished chats in Sent'), note.indexOf('Acting on his answer'))
 
-describe('catch me up clears Sent (switch on)', () => {
+describe('catch me up clears Sent (with the Sent log)', () => {
   it('offers the finished Sent threads aged 1, 8 and 30 days in one count line; clear archives exactly those; the running one stays', async () => {
     const b = box([
       { id: 'wizard_sent_1d', age: 1 * DAY, title: 'Synthetic flights' },
@@ -195,8 +195,8 @@ describe('catch me up clears Sent with Smart inbox on', () => {
   })
 })
 
-describe('switch off', () => {
-  it('the note, the tool and clear are exactly as before', async () => {
+describe('without a Sent log (no agent inbox)', () => {
+  it('the note, the tool and clear have no Sent part', async () => {
     const threads = [{ id: 'wizard_a', age: 2 * DAY }, { id: 'wizard_b', age: 9 * DAY }, { id: 'wizard_c', age: 40 * DAY }]
     const off = box(threads, { on: false })
     const { note, sent } = await off.catchUp.compose({ threadId: 'wizard_cu1' })
@@ -223,7 +223,7 @@ describe('switch off', () => {
     expect(strip((await offAgain.catchUp.compose({ threadId: 'wizard_cu9' })).note)).toBe(strip((await plain.compose({ threadId: 'wizard_cu9' })).note))
   })
 
-  it('switch on: the tool takes sent and keep', () => {
+  it('with the Sent log: the tool takes sent and keep', () => {
     const [tool] = box([]).catchUp.tools.list()
     expect(Object.keys(tool.inputSchema.properties)).toEqual(['action', 'chats', 'records', 'items', 'sent', 'keep'])
   })
