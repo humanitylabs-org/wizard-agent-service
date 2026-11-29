@@ -3107,6 +3107,23 @@
       ],
       "fixture": null,
       "policy_exemptions": []
+    },
+    {
+      "id": "chat-reply-card-swap",
+      "description": "humanitylabs-org/telegram issue 80 (switch wizard/reply-card-swap, off by default; it turns the One reply card on too): a long reply shows either its summary card or the full reply, never both. Folded, the card shows its state, the full summary, the one Mark done and Show more. Show more hides the card and shows the full reply with its reply buttons, attachments and app cards, ending in one row with the state, the one Mark done and Show less; Show less folds back to the card and brings it into view. Same on main, host-profile, container and restricted threads (the summary is the reply's own wizard_ask on every kind). Shell only: no Service, route or message change.",
+      "layer": "ux",
+      "how_to_test": "In wizard-ux run node --test tests/reply-card-swap.test.mjs (the real turnHtml and setSummaryOpen: folded and opened markup, done replies, no-summary replies unchanged, switch off byte-identical) and the browser proof wizard-ux/tests/qa-reply-card-swap.cjs (phone 412x915 and desktop Classic, Nebula and Grove, main, host-profile, container and restricted threads, synthetic transport: summary on screen 0 times while open, Show less below the reply, one Mark done, Show less brings the card back, Mark done from the end row; QA_SWITCH=off keeps today's card). Synthetic evidence, not live box proof.",
+      "source_refs": [
+        "wizard-ux/web/core/chats-attach.js",
+        "wizard-ux/web/core/chats-tracker.js",
+        "wizard-ux/web/tweaks/wizard/reply-card-swap/tweak.css"
+      ],
+      "reference_tests": [
+        "wizard-ux/tests/reply-card-swap.test.mjs",
+        "wizard-ux/tests/qa-reply-card-swap.cjs"
+      ],
+      "fixture": null,
+      "policy_exemptions": []
     }
   ]
 }
