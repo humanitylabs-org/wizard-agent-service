@@ -1216,6 +1216,70 @@ export const serverChecks = {
       assert.deepEqual([cloud.kind, cloud.last_update, cloud.classified_by, calls], ['result', 'Finished without a summary. Open it to read.', undefined, before], 'a non-private router: zero reader calls')
     } finally { await new Promise(r => fake.close(r)) }
   },
+  // Issue 746: attention votes (the shell's footer is wizard-ux issue 2112). Through this kind's Service routes: PUT,
+  // GET and DELETE /wizard/v1/attention-votes/<thread> on this kind's own thread (?agent= for a routed kind) round-trip
+  // one vote per turn with the thread's status copied in; unknown thread 404, bad vote 400; only reads reach the agent
+  // (no run, no session write) and the inbox record is unchanged; a needed vote then reaches the result reader's prompt
+  // (fake PRIVATE router on 127.0.0.1) after 10 newer not_needed votes.
+  'attention-votes': async s => {
+    const { createServer } = await import('node:http')
+    const json = (method, body) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    const thread = 'wizard_votes_parity'
+    const q = (extra = '') => { const parts = [s.kind === 'main' ? '' : `agent=${s.id}`, extra].filter(Boolean); return parts.length ? `?${parts.join('&')}` : '' }
+    const vote = (body, t = thread) => s.raw(`/wizard/v1/attention-votes/${t}${q()}`, json('PUT', body))
+    assert.equal((await s.request('/api/sessions', post({ id: thread, source: 'cron', hidden: false }))).status, 201)
+    s.sessions.get(thread).messages.push({ id: 901, role: 'assistant', timestamp: Date.now() / 1000 - 60,
+      content: 'Synthetic table booked for 8pm.\n[WIZARD_STATUS_V1]{"state":"done","ask":"Synthetic table booked"}[/WIZARD_STATUS_V1]' })
+    const made = await (await s.raw('/wizard/v1/agent-inbox', json('POST', { agent: s.id, thread_id: thread, title: 'Synthetic booking', ask: 'Synthetic booking ask 746' }))).json()
+    const recordBefore = (await (await s.raw(`/wizard/v1/agent-inbox/${made.record.id}`)).json()).record
+    const writes = () => s.seen.filter(r => r.method !== 'GET').length
+    const writesBefore = writes()
+    const first = await vote({ turn: '901', vote: 'not_needed', shown_in: 'inbox' })
+    assert.equal(first.status, 200)
+    const got = (await first.json()).vote
+    assert.deepEqual([got.vote, got.turn, got.attention_state, got.ask], ['not_needed', '901', 'done', 'Synthetic table booked'], 'the vote keeps the thread status of its turn')
+    assert.equal((await vote({ turn: '901', vote: 'needed', shown_in: 'sent' })).status, 200)
+    const listed = (await (await s.raw(`/wizard/v1/attention-votes/${thread}${q()}`)).json()).votes
+    assert.deepEqual(listed.map(v => [v.turn, v.vote]), [['901', 'needed']], 'a second vote on the same turn replaces the first')
+    assert.equal((await (await s.raw(`/wizard/v1/attention-votes/${thread}${q('turn=901')}`, { method: 'DELETE' })).json()).removed, true)
+    assert.deepEqual((await (await s.raw(`/wizard/v1/attention-votes/${thread}${q()}`)).json()).votes, [], 'DELETE takes it back')
+    assert.equal((await vote({ turn: '901', vote: 'needed' }, 'wizard_votes_unknown')).status, 404, 'unknown thread')
+    assert.equal((await vote({ turn: '901', vote: 'maybe' })).status, 400, 'bad vote')
+    assert.equal(writes(), writesBefore, 'only reads reached the agent: no run, no session write')
+    assert.deepEqual((await (await s.raw(`/wizard/v1/agent-inbox/${made.record.id}`)).json()).record, recordBefore, 'the inbox record is unchanged')
+    // Training: a needed vote stays in the reader's examples after 10 newer not_needed votes.
+    let last = null
+    const fake = createServer((req, res) => {
+      let body = ''
+      req.on('data', c => { body += c })
+      req.on('end', () => {
+        const parsed = JSON.parse(body)
+        let facts = null
+        try { facts = JSON.parse(parsed.messages?.[1]?.content) } catch { facts = null }
+        res.setHeader('Content-Type', 'application/json')
+        if (typeof facts?.final_reply_end !== 'string') { res.end(JSON.stringify({ choices: [{ message: { content: '{"route":"agent","summary":"x"}' } }] })); return }
+        last = parsed
+        res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ kind: 'result', urgent: false, ask: 'Synthetic result read' }) } }] }))
+      })
+    })
+    await new Promise(r => fake.listen(0, '127.0.0.1', r))
+    try {
+      const settingsPath = join(s.root, 'os', 'settings.json')
+      const current = existsSync(settingsPath) ? JSON.parse(readFileSync(settingsPath, 'utf8')) : {}
+      mkdirSync(dirname(settingsPath), { recursive: true })
+      writeFileSync(settingsPath, JSON.stringify({ ...current, fast_router: { endpoint: `http://127.0.0.1:${fake.address().port}/v1/chat/completions`, model: 'fixture-private' } }))
+      assert.equal((await vote({ turn: '901', vote: 'needed', shown_in: 'sent' })).status, 200)
+      for (let i = 0; i < 10; i++) { await new Promise(r => setTimeout(r, 2)); assert.equal((await vote({ turn: `nn-${i}`, vote: 'not_needed', shown_in: 'inbox' })).status, 200) }
+      assert.equal((await s.raw('/wizard/v1/agent-inbox', json('POST', { agent: s.id, thread_id: 'wizard_parity', title: 'Synthetic task 746', ask: 'Synthetic worker ask 746' }))).status, 201)
+      const run = await admit(s, { input: 'Synthetic worker turn 746' })
+      Object.assign([...s.runs.values()].at(-1), { status: 'completed', updated_at: Date.now() / 1000, output: 'A synthetic report finished.' })
+      for (let i = 0; i < 80 && !last; i++) { assert.equal((await s.request(`/v1/runs/${run.run_id}`)).status, 200); if (!last) await new Promise(r => setTimeout(r, 25)) }
+      assert.ok(last, 'the reader was asked')
+      const prompt = last.messages[0].content
+      assert.match(prompt, /stayed out of Inbox \(done\); the owner said it should have notified him\./u, 'the needed vote is in the prompt')
+      assert.match(prompt, /was put in Inbox \(done\); the owner said it didn't need him\./u, 'not_needed votes are too')
+    } finally { await new Promise(r => fake.close(r)) }
+  },
   // Issue 552: alert rules. Through this kind's Service routes: owner rules, rule hits reach Alerts, non-urgent events
   // wait for the sweep, a borderline event goes to a private fake model on a local port (decision logged), the two
   // feedback taps each add one example, and the 4th alert of the day collapses and flags the rules on the next card.

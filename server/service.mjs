@@ -69,6 +69,7 @@ import { statusNever, neverNeedsYou } from './status-never.mjs'
 import { ThreadItemStore, ingestHistory, trackerEnabled, expandReplyToInput, countItems, ITEMS_INSTRUCTIONS } from './thread-items.mjs'
 import { APP_WAKE_CONTRACT, APP_WAKE_RUN_PREFIX, createWakeLedger, parseWakeEvent, wakeTurnText } from './app-wake.mjs'
 import { AgentInboxStore, INBOX_RUN_PREFIX, CHECK_WINDOW_MS, DAILY_DOOR, START_FAILED, appDoor, recordApp } from './agent-inbox.mjs'
+import { readerExamplesFrom, voteInput, voteSnapshot, voteTurn, voteView } from './attention-votes.mjs'
 import { SentLog } from './sent-log.mjs'
 import { isSweepPhrase, isScheduledSweep, withCardRow, WAITING_CAP, DONE_CAP } from './agent-sweep.mjs'
 import { createCatchUp, startsCatchUp } from './catch-up.mjs'
@@ -4122,17 +4123,11 @@ function buildWizardServer(options, lifetime) {
   // removed): with a PRIVATE fast router set, a fixed private model reads each finished worker run and decides how it
   // is filed; the status line is a hint. No private router: every run is filed from its status line as before.
   // The owner's corrections, newest first: Not urgent / Should have alerted (issue 552) and Open / Send to inbox (1570).
+  // Attention votes (issue 746): Didn't need me / Should've notified me join them; the newest 3 needed votes always stay.
   const readerExamples = () => {
-    const out = []
-    try {
-      const rules = alertRules.read()
-      for (const e of rules.examples.not_urgent) out.push({ at: e.at || 0, text: `"${e.title || e.sender}" was filed as an alert; the owner said it was not urgent.` })
-      for (const e of rules.examples.should_alert) out.push({ at: e.at || 0, text: `"${e.title || e.sender}" waited for the sweep; the owner said it should have alerted.` })
-    } catch { /* no rules file: no alert examples */ }
-    for (const e of agentInbox.routeExamples(8)) {
-      out.push({ at: e.at || 0, text: e.wanted === 'agent' ? `"${e.utterance}" went to the background; the owner opened it, he wanted to see it now.` : `"${e.utterance}" was shown in Chats; the owner sent it to the inbox, it could wait.` })
-    }
-    return out.sort((a, b) => b.at - a.at).slice(0, 8)
+    let rules = null
+    try { rules = alertRules.read() } catch { /* no rules file: no alert examples */ }
+    return readerExamplesFrom({ alertExamples: rules?.examples, routeExamples: agentInbox.routeExamples(8), votes: agentInbox.attentionVotes() })
   }
   const resultReader = createResultReader({
     router: () => { try { return resolveFastRouter(readSettings(settingsPath).settings, router) } catch { return null } },
@@ -7831,6 +7826,78 @@ function buildWizardServer(options, lifetime) {
           }
         } catch (error) {
           sendJson(response, Number.isInteger(error?.status) ? error.status : 500, { error: error?.error || 'reply_action_failed', ...(error?.detail ? { detail: error.detail } : {}) })
+        }
+        return
+      }
+      // Attention votes (issue 746; the shell's footer is wizard-ux issue 2112): PUT /wizard/v1/attention-votes/<thread>
+      // {turn, vote: not_needed | needed, shown_in: inbox | sent} stores the owner's vote for that agent turn (one per
+      // turn, a second replaces it), DELETE ?turn=<id> takes it back, GET lists the thread's votes. A vote is feedback
+      // for the result reader only: it writes nothing but the vote (no archive, attention, Ready, read state, Sent row,
+      // route, message, run or notification). Owner only; agent inbox off: 404.
+      const voteRoute = /^\/wizard\/v1\/attention-votes\/([^/]+)$/u.exec(url.pathname)
+      if (voteRoute) {
+        if (!agentInboxOn()) { sendJson(response, 404, { error: 'not_found' }); return }
+        if (requireAccess && !await accessVerified(request, accessVerifier)) { sendJson(response, 403, { error: 'access_required' }); return }
+        if (isAgentIngress(request) || !ownerLike(principalOf(request))) { sendJson(response, 403, { error: 'owner_only' }); return }
+        const methods = ['GET', 'PUT', 'DELETE']
+        if (!methods.includes(request.method)) { sendJson(response, 405, { error: 'method_not_allowed' }, { Allow: methods.join(', ') }); return }
+        if (skinOriginRefused(request)) { sendJson(response, 403, { error: 'cross_origin_request' }); return }
+        let thread = ''
+        try { thread = decodeURIComponent(voteRoute[1]) } catch { thread = '' }
+        // ?agent=<id> for a routed agent's thread; the main agent is '' whether the shell names it ('hermes') or not.
+        const asked = url.searchParams.get('agent') || ''
+        const agent = asked && asked !== GATEWAY_MAIN_AGENT && asked !== MAIN_AGENT_ID ? asked : ''
+        if (!/^(?!\.{1,2}$)[A-Za-z0-9._:-]{1,180}$/u.test(thread) || (agent && !/^[a-z][a-z0-9-]{0,30}$/u.test(agent))
+          || hiddenSession(request, thread) || (agent && hiddenSession(request, `agent/${agent}/${thread}`))) { sendJson(response, 404, { error: 'not_found' }); return }
+        try {
+          let input = null
+          if (request.method === 'PUT') {
+            try { input = voteInput(JSON.parse((await readBoundedBody(request, 4096)).toString('utf8') || '{}')) }
+            catch (error) { sendJson(response, 400, { error: error?.code || 'invalid_request' }); return }
+          }
+          const turn = request.method === 'DELETE' ? voteTurn(url.searchParams.get('turn') || '') : ''
+          if (request.method === 'DELETE' && !turn) { sendJson(response, 400, { error: 'invalid_turn' }); return }
+          // The thread must exist: read through this service's own proxy, scoped to its agent (404 when it does not).
+          const scope = agent ? `agent=${encodeURIComponent(agent)}` : ''
+          const path = `${PROXY_PREFIX}/api/sessions/${encodeURIComponent(thread)}`
+          const read = await deliverySession(`${path}${scope ? `?${scope}` : ''}`)
+          if (read.status === 404) { sendJson(response, 404, { error: 'not_found' }); return }
+          if (!read.ok) { sendJson(response, 503, { error: 'thread_unavailable' }); return }
+          const row = read.payload?.session ?? read.payload
+          if (request.method === 'GET') {
+            sendJson(response, 200, { thread_id: thread, votes: agentInbox.attentionVotes(agent, thread).map(voteView) }, { 'Cache-Control': 'no-store' })
+          } else if (request.method === 'DELETE') {
+            const removed = agentInbox.deleteAttentionVote(agent, thread, turn)
+            sendJson(response, 200, { thread_id: thread, turn, removed }, { 'Cache-Control': 'no-store' })
+          } else {
+            // Snapshot the thread's status as it is now: the voted turn's own status line (else the latest agent
+            // turn's). Main: read from its history in full (state, ask, subject, title); a routed agent: from the shell's
+            // own history view (state and ask).
+            let attention = null
+            try {
+              if (!agent) {
+                const history = await hermesJson(`/api/sessions/${encodeURIComponent(thread)}/messages?order=latest&limit=100&offset=0&include_compacted=false`, {}, true)
+                const rows = sessionMessageRows(history)
+                const own = rows.find(m => m?.role === 'assistant' && String(m.id ?? '') === input.turn)
+                attention = own ? parseStatus(historyContentStrings(own.content ?? own.text ?? own.output).join('\n')) : null
+                if (!attention) {
+                  const messages = latestVisibleSessionMessages(history)
+                  attention = messages.status ?? (messages.latest?.role === 'assistant' ? statusBackfill.lookup(thread, messages.latestAssistantAt) : null)
+                }
+              } else {
+                const history = await deliverySession(`${path}/messages?order=latest&limit=100&offset=0&view=wizard&${scope}`)
+                const rows = history.ok ? sessionMessageRows(history.payload) : []
+                const said = rows.filter(m => m?.role === 'assistant' && typeof m.wizard_state === 'string')
+                const own = said.find(m => String(m.id ?? '') === input.turn) ?? said.sort((x, y) => Number(y.timestamp || 0) - Number(x.timestamp || 0))[0]
+                attention = own ? { state: own.wizard_state, ask: own.wizard_ask || '' } : null
+              }
+            } catch { attention = null }
+            const title = typeof row?.title === 'string' ? (agent ? row.title : threadTitleStore.plainTitle(thread, row.title)) : ''
+            const vote = agentInbox.putAttentionVote(agent, thread, input, voteSnapshot({ attention, title }))
+            sendJson(response, 200, { vote: voteView(vote) }, { 'Cache-Control': 'no-store' })
+          }
+        } catch {
+          sendJson(response, 500, { error: 'attention_vote_failed' })
         }
         return
       }

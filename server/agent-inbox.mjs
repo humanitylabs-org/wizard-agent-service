@@ -17,6 +17,7 @@ import { atomicStoreWrite, validAgentId } from './thread-reference.mjs'
 import { normalizeStatus, parseStatusObject } from './thread-status.mjs'
 import { demoteStatus, neverNeedsYou } from './status-never.mjs'
 import { planSweep, composeCard, cardView, yesToAllTargets, DEFAULT_LINKS } from './agent-sweep.mjs'
+import { MAX_ATTENTION_VOTES, voteRow } from './attention-votes.mjs'
 
 // Worker runs admitted by capture carry this idempotency-key prefix, so the nightly check can find finished worker
 // runs that have no record without reading the record first.
@@ -144,6 +145,8 @@ export class AgentInboxStore {
         if (parsed.reader && typeof parsed.reader === 'object' && !Array.isArray(parsed.reader)) this.data.reader = parsed.reader
         // Issue 748: agents whose earlier needs_you records were moved to fyi once.
         if (Array.isArray(parsed.status_never_done)) this.data.status_never_done = parsed.status_never_done
+        // Attention votes (issue 746): the owner's Didn't need me / Should've notified me, newest first.
+        if (Array.isArray(parsed.attention_votes)) this.data.attention_votes = parsed.attention_votes
       }
     } catch { /* an unreadable store starts empty; the original bytes stay on disk until the next write */ }
   }
@@ -161,6 +164,41 @@ export class AgentInboxStore {
     if (!this.path) return
     mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 })
     atomicStoreWrite(this.path, JSON.stringify(this.data))
+  }
+
+  // A write that changes no record (issue 746: a vote): the file as it is in memory, with no record pruning.
+  #write() {
+    if (!this.path) return
+    mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 })
+    atomicStoreWrite(this.path, JSON.stringify(this.data))
+  }
+
+  #votes() { return Array.isArray(this.data.attention_votes) ? this.data.attention_votes : [] }
+
+  /** Attention votes (issue 746): one vote per (agent, thread, turn); a second one replaces it. Touches only the
+   *  votes. `agent` is '' for the main agent's threads. */
+  putAttentionVote(agent, thread, input, snapshot = {}) {
+    if (!THREAD_ID.test(String(thread ?? ''))) throw Object.assign(new Error('invalid thread'), { status: 400 })
+    const row = { agent: agent || '', ...voteRow(thread, input, snapshot, this.now()) }
+    const rest = this.#votes().filter(v => !((v.agent || '') === row.agent && v.thread_id === thread && v.turn_id === row.turn_id))
+    this.data.attention_votes = [row, ...rest].slice(0, MAX_ATTENTION_VOTES)
+    this.#write()
+    return { ...row }
+  }
+
+  /** Take a vote back; true when there was one. */
+  deleteAttentionVote(agent, thread, turn) {
+    const votes = this.#votes()
+    const rest = votes.filter(v => !((v.agent || '') === (agent || '') && v.thread_id === thread && v.turn_id === turn))
+    if (rest.length === votes.length) return false
+    this.data.attention_votes = rest
+    this.#write()
+    return true
+  }
+
+  /** The votes, newest first: one thread's (of one agent), or every vote with no thread given. */
+  attentionVotes(agent = '', thread = '') {
+    return this.#votes().filter(v => !thread || ((v.agent || '') === (agent || '') && v.thread_id === thread)).map(v => ({ ...v }))
   }
 
   /** Capture: create the task's record in state `running` (before its worker starts). The same mail or ask
