@@ -3572,10 +3572,10 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     assert.ok(spoken.includes(PROMPT), 'a spoken "catch me up" (recording attached) starts the catch-up')
   },
   'catch-up-sent': async s => {
-    // Issue 710 (switch wizard/catch-up-sent in the Look file, off by default): with it on, "catch me up" on the main
-    // agent offers every finished thread in Sent, whatever its age, as one count line; "clear" (sent: true) archives
-    // exactly those, a running thread stays, and the Sent log leaves out the sends of a cleared thread older than the
-    // chat listing. Off: the note and the Sent log are as before. Routed agents never get a catch-up.
+    // Issue 710 (on for everyone, the wizard/catch-up-sent switch was removed): "catch me up" on the main agent offers
+    // every finished thread in Sent, whatever its age, as one count line; "clear" (sent: true) archives exactly those, a
+    // running thread stays, and the Sent log leaves out the sends of a cleared thread older than the chat listing. An
+    // old stored switch value (off) in the Look file changes nothing. Routed agents never get a catch-up.
     const look = on => { const dir = join(s.root, 'Pages', 'wizard-look'); mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'look.json'), JSON.stringify({ version: 1, skin: null, tweaks: { 'wizard/catch-up-sent': { on, at: Date.now() } } })) }
     const running = 'wizard_parity_sent_run'
     const settle = () => { for (const run of s.runs.values()) if (run.session_id !== running && ['running', 'queued'].includes(run.status)) Object.assign(run, { status: 'completed', output: 'Synthetic reply', updated_at: Date.now() / 1000 }) }
@@ -3591,7 +3591,7 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
       }
       assert.fail(`the turn in ${id} never reached the agent`)
     }
-    look(true)
+    look(false)
     if (s.id !== 'hermes') {
       const note = await turn('wizard_parity', 'catch me up')
       assert.ok(!note.includes('in Sent') && !note.includes('Reply clear or clear except N.'), 'a routed agent never runs the catch-up, Sent or not')
@@ -3610,13 +3610,7 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     await admit(s, { session_id: running, input: 'Synthetic keep going' })
     const finished = ['wizard_parity_sent_1d', 'wizard_parity_sent_8d', 'wizard_parity_sent_30d']
     const sentThreads = async () => new Set((await (await s.raw('/wizard/v1/sent?limit=200')).json()).rows.map(r => r.thread_id))
-    // Off: no Sent line, and the catch-up offers only the recent chat, as before.
-    look(false)
-    const off = await turn('wizard_parity_sent_cu0', 'catch me up')
-    assert.ok(off.includes('Reply clear or clear except N.') && !off.includes('in Sent') && !off.includes('"sent": true'), 'switch off: no Sent line')
-    assert.ok(off.includes('id wizard_parity_sent_1d |') && !off.includes('wizard_parity_sent_8d') && !off.includes('wizard_parity_sent_30d'), 'switch off: only the last 7 days')
-    // On.
-    look(true)
+    // On whatever the Look file says (it still holds an old off value).
     const on = await turn('wizard_parity_sent_cu1', 'catch me up')
     const line = on.slice(on.indexOf('Finished chats in Sent'), on.indexOf('Acting on his answer'))
     assert.ok(line.includes('ONE count line, "3 finished chats in Sent"'), `one count line for the three: ${line}`)
@@ -3633,9 +3627,6 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     // The Sent log: the 30-day thread (outside the chat listing) is left out; the running one is still there.
     const left = await sentThreads()
     assert.ok(!left.has('wizard_parity_sent_30d') && left.has(running), `Sent log rows after clear: ${[...left].join(', ')}`)
-    look(false)
-    await new Promise(r => setTimeout(r, 5))
-    assert.ok((await sentThreads()).has('wizard_parity_sent_30d'), 'switch off: the Sent log is as before')
   },
   'capability-registry': async s => {
     // Issue 463: agents find what the box already does (built-ins, host voice service, app jobs) before installing

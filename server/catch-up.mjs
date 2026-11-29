@@ -14,11 +14,12 @@
 // "not now" list. Both refuse until the owner has answered in that catch-up's thread, and only for what it showed,
 // so nothing is archived without his yes. Pull-only: nothing here is scheduled or pushed.
 //
-// Catch me up clears Sent (issue 710, switch wizard/catch-up-sent, off by default; James, 27 Nov 2026: "Sent becomes a
-// record of things you've sent to the agent that are either in progress or have been handled ... but will get cleared
-// when you do a catch me up"). On: every finished thread in Sent, whatever its age, is one count line in Clear all,
-// and "clear" (`sent: true`, `keep` for "clear except N") archives them the way Archive does. Running threads,
-// threads waiting on him, snoozed and archived ones are never offered. Off: nothing here changes.
+// Catch me up clears Sent (issue 710; on for everyone, the wizard/catch-up-sent switch was removed; James, 27 Nov 2026:
+// "Sent becomes a record of things you've sent to the agent that are either in progress or have been handled ... but
+// will get cleared when you do a catch me up"). Every finished thread in Sent, whatever its age, is one count line in
+// Clear all, and "clear" (`sent: true`, `keep` for "clear except N") archives them the way Archive does. Running
+// threads, threads waiting on him, snoozed and archived ones are never offered. Without a Sent log (no agent inbox,
+// `sentOn()` false) the catch-up has no Sent line.
 
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
@@ -28,7 +29,6 @@ import { parseStatus } from './thread-status.mjs'
 import { isSweepPhrase, WAITING_CAP, DONE_CAP } from './agent-sweep.mjs'
 
 export const CATCH_UP_TOOL = 'wizard_catch_up'
-export const CATCH_UP_SENT_SWITCH = 'wizard/catch-up-sent'
 export const CHAT_DAYS = 7
 export const CHAT_CAP = 15
 // At most this many chats are read per catch-up (newest first) to find the ones the note lists.

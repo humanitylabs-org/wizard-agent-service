@@ -37,7 +37,7 @@ const featureScenes = {
       id: `sent_${String(n + 1).padStart(24, '0')}`, idempotency_key: null, at: now - age, source: 'typed', agent: 'hermes', text: `Synthetic task ${thread}`, route: 'agent', decided_by: 'owner_words',
       rules_matched: ['typed'], model: '', tags: [], urgent: false, correction_id: null, thread_id: thread, record_id: null, run_key: `parity-sent-${n}`, routed_at: now - age }))
     writeFileSync(join(root, 'sent-log.json'), JSON.stringify({ schema: 1, rows, check: null }))
-    return { agentInboxStatePath: join(root, 'agent-inbox.json'), pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false, catchUpSentTtlMs: 0,
+    return { agentInboxStatePath: join(root, 'agent-inbox.json'), pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false,
       agentBridge: true, bridgeWriteSkills: false, mcpToken: 'parity-main-gateway', agentGatewayUrl: 'http://gateway/wizard/mcp' }
   }),
   'agent-inbox-move': kind => scene(kind, ({ root }) => ({ agentInboxStatePath: join(root, 'agent-inbox.json') })),
