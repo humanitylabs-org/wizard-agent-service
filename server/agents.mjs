@@ -12,6 +12,7 @@ import { request as httpRequest } from 'node:http'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { readSettings } from './wizard-os-settings.mjs'
 import { fetchAgentIngress } from './agent-ingress.mjs'
+import { demoteStatusResponse, neverNeedsYou, statusNever } from './status-never.mjs'
 import { migrateJson, atomicStoreWrite, threadKey, threadReference, validAgentId } from './thread-reference.mjs'
 
 export const AGENT_SCHEMA = 1
@@ -888,12 +889,16 @@ export function createAgentRegistry(options = {}) {
   }
 
   function fetchAgent(agent, path, init = {}) {
+    // Issue 748: an agent that may never mark a thread needs_you has its status lines demoted where they enter the
+    // Service, so every reader of its runs and history sees fyi (and done items) whatever the model wrote.
+    const never = statusNever(agent)
+    const demote = response => neverNeedsYou(never) && (init.method || 'GET') === 'GET' ? Promise.resolve(response).then(r => demoteStatusResponse(r, never)) : response
     if (restricted(agent)) {
       const socketPath = join(folder(agent.id), 'gateway', 'ingress.sock')
       if (agent.runtime.ingress_socket && agent.runtime.ingress_socket !== socketPath) throw new Error('agent ingress path mismatch')
-      return fetchAgentIngress(socketPath, path, init)
+      return demote(fetchAgentIngress(socketPath, path, init))
     }
-    return fetchImpl(`${upstream(agent)}${path}`, init)
+    return demote(fetchImpl(`${upstream(agent)}${path}`, init))
   }
 
   async function probe(agent, { fresh = false } = {}) {

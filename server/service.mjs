@@ -65,6 +65,7 @@ import { createCapabilities } from './capabilities.mjs'
 // wizard-ux issue 1437: the shell app whose skill is the generated interface manual (on for everyone).
 const INTERFACE_MANUAL_APPS = new Set(['wizard-ux'])
 import { createRouteTable, launcherPath as localLauncherPath, loopbackRequest, serveLocalAppRoute, upgradeLocalAppRoute } from './local-app-routes.mjs'
+import { statusNever, neverNeedsYou } from './status-never.mjs'
 import { ThreadItemStore, ingestHistory, trackerEnabled, expandReplyToInput, countItems, ITEMS_INSTRUCTIONS } from './thread-items.mjs'
 import { APP_WAKE_CONTRACT, APP_WAKE_RUN_PREFIX, createWakeLedger, parseWakeEvent, wakeTurnText } from './app-wake.mjs'
 import { AgentInboxStore, INBOX_RUN_PREFIX, CHECK_WINDOW_MS, DAILY_DOOR, START_FAILED, appDoor, recordApp } from './agent-inbox.mjs'
@@ -4059,7 +4060,20 @@ function buildWizardServer(options, lifetime) {
   const servedSubjects = new Map()
   const threadSeenStore = new ThreadSeenStore(options.threadSeenStatePath ? resolve(String(options.threadSeenStatePath)) : '')
   // Thread tracker (owner tweak, off by default): the per-thread ledger of asks, and the gate for telling agents about it.
-  const threadItems = new ThreadItemStore(options.threadItemsStatePath ? resolve(String(options.threadItemsStatePath)) : '')
+  // Issue 748: per-agent status limits (agent.json status.never; Philosopher never marks a thread needs_you). Read
+  // through a short cache: list projections and inbox filing ask for every row.
+  const statusNeverCache = new Map()
+  const statusNeverFor = agentId => {
+    const id = agentId || MAIN_AGENT_ID
+    if (id === MAIN_AGENT_ID || !agents) return statusNever(null)
+    const hit = statusNeverCache.get(id)
+    if (hit && Date.now() - hit.at < 5000) return hit.never
+    let never = statusNever(null)
+    try { never = statusNever(agents.read(id)) } catch { /* unknown agent: no limits */ }
+    statusNeverCache.set(id, { at: Date.now(), never })
+    return never
+  }
+  const threadItems = new ThreadItemStore(options.threadItemsStatePath ? resolve(String(options.threadItemsStatePath)) : '', { statusNever: statusNeverFor })
   let trackerRead = { at: 0, on: false }
   const trackerOn = () => {
     if (typeof options.threadTracker === 'boolean') return options.threadTracker
@@ -4076,7 +4090,16 @@ function buildWizardServer(options, lifetime) {
   const trackerNote = (agent, thread) => trackerFor(agent) ? [ITEMS_INSTRUCTIONS, threadItems.runNote(agent, thread)].filter(Boolean).join('\n') : ''
   // Agent inbox (issue 549): on for everyone (wizard-ux issue 1778, the wizard/agent-inbox switch is gone); only a box's
   // env WIZARD_AGENT_INBOX=0 turns it off. One record per background task, updated from every finished run on its thread.
-  const agentInbox = new AgentInboxStore(options.agentInboxStatePath ? resolve(String(options.agentInboxStatePath)) : '', { now: options.agentInboxNow ?? Date.now })
+  const agentInbox = new AgentInboxStore(options.agentInboxStatePath ? resolve(String(options.agentInboxStatePath)) : '', { now: options.agentInboxNow ?? Date.now, statusNever: statusNeverFor })
+  // Issue 748, once on upgrade: what an agent that may never mark needs_you filed before it was told so moves on.
+  // Thread rows are worked out on every read, so only the two stores keep old needs_you records.
+  try {
+    for (const agent of agents ? agents.list() : []) {
+      if (!neverNeedsYou(statusNever(agent))) continue
+      const items = threadItems.demoteNeedsYou(agent.id), inbox = agentInbox.demoteNeedsYou(agent.id)
+      if (items || inbox) console.warn(`[status-never] ${agent.id}: ${items} tracker items moved to done, ${inbox} inbox records moved to fyi`)
+    }
+  } catch (error) { console.warn(`[status-never] upgrade pass skipped: ${error?.message || error}`) }
   const agentInboxOn = () => channelOn(options.agentInbox)
   // Alert rules (issue 552, same switch): fixed rules, the owner's examples, then the fast private model decide which
   // candidate events reach Alerts; everything else waits for the sweep. The rules file sits next to the inbox store.

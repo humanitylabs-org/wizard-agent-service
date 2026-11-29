@@ -3791,6 +3791,40 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
       assert.ok(!JSON.stringify(item).includes('[WIZARD_STATUS_V1]'))
     }
   },
+  // Issue 748: Philosopher never marks a thread needs_you (agent.json status.never, Philosopher by default). The main
+  // agent keeps the full contract; a routed agent named Philosopher gets the contract without needs_you and its
+  // needs_you reply lists as fyi (same ask and subject); an explicit empty status.never gives it back.
+  'status-never-needs-you': async s => {
+    const agentFile = join(s.root, 'os', 'agents', 'parity-agent', 'agent.json')
+    const edit = change => { const agent = JSON.parse(readFileSync(agentFile, 'utf8')); change(agent); writeFileSync(agentFile, JSON.stringify(agent)) }
+    if (s.kind !== 'main') edit(agent => { agent.label = 'Philosopher' })
+    await admit(s, { input: 'Ask me one question and mark this thread needs you.' })
+    const words = (sent(s).instructions.match(/needs_you/gu) || []).length
+    if (s.kind === 'main') assert.ok(words > 1 && !sent(s).instructions.includes('This agent never marks a thread needs_you'), 'main keeps needs_you')
+    else {
+      assert.equal(words, 1, `${s.kind}: only the rule that forbids needs_you names it`)
+      assert.ok(sent(s).instructions.includes('This agent never marks a thread needs_you: end every final reply with done, fyi or check'))
+    }
+    const row = s.sessions.get('wizard_parity'); row.hidden = false
+    row.messages = [{ role: 'user', content: 'Ask me one question and mark this thread needs you.', timestamp: Date.now() / 1000 - 2 },
+      { role: 'assistant', content: `Which matters more to you?\n[WIZARD_STATUS_V1]${JSON.stringify({ state: 'needs_you', ask: 'Pick one synthetic option', subject: 'Parity QA', title: 'Parity · Status', items: [{ id: 'pick', title: 'Pick one', state: 'needs_you' }] })}[/WIZARD_STATUS_V1]`, timestamp: Date.now() / 1000 }]
+    const listed = async () => {
+      const r = await s.request('/api/sessions?view=list'); assert.equal(r.status, 200)
+      return (await r.json()).data.find(x => x.id === row.id)
+    }
+    const item = await listed()
+    assert.ok(item, `${s.kind}: row listed`)
+    assert.equal(item.attention.state, s.kind === 'main' ? 'needs_you' : 'fyi', `${s.kind}: list state`)
+    assert.equal(item.attention.ask, 'Pick one synthetic option')
+    assert.equal(item.attention.subject, 'Parity QA')
+    if (s.kind === 'main') return
+    // The history read through the Service never carries the ask as needs_you either.
+    const raw = await (await s.request('/api/sessions/wizard_parity/messages?order=oldest')).text()
+    assert.ok(raw.includes('Which matters more to you?') && !raw.includes('needs_you'), `${s.kind}: history read`)
+    // A per-agent setting, not a name: an explicit empty list gives Philosopher needs_you back.
+    edit(agent => { agent.status = { never: [] } })
+    assert.equal((await listed()).attention.state, 'needs_you', `${s.kind}: status.never [] wins over the default`)
+  },
   'automatic-titles': async s => {
     const row = s.sessions.get('wizard_parity'); row.hidden = false
     const add = title => row.messages.push({ role: 'assistant', content: `Synthetic answer\n[WIZARD_STATUS_V1] ${JSON.stringify({ state: 'done', ask: 'Synthetic outcome', title, subject: 'Parity QA' })}[/WIZARD_STATUS_V1]`, timestamp: Date.now() / 1000 + row.messages.length })

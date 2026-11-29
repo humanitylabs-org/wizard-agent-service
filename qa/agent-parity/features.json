@@ -1529,6 +1529,24 @@
       "policy_exemptions": []
     },
     {
+      "id": "status-never-needs-you",
+      "description": "Philosopher never marks a thread needs_you (per-agent status.never)",
+      "layer": "server",
+      "how_to_test": "Issue 748. Through each runtime's actual Service HTTP routes: name the routed agent Philosopher, admit a run and read the instructions the agent received (only the rule that forbids needs_you names it; done, fyi and check stay), then give the thread a needs_you reply with a needs_you item and list it: host-profile, container and restricted list fyi with the same ask and subject, the history read through the Service carries the demoted line, and agent.json status.never [] brings needs_you back; main keeps needs_you and its full contract. tests/status-never.test.ts covers the defaults, the rewrites against the live contracts, the agent inbox (needs_you files fyi, check files a confirm ask) and the tracker, and the once-only upgrade pass. Synthetic fixture evidence, not live-model acceptance.",
+      "source_refs": [
+        "server/status-never.mjs",
+        "server/agents.mjs",
+        "server/agents-http.mjs",
+        "server/agent-inbox.mjs",
+        "server/thread-items.mjs"
+      ],
+      "reference_tests": [
+        "tests/status-never.test.ts"
+      ],
+      "fixture": "status-never-needs-you",
+      "policy_exemptions": []
+    },
+    {
       "id": "finished-run-leaves-working",
       "description": "A thread leaves Working as soon as its run finishes, not when the cached listing expires",
       "layer": "server",

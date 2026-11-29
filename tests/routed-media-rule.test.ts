@@ -23,7 +23,7 @@ const routedVariants = {
 describe('routed agents get one file-sending rule', () => {
   it('the heavy relay builds its instructions from agentRunInstructions', () => {
     const relay = readFileSync(new URL('../server/agent-heavy-relay.mjs', import.meta.url), 'utf8')
-    expect(relay).toMatch(/instructions: \[withSmartInbox\(withAskMax\(agentRunInstructions\(/)
+    expect(relay).toMatch(/instructions: (?:withStatusNever\()?\[withSmartInbox\(withAskMax\(agentRunInstructions\(/)
   })
 
   for (const [name, text] of Object.entries(routedVariants)) {

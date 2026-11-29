@@ -28,6 +28,12 @@ overrides it). Code: `server/agent-inbox.mjs`.
   `failed`). Records stored as `stale` before this stay readable.
 - **Confirm:** a status line with `confirm: true` (the worker would send, book, buy, publish or delete) is never done:
   the record waits as `needs_you`. The background run note tells the worker to stop there.
+- **Agents that never use needs_you (issue 748):** for an agent whose `agent.json` has `status.never: ["needs_you"]`
+  (Philosopher has it by default when the key is absent; an explicit list, even `[]`, wins), `needs_you` files as
+  `fyi`, `confirm` is ignored, and `check` files as kind `confirm`, so none of its records wait as `needs_you`. Its
+  run and history reads are demoted where they enter the Service (`server/status-never.mjs`), its list rows and
+  tracker items follow the same rule, and its run instructions carry no `needs_you`. On the first start with this
+  rule, its stored `needs_you` records move to `fyi` and its tracker items to `done`, once (`status_never_done`).
 - **Nightly check** (scheduler tick, once a day): marks stale records and counts finished worker runs (queue runs
   whose idempotency key starts with `wizard-inbox-`, finished in the last 7 days) that have no record. The target is
   zero; a non-zero count is logged (`[agent-inbox] nightly check: ...`) and returned as `check` by the list route.
