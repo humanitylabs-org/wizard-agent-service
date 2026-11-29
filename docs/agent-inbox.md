@@ -43,7 +43,8 @@ wrong state. A fixed reader decides how each finished run on a linked record is 
   every run filed exactly as before. It covers every agent (main, standard, private) because the model is private.
 - **Reads (bounded):** agent and its kind, duration, ok / failed / killed, error text, owed background work, the
   status line as a hint, the last 4,000 characters of the final reply, and the owner's latest 8 corrections (Not
-  urgent / Should have alerted, Open / Send to inbox).
+  urgent / Should have alerted, Open / Send to inbox, attention votes; the newest 3 "Should've notified me" votes
+  always stay in, see below).
 - **Writes (strict JSON):** `kind` needs_you | result | fyi, `urgent`, `failed`, `ask` (capped at 140), `options` only
   on needs_you. It goes through the same mapping as a status line, so owed work, a `confirm` line and an answered
   record behave as before; `failed` marks a result failed; `urgent` raises the severity to `high`, and the alert gate
@@ -54,6 +55,34 @@ wrong state. A fixed reader decides how each finished run on a linked record is 
   reader filed shows `filed_by`.
 - **Failures:** invalid JSON, an HTTP error or a 20 s timeout file the run as today, logged. One read per finished run
   however often it is polled; a Service restart mid-read reads it again on the next poll.
+
+## Attention votes (issue 746; the shell's footer is wizard-ux issue 2112, switch `wizard/attention-votes`)
+
+At the end of a thread the owner can tap "Didn't need me" (Inbox) or "Should've notified me" (Sent). A vote is
+feedback, never an action. Code: `server/attention-votes.mjs`, store methods on `AgentInboxStore`.
+
+- `PUT /wizard/v1/attention-votes/<thread_id>[?agent=<id>]` `{turn: <last agent message id>, vote: not_needed | needed,
+  shown_in: inbox | sent}` -> `{ vote }`. One vote per (agent, thread, turn): the same PUT again is the same vote, the
+  other vote replaces it. `DELETE ...?turn=<id>` -> `{ thread_id, turn, removed }` takes it back. `GET` ->
+  `{ thread_id, votes }`, newest first, so every device can show `✓ Noted`. `agent` is left out (or `hermes`) for the
+  main agent's threads.
+- Errors: unknown thread (or a private agent's thread the caller may not open) 404, a bad `vote`, `shown_in` or
+  `turn` 400, other methods 405. Owner only, the same gate as `/wizard/v1/sent`; agent inbox off
+  (`WIZARD_AGENT_INBOX=0`): 404.
+- Stored as `attention_votes` in `agent-inbox.json` (newest 500): `agent, thread_id, turn_id, vote, shown_in,
+  attention_state, subject, title, ask, at`. The state, subject, title and ask are copied from the thread when he
+  votes (the voted turn's status line, else the latest one; `none` when it has none), so the example still means
+  something after the thread changes.
+- Must not interfere: a vote writes only `attention_votes` (that write never prunes records). It never touches the
+  thread's archived / hidden flag, its attention state, its Ready entry, read state, Sent rows or corrections,
+  routes or tracker items, and never posts a message, starts a run or sends a notification. Only reads reach the
+  agent. `tests/attention-votes.test.ts` compares the session list, the session, the Ready list, the Sent log and
+  the stored records before and after PUT and DELETE.
+- Training: each vote is one result-reader example, `"<title>" was put in Inbox (<state>); the owner said it didn't
+  need him.` or `"<title>" stayed out of Inbox (<state>); the owner said it should have notified him.` The window is
+  8 examples across all sources, newest first, except that the newest 3 `needed` votes always stay in (a missed
+  notification is the costly mistake). With no votes the window is exactly as before. No rules, thresholds or
+  Settings page.
 
 ## Smart inbox (issue 667, switch `wizard/smart-inbox`, off by default)
 
