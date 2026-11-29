@@ -519,6 +519,15 @@ export class AgentInboxStore {
     return moved
   }
 
+  /** Issue 748: this agent may use needs_you again, so a later return of the rule moves its records once more. */
+  forgetStatusNever(agent) {
+    const done = this.data.status_never_done
+    if (!Array.isArray(done) || !done.includes(agent)) return false
+    this.data.status_never_done = done.filter(id => id !== agent)
+    this.#save()
+    return true
+  }
+
   /** Running records with no update for 6 hours, or past their deadline, have stalled: they fail and wait on the
    *  owner in Inbox (issue 607: `state` new, `kind` needs_you, `failed` true). Returns their ids. */
   markStale(now = this.now()) {

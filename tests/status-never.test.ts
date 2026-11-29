@@ -115,6 +115,16 @@ describe('agent inbox and tracker never hold a Philosopher needs_you', () => {
     expect(new AgentInboxStore(join(root, 'inbox.json'), { statusNever: never }).demoteNeedsYou('philosopher')).toBe(0)
     expect(new ThreadItemStore(join(root, 'items.json'), { statusNever: never }).demoteNeedsYou('philosopher')).toBe(0)
     expect(JSON.parse(readFileSync(join(root, 'inbox.json'), 'utf8')).status_never_done).toEqual(['philosopher'])
+    // Allowed needs_you again (status.never []) and then limited again: the pass runs once more.
+    const again = new AgentInboxStore(join(root, 'inbox.json'), { statusNever: never })
+    again.capture({ agent: 'philosopher', thread_id: 'wizard_philosopher_3', title: 'Later task', utterance: 'Synthetic' } as any, { ready: true })
+    const allowed = new AgentInboxStore(join(root, 'inbox.json'))
+    allowed.noteRun('philosopher', 'wizard_philosopher_3', { id: 'r9', status: 'completed', output: marker(asking) })
+    expect(allowed.forgetStatusNever('philosopher')).toBe(true)
+    expect(allowed.forgetStatusNever('philosopher')).toBe(false)
+    expect(new AgentInboxStore(join(root, 'inbox.json'), { statusNever: never }).demoteNeedsYou('philosopher')).toBe(1)
+    expect(tracker.forgetStatusNever('philosopher')).toBe(true)
+    expect(tracker.demoteNeedsYou('philosopher')).toBe(0)
     // New items from Philosopher are kept as done.
     tracker.ingest('philosopher', 'wizard_philosopher_2', { items: [{ id: 'q', title: 'Answer one question', state: 'needs_you' }], at: 200 })
     expect(tracker.list('philosopher', 'wizard_philosopher_2').map((i: any) => i.state)).toEqual(['done'])

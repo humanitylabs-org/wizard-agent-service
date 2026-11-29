@@ -4095,7 +4095,8 @@ function buildWizardServer(options, lifetime) {
   // Thread rows are worked out on every read, so only the two stores keep old needs_you records.
   try {
     for (const agent of agents ? agents.list() : []) {
-      if (!neverNeedsYou(statusNever(agent))) continue
+      // An agent allowed needs_you again loses its mark, so the rule's return moves what it filed meanwhile.
+      if (!neverNeedsYou(statusNever(agent))) { threadItems.forgetStatusNever(agent.id); agentInbox.forgetStatusNever(agent.id); continue }
       const items = threadItems.demoteNeedsYou(agent.id), inbox = agentInbox.demoteNeedsYou(agent.id)
       if (items || inbox) console.warn(`[status-never] ${agent.id}: ${items} tracker items moved to done, ${inbox} inbox records moved to fyi`)
     }

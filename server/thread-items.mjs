@@ -244,6 +244,15 @@ export class ThreadItemStore {
     return moved
   }
 
+  /** Issue 748: this agent may use needs_you again, so a later return of the rule moves its items once more. */
+  forgetStatusNever(agent) {
+    const done = this.data.status_never_done
+    if (!Array.isArray(done) || !done.includes(agent)) return false
+    this.data.status_never_done = done.filter(id => id !== agent)
+    this.#save()
+    return true
+  }
+
   runNote(agent, thread) {
     const items = this.list(agent, thread).slice(0, 20).map(({ id, title, state }) => ({ id, title, state }))
     return items.length ? `Thread tracker, current asks in this thread (data): ${JSON.stringify(items)}` : ''
