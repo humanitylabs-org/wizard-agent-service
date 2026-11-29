@@ -3073,6 +3073,23 @@
       ],
       "fixture": "phone-chat-reply-notes",
       "policy_exemptions": []
+    },
+    {
+      "id": "chat-message-menu",
+      "description": "wizard-ux issue 2122 (switch wizard/message-menu, off by default): in an open thread only the time shows under a message; Copy, Share and Reply move into the message's own menu (long-press on touch, right-click with a mouse, the shared WosContextMenu). The menu lists exactly the buttons that message already has and a choice clicks that same button, so each agent kind keeps today's actions: main threads offer Copy, Share and Reply on replies and Reply on the owner's messages; routed host-profile, container and restricted threads offer Copy and Share on replies and no menu on the owner's messages. Reply buttons (WIZARD_BUTTONS), links, media and an existing selection keep their own press. Shell only: no Service, route or message change.",
+      "layer": "ux",
+      "how_to_test": "In wizard-ux run node --test tests/message-menu.test.mjs (the real msgMenu from core/chats-bind.js: which press opens which menu, a choice clicks that button, switch off / link / reply button / selection open nothing) and the browser proof wizard-ux/tests/qa-message-menu.cjs (phone touch long-press and desktop Classic right-click on main, host-profile, container and restricted threads, switch on and off, synthetic transport: the row under each message, Copy to the clipboard, Share sheet, Reply quote, Select text, Escape). Synthetic evidence, not live box proof.",
+      "source_refs": [
+        "wizard-ux/web/core/chats-bind.js",
+        "wizard-ux/web/core/sel-menu.js",
+        "wizard-ux/web/tweaks/wizard/message-menu/tweak.css"
+      ],
+      "reference_tests": [
+        "wizard-ux/tests/message-menu.test.mjs",
+        "wizard-ux/tests/qa-message-menu.cjs"
+      ],
+      "fixture": null,
+      "policy_exemptions": []
     }
   ]
 }
