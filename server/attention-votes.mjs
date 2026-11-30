@@ -50,6 +50,21 @@ export function voteRow(thread, { turn, vote, shown_in: shownIn }, snapshot, at)
 export const voteView = row => ({ ...(row.agent ? { agent: row.agent } : {}), thread_id: row.thread_id, turn: row.turn_id, vote: row.vote, shown_in: row.shown_in,
   attention_state: row.attention_state, subject: row.subject, title: row.title, ask: row.ask, at: row.at })
 
+/** The newest vote of each thread (wizard-ux issue 2182: a vote moves the thread between Inbox and Sent, so every
+ *  device's lists need it, not only the open thread's), newest first, at most `limit`. Only what the lists need. */
+export const LATEST_VOTES_LIMIT = 300
+export function latestVotes(rows = [], limit = LATEST_VOTES_LIMIT) {
+  const seen = new Set(), out = []
+  for (const row of [...rows].sort((a, b) => (b.at || 0) - (a.at || 0))) {
+    const key = `${row.agent || ''}\n${row.thread_id}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({ ...(row.agent ? { agent: row.agent } : {}), thread_id: row.thread_id, turn: row.turn_id, vote: row.vote, at: row.at })
+    if (out.length >= limit) break
+  }
+  return out
+}
+
 /** One vote as a reader example line. */
 export function voteExample(row) {
   const name = row.title || row.subject || row.ask || 'A thread'
