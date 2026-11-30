@@ -3182,6 +3182,21 @@
       "policy_exemptions": []
     },
     {
+      "id": "chat-selection-copy",
+      "description": "wizard-ux issue 2180 (a bug fix, on for everyone): copying part of a chat message (the selection menu's Copy, Share and Quote, and Cmd/Ctrl+C on words in a message) keeps list numbers and bullets: each selected item gets its own number from the message (its place in its list plus start) or a bullet, in text/plain and in text/html, through the same rich-copy cleanup as the message's own Copy (WosChat.selectionParts). Words inside one item copy as just those words; unselectable time/status lines between two messages stay out. Shell only and the same message markup for every agent kind: main, host-profile, container and restricted threads behave alike. No Service, route or message change.",
+      "layer": "ux",
+      "how_to_test": "In wizard-ux run node tests/selection-copy-lists.browser.cjs (real chat-kit.js Markdown + sel-menu.js + the shell CSS in Chromium on main, host-profile, container and restricted threads, phone and desktop: menu Copy text/plain and text/html, Share, Quote, Ctrl+C, a selection from item 2, a list starting at 5, bullets, words inside one item, bold kept, hidden text and the status line between two messages left out, a selection outside a message left to the browser). QA_EXPECT=broken against an older tree shows the numbers missing. Synthetic evidence, not live box proof.",
+      "source_refs": [
+        "wizard-ux/web/core/chat-kit.js",
+        "wizard-ux/web/core/sel-menu.js"
+      ],
+      "reference_tests": [
+        "wizard-ux/tests/selection-copy-lists.browser.cjs"
+      ],
+      "fixture": null,
+      "policy_exemptions": []
+    },
+    {
       "id": "chat-reply-card-swap",
       "description": "humanitylabs-org/telegram issue 80 (switch wizard/reply-card-swap, off by default; it turns the One reply card on too): a long reply shows either its summary card or the full reply, never both. Folded, the card shows its state, the full summary, the one Mark done and Show more. Show more hides the card and shows the full reply with its reply buttons, attachments and app cards, ending in one row with the state, the one Mark done and Show less; Show less folds back to the card and brings it into view. Same on main, host-profile, container and restricted threads (the summary is the reply's own wizard_ask on every kind). Shell only: no Service, route or message change.",
       "layer": "ux",
