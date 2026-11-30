@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AgentInboxStore } from '../server/agent-inbox.mjs'
-import { readerExamplesFrom, readerWindow, voteInput, voteSnapshot } from '../server/attention-votes.mjs'
+import { latestVotes, readerExamplesFrom, readerWindow, voteInput, voteSnapshot } from '../server/attention-votes.mjs'
 import { createWizardServer, listen } from '../server/service.mjs'
 import { scene, kinds, owner } from '../qa/agent-parity/fixture.mjs'
 
@@ -60,6 +60,24 @@ describe('the vote store', () => {
     store.putAttentionVote('', 'wizard_t1', { turn: 'm-2', vote: 'not_needed', shown_in: 'inbox' }, {})
     store.deleteAttentionVote('', 'wizard_t1', 'm-2')
     expect(JSON.parse(readFileSync(path, 'utf8')).records).toEqual(before)
+  })
+})
+
+describe('latest vote per thread (wizard-ux issue 2182)', () => {
+  it('one row per (agent, thread), its newest vote, newest first, only what the lists need, capped', () => {
+    const rows = [
+      { agent: '', thread_id: 't1', turn_id: 'm1', vote: 'not_needed', shown_in: 'inbox', title: 'secret title', at: 10 },
+      { agent: '', thread_id: 't1', turn_id: 'm3', vote: 'needed', shown_in: 'sent', at: 30 },
+      { agent: 'ops', thread_id: 't1', turn_id: 'x', vote: 'not_needed', shown_in: 'inbox', at: 20 },
+      { agent: '', thread_id: 't2', turn_id: 'm2', vote: 'not_needed', shown_in: 'inbox', at: 25 },
+    ]
+    expect(latestVotes(rows)).toEqual([
+      { thread_id: 't1', turn: 'm3', vote: 'needed', at: 30 },
+      { thread_id: 't2', turn: 'm2', vote: 'not_needed', at: 25 },
+      { agent: 'ops', thread_id: 't1', turn: 'x', vote: 'not_needed', at: 20 },
+    ])
+    expect(latestVotes(rows, 1)).toHaveLength(1)
+    expect(latestVotes([])).toEqual([])
   })
 })
 
@@ -143,6 +161,24 @@ describe('attention votes over HTTP', () => {
     expect(JSON.parse(readFileSync(join(d, 'agent-inbox.json'), 'utf8')).attention_votes).toEqual([])
   })
 
+  it('GET with no thread lists the newest vote of every thread (wizard-ux issue 2182); a take-back drops it; GET only', async () => {
+    const d = home(), { base, calls } = await start(d)
+    expect((await (await fetch(`${base}/wizard/v1/attention-votes`)).json())).toEqual({ votes: [] })
+    expect((await put(base, 'wizard_t1', { turn: 'm-1', vote: 'needed', shown_in: 'sent' })).status).toBe(200)
+    expect((await put(base, 'wizard_t1', { turn: 'm-2', vote: 'not_needed', shown_in: 'inbox' })).status).toBe(200)
+    const listed = await fetch(`${base}/wizard/v1/attention-votes`)
+    expect(listed.headers.get('cache-control')).toBe('no-store')
+    const { votes } = await listed.json()
+    expect(votes.map((v: any) => [v.thread_id, v.turn, v.vote])).toEqual([['wizard_t1', 'm-2', 'not_needed']])
+    expect(typeof votes[0].at).toBe('number')
+    expect((await fetch(`${base}/wizard/v1/attention-votes/wizard_t1?turn=m-2`, { method: 'DELETE' })).status).toBe(200)
+    expect((await (await fetch(`${base}/wizard/v1/attention-votes`)).json()).votes.map((v: any) => v.turn)).toEqual(['m-1'])
+    const writes = calls.filter(c => !c.startsWith('GET ')).length
+    expect((await fetch(`${base}/wizard/v1/attention-votes`, { method: 'POST' })).status).toBe(405)
+    expect((await fetch(`${base}/wizard/v1/attention-votes`, { method: 'DELETE' })).status).toBe(405)
+    expect(calls.filter(c => !c.startsWith('GET ')).length).toBe(writes)
+  })
+
   it('unknown thread 404, bad vote 400, bad turn 400, other methods 405', async () => {
     const d = home(), { base } = await start(d)
     expect((await put(base, 'wizard_nope', { turn: 'm-2', vote: 'needed' })).status).toBe(404)
@@ -157,8 +193,10 @@ describe('attention votes over HTTP', () => {
     const d = home(), { base } = await start(d, { requireAccess: true, accessVerifier: async () => false })
     expect((await put(base, 'wizard_t1', { turn: 'm-2', vote: 'needed' })).status).toBe(403)
     expect((await fetch(`${base}/wizard/v1/attention-votes/wizard_t1`)).status).toBe(403)
+    expect((await fetch(`${base}/wizard/v1/attention-votes`)).status).toBe(403)
     const off = await start(home(), { agentInbox: false })
     expect((await put(off.base, 'wizard_t1', { turn: 'm-2', vote: 'needed' })).status).toBe(404)
+    expect((await fetch(`${off.base}/wizard/v1/attention-votes`)).status).toBe(404)
   })
 
   it('a vote changes nothing else: the session, its Ready entry, the Sent log and the inbox records are equal before and after PUT and DELETE', async () => {

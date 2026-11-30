@@ -69,7 +69,7 @@ import { statusNever, neverNeedsYou } from './status-never.mjs'
 import { ThreadItemStore, ingestHistory, trackerEnabled, expandReplyToInput, countItems, ITEMS_INSTRUCTIONS } from './thread-items.mjs'
 import { APP_WAKE_CONTRACT, APP_WAKE_RUN_PREFIX, createWakeLedger, parseWakeEvent, wakeTurnText } from './app-wake.mjs'
 import { AgentInboxStore, INBOX_RUN_PREFIX, CHECK_WINDOW_MS, DAILY_DOOR, START_FAILED, appDoor, recordApp } from './agent-inbox.mjs'
-import { readerExamplesFrom, voteInput, voteSnapshot, voteTurn, voteView } from './attention-votes.mjs'
+import { latestVotes, readerExamplesFrom, voteInput, voteSnapshot, voteTurn, voteView } from './attention-votes.mjs'
 import { SentLog } from './sent-log.mjs'
 import { isSweepPhrase, isScheduledSweep, withCardRow, WAITING_CAP, DONE_CAP } from './agent-sweep.mjs'
 import { createCatchUp, startsCatchUp } from './catch-up.mjs'
@@ -7851,6 +7851,18 @@ function buildWizardServer(options, lifetime) {
         } catch (error) {
           sendJson(response, Number.isInteger(error?.status) ? error.status : 500, { error: error?.error || 'reply_action_failed', ...(error?.detail ? { detail: error.detail } : {}) })
         }
+        return
+      }
+      // GET /wizard/v1/attention-votes (no thread, wizard-ux issue 2182): the newest vote of every thread, so the shell's
+      // lists can put a voted thread where the owner said it belongs on every device. Read only; same gates.
+      if (url.pathname === '/wizard/v1/attention-votes') {
+        if (!agentInboxOn()) { sendJson(response, 404, { error: 'not_found' }); return }
+        if (requireAccess && !await accessVerified(request, accessVerifier)) { sendJson(response, 403, { error: 'access_required' }); return }
+        if (isAgentIngress(request) || !ownerLike(principalOf(request))) { sendJson(response, 403, { error: 'owner_only' }); return }
+        if (request.method !== 'GET') { sendJson(response, 405, { error: 'method_not_allowed' }, { Allow: 'GET' }); return }
+        if (skinOriginRefused(request)) { sendJson(response, 403, { error: 'cross_origin_request' }); return }
+        const votes = latestVotes(agentInbox.attentionVotes()).filter(v => !hiddenSession(request, v.thread_id) && !(v.agent && hiddenSession(request, `agent/${v.agent}/${v.thread_id}`)))
+        sendJson(response, 200, { votes }, { 'Cache-Control': 'no-store' })
         return
       }
       // Attention votes (issue 746; the shell's footer is wizard-ux issue 2112): PUT /wizard/v1/attention-votes/<thread>
