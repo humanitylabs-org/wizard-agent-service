@@ -20,6 +20,12 @@ arrays at the root, wrong types and invalid values are rejected (400). Send
 - `workingOrder`: optional `alphabetical`, `newest` or `oldest`. When absent the shell defaults to A to Z; independent of Ready.
 - `phoneSlot`: optional app id (letters, digits, `.`, `_`, `-`, up to 80) or `''`: the app pinned to the phone bar's Messenger slot (wizard-ux#1929, switch `wizard/phone-sections`). `''` = back to Messenger. When absent each phone keeps its own copy.
 - `readyOrder`: `newest`, `oldest`, `priority` or `subject`. Default: `newest`.
+- `replyShortcuts`: optional list (at most 30) of `{id,label,text}`: the owner's reply shortcuts under the text
+  selection menu (wizard-ux#2186, switch `wizard/reply-shortcuts`). `id` is lowercase letters, digits and `-` (up to
+  40), `label` 1-24 and `text` 1-500 characters without control characters, ids unique. When absent the shell shows its
+  defaults; the first edit stores them (see `seed` below).
+- `saveTo`: optional installed app id or `''`: where the selection menu's Save sends the selected words
+  (wizard-ux#2186). When absent the shell uses the first installed app that answers `wizard.saved-text/1`.
 - `replySummary`: optional `{on,start?,length?}` for the shell's short-answer view. `on` is boolean;
   `start` is `collapsed` or `expanded`; `length` is `line`, `sentences` or `paragraph`. Unknown nested
   keys are rejected. Absent stays absent: reopening the view reads the box before saving its choice.
@@ -71,6 +77,13 @@ synchronous read/merge/atomic rename as PUT and answers with the full preference
   of `after` (optional: those before it, nearest first) still listed, else last; no-op when the app is no
   longer a Favorite. With both neighbours a resent batch lands it in the same place. Services from before these operations answer them with 400; the shell then replays
   them onto a fresh read, as for 405.
+- Reply shortcuts (wizard-ux issue 2186). The shell's defaults are not stored until the first edit, so every edit
+  starts with `{"op":"seed","key":"replyShortcuts","items":[…]}`: it fills an absent list and is a no-op once one is
+  stored, so it never replaces another device's edits. Then `{"op":"add","key":"replyShortcuts","item":{id,label,text}}`
+  (no-op for a known id or a full list), `{"op":"remove","key":"replyShortcuts","item":"<id>"}`,
+  `{"op":"set","key":"replyShortcuts/<id>","item":{label,text}}` (no-op when the chip is gone),
+  `{"op":"move","key":"replyShortcuts","item":"<id>","items":[…],"after":[…]}` (as `appFavorites`), and
+  `{"op":"reset","key":"replyShortcuts","items":[…]}` (the owner's Reset to defaults: the whole list, on purpose).
 
 Every operation is idempotent, so a client may resend a batch whose response it never saw. Malformed
 operations, or a result that breaks a key's limits, are a 400 and write nothing. Access, JSON and

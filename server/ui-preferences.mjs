@@ -72,11 +72,21 @@ const validators = {
   // choice before enabling its short-answer view on reopen.
   replySummary: v => isPlainObject(v) && Object.keys(v).every(k => ['on', 'start', 'length'].includes(k)) && typeof v.on === 'boolean'
     && (!Object.hasOwn(v, 'start') || ['collapsed', 'expanded'].includes(v.start)) && (!Object.hasOwn(v, 'length') || ['line', 'sentences', 'paragraph'].includes(v.length)),
+  // Reply shortcuts under the text selection menu (wizard-ux issue 2186, switch wizard/reply-shortcuts): the owner's own
+  // chips, in order, the same on every device. No default here: a box that never stored one leaves the shell's defaults.
+  replyShortcuts: v => validChips(v),
+  // The installed app the selection menu's Save sends the exact words to (wizard-ux issue 2186); '' = none chosen.
+  saveTo: v => typeof v === 'string' && /^(?:[a-z0-9][a-z0-9-]{0,63})?$/u.test(v),
   // Pinned Chats threads, in pin order, shared by every device of the owner.
   savedWizards: validSavedWizards,
   pinnedChats: v => Array.isArray(v) && v.length <= 300 && v.every(s => typeof s === 'string' && /^[A-Za-z0-9._:-]{1,180}$/.test(s)) && new Set(v).size === v.length,
 }
 const isPlainObject = v => !!v && typeof v === 'object' && !Array.isArray(v)
+// One reply shortcut: {id, label, text}. The label is the chip's words, the text the line it adds under the quote.
+const CHIP_ID = /^[a-z0-9][a-z0-9-]{0,39}(?![\s\S])/u
+const chipWords = v => isPlainObject(v) && Object.keys(v).length === 2 && text(v.label, 24) && text(v.text, 500)
+const validChip = c => isPlainObject(c) && Object.keys(c).length === 3 && typeof c.id === 'string' && CHIP_ID.test(c.id) && chipWords({ label: c.label, text: c.text })
+function validChips(v) { return Array.isArray(v) && v.length <= 30 && v.every(validChip) && new Set(v.map(c => c.id)).size === v.length }
 const PANEL_ID = v => typeof v === 'string' && /^[A-Za-z0-9._-]{1,80}$/.test(v)
 function appIdList(v) { return Array.isArray(v) && v.length <= 100 && v.every(PANEL_ID) && new Set(v).size === v.length }
 
@@ -142,8 +152,17 @@ export function updateUiPreferences(path, patch) {
 //     first of items still listed (the apps that followed it on that device), else right after the first of after
 //     still listed (those before it, nearest first), else last; no-op when item is not listed (removed elsewhere).
 //     Both neighbours make a resent batch land it in the same place.
+//   Reply shortcuts (wizard-ux issue 2186). The shell's defaults are not stored until the owner first edits the list, so
+//   every edit starts with a seed: {op:'seed', key:'replyShortcuts', items:[chip…]} fills an absent list and is a no-op
+//   once one is stored (another device's edits are never replaced). Then:
+//   {op:'add', key:'replyShortcuts', item:{id,label,text}}  appends; no-op when that id exists or the list holds 30
+//   {op:'remove', key:'replyShortcuts', item:<id>}
+//   {op:'set', key:'replyShortcuts/<id>', item:{label,text}}  no-op when the chip is gone
+//   {op:'move', key:'replyShortcuts', item:<id>, items:[<id>…], after?:[<id>…]}  as appFavorites' move
+//   {op:'reset', key:'replyShortcuts', items:[chip…]}  the owner's Reset to defaults: the whole list, on purpose
 const WIZARD_KEY = /^savedWizards\/([A-Za-z0-9._:-]{1,120})\/name$/
-const opField = key => SPACE_KEY.test(key) ? 'spaces' : WIZARD_KEY.test(key) ? 'savedWizards' : key
+const CHIP_KEY = /^replyShortcuts\/([a-z0-9][a-z0-9-]{0,39})$/
+const opField = key => SPACE_KEY.test(key) ? 'spaces' : WIZARD_KEY.test(key) ? 'savedWizards' : CHIP_KEY.test(key) ? 'replyShortcuts' : key
 const SPACE_KEY = /^spaces\/([a-z0-9-]{1,48})\/(threads|name)$/
 // Operands are checked even when they change nothing (removing an absent item), so malformed ops are always a 400.
 const SUBJECT = v => typeof v === 'string' && v.length <= 120 && !/[\u0000-\u001f\u007f]/u.test(v)
@@ -206,6 +225,25 @@ export function applyUiPreferenceOps(prefs, ops) {
           next[key] = [...rest.slice(0, at), item, ...rest.slice(at)]
         }
       } else badOps()
+    } else if (key === 'replyShortcuts') {
+      const had = Array.isArray(next.replyShortcuts), list = had ? next.replyShortcuts : [], ids = l => Array.isArray(l) && l.length <= 30 && l.every(x => typeof x === 'string' && CHIP_ID.test(x))
+      if ((op === 'seed' || op === 'reset') && validChips(o.items) && !Object.hasOwn(o, 'item')) { if (op === 'reset' || !had) next.replyShortcuts = o.items.map(c => ({ id: c.id, label: c.label, text: c.text })) }
+      else if (op === 'add' && validChip(item) && !Object.hasOwn(o, 'items')) next.replyShortcuts = list.some(c => c.id === item.id) || list.length >= 30 ? list : list.concat({ id: item.id, label: item.label, text: item.text })
+      else if (op === 'remove' && typeof item === 'string' && CHIP_ID.test(item) && !Object.hasOwn(o, 'items')) next.replyShortcuts = list.filter(c => c.id !== item)
+      else if (op === 'move' && typeof item === 'string' && CHIP_ID.test(item) && ids(o.items) && ids(o.after ?? [])) {
+        const at0 = list.findIndex(c => c.id === item)
+        if (at0 < 0) next.replyShortcuts = list
+        else {
+          const moving = list[at0], rest = list.filter(c => c.id !== item), idx = id => rest.findIndex(c => c.id === id)
+          const f = o.items.find(x => idx(x) >= 0), p = (o.after ?? []).find(x => idx(x) >= 0)
+          const at = f ? idx(f) : p ? idx(p) + 1 : rest.length
+          next.replyShortcuts = [...rest.slice(0, at), moving, ...rest.slice(at)]
+        }
+      } else badOps()
+    } else if (CHIP_KEY.test(key)) {
+      if (op !== 'set' || !chipWords(item)) badOps()
+      const id = CHIP_KEY.exec(key)[1]
+      next.replyShortcuts = (Array.isArray(next.replyShortcuts) ? next.replyShortcuts : []).map(c => c.id === id ? { id, label: item.label, text: item.text } : c)
     } else if (key === 'spaces') {
       if (op === 'add' && validSpace(item)) { if (!next.spaces.some(s => s.id === item.id)) next.spaces = fileInOneSpace(next.spaces.concat(item), item, item.threads) }
       else if (op === 'remove' && typeof item === 'string' && SPACE_ID.test(item)) next.spaces = next.spaces.filter(s => s.id !== item)
