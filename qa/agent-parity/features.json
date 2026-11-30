@@ -903,6 +903,23 @@
       "policy_exemptions": []
     },
     {
+      "id": "chat-attention-triage",
+      "description": "wizard-ux issue 2195 (switch wizard/attention-triage, off by default and independent of wizard/smart-inbox; the box half is attention-triage above, issue 771): with the switch on, the main agent's Chats Inbox is one ranked list in the order of GET /wizard/v1/attention: the top 3 rows with their place and the box's why, one \"N more waiting\" row that opens the rest in rank order, then a Quiet feed row with GET /wizard/v1/attention/feed (one line each, newest first, tap opens the chat, no dot or badge). Rows the box doesn't rank (a waiting task, an alert, a thread it hasn't seen yet) follow the ranked ones in today's order; a thread in the feed is not also waiting; an archive or snooze leaves the drawn list at once. The shell reads the list (?seen=1 while Inbox is drawn) on every change of the threads, when the app comes to the front and every minute, and POSTs /wizard/v1/attention/presence with the chat open in front and typing / talking moments. The attention vote chip shows with this switch too (Moved to the feed / Moved to your top 3). Routed agents' lists (host-profile, container, restricted) are not ranked (the box ranks the main agent's threads): they draw as today. Off, or the box answers 404: no request and today's Inbox.",
+      "layer": "ux",
+      "how_to_test": "In wizard-ux run node --test tests/attention-triage.test.mjs (the real core/chats-attention.js and chats-inboxrows.js against a fake box: switch off identical HTML and no request, top 3 + 9 more waiting + feed, archive promotes #4, nothing dropped, 404 fallback, presence, and main versus host-profile, container and restricted lists). Browser: the real Service's parity scene serving wizard-ux web/ with 12 waiting threads (wizard-ux#2195's PR Verified section). Synthetic evidence, not live box proof.",
+      "source_refs": [
+        "wizard-ux/web/core/chats-attention.js",
+        "wizard-ux/web/core/chats-inboxrows.js",
+        "wizard-ux/web/core/chats-ready.js",
+        "wizard-ux/web/core/chats-threadacts.js"
+      ],
+      "reference_tests": [
+        "wizard-ux/tests/attention-triage.test.mjs"
+      ],
+      "fixture": null,
+      "policy_exemptions": []
+    },
+    {
       "id": "smart-inbox",
       "description": "Smart inbox (issue 667, switch wizard/smart-inbox in the Look file, the same switch as the shell's Inbox rule from wizard-ux issue 1883, off by default; WIZARD_SMART_INBOX 1 forces it on, 0 off). On: the status contract injected into every agent's runs (main, routed and heavy relay, Wizard and Own reply styles) defines needs_you as a blocker only (a decision, approval, unclear instruction or missing input; if the agent can file, build or finish it does so) and check as the confirm kind (try it, QA it, confirm it) that waits for catch me up. On the main agent, when a run ends: check writes one agent-inbox record (kind confirm, filed smart_inbox, the ask in plain words; a newer one on the same thread archives the older open one; it is never the thread's worker record) and marks the run quiet; a run with no owner Sent row (a watch, a schedule, a helper result) files done as result, a final fyi as fyi and check as confirm, and is quiet, and a [SILENT] answer is only quiet; the owner's first message or reply is quiet when his words asked for no answer and the run ended done, fyi or check; needs_you and failed runs are never quiet or filed. Words that ask to be told (let me know when, tell me when, ping me once) set notify_when_done on the Sent row and the next finished result (done or check) in that thread is not quiet and not filed, once (notified_run). The list row's wizard_quiet_reply / quietReply reads these quiet runs; a check Sent row reads done. Routed agents get the contract only; their lists and records are unchanged. Off: contract, Sent rows, records and quiet marks exactly as before.",
       "layer": "server",
