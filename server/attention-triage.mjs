@@ -187,7 +187,7 @@ function feedLine(s, label) {
 
 /**
  * The ranked list over the Chats list rows (raw projected rows, as the window serves them).
- * opts: { now, tz, presence, smart, vote, dispositions: { [`direct:<id>`]: {deferred} }, archiveDays, hidden(id) }
+ * opts: { now, tz, presence, smart, vote, snoozed(id), archiveDays, hidden(id) }
  * Returns { items: [{ thread, rank, tier, why, title, at }], feed: [{ thread, line, title, at }] }.
  */
 export function rankAttention(rows = [], opts = {}) {
@@ -202,14 +202,17 @@ export function rankAttention(rows = [], opts = {}) {
     if (!s || s.hidden || WORKING.has(String(s.status || ''))) continue
     if (s.agent && s.agent !== 'hermes') continue // main agent threads only
     if (opts.hidden?.(s.id)) continue
-    if (opts.dispositions?.[`direct:${s.id}`]?.deferred) continue // snoozed
+    if (opts.snoozed?.(s.id)) continue // snoozed (in any owner scope)
     if (archiveCandidate(s, now, opts.archiveDays ?? 7)) continue
     const placed = classifyRow(s, ctx)
     if (!placed) continue
     const at = activityAt(s)
     const reply = agentAt(s)
+    // The answer this item is about: the agent's newest reply, or for a failure the newest activity (a later request that
+    // failed before any new reply is a new failure, not the old answer).
+    const replyAt = placed.tier === 2 || !Number.isFinite(reply) ? at : reply
     if (placed.place === 'feed') feed.push({ thread: s.id, line: placed.line, title: s.title, at })
-    else waiting.push({ thread: s.id, tier: placed.tier, why: placed.why, title: s.title, at, reply_at: Number.isFinite(reply) ? reply : at })
+    else waiting.push({ thread: s.id, tier: placed.tier, why: placed.why, title: s.title, at, reply_at: replyAt })
   }
   waiting.sort((a, b) => a.tier - b.tier || b.at - a.at || a.thread.localeCompare(b.thread))
   feed.sort((a, b) => b.at - a.at || a.thread.localeCompare(b.thread))
@@ -239,7 +242,7 @@ export function activeHour(moments = [], top) {
  */
 export function createAttentionTriage(options = {}) {
   const { statePath = '', on = () => false, loadRows = async () => [], tz: tzOf = () => 'UTC', notifier = null, shellUrl = () => '',
-    votes = () => [], smart = () => false, dispositions = () => ({}), archiveDays = () => 7, now = Date.now, tickMs = 60_000,
+    votes = () => [], smart = () => false, snoozed = () => false, archiveDays = () => 7, now = Date.now, tickMs = 60_000,
     log = () => {} } = options
   const blank = () => ({ version: 1, seeded_at: 0, handled: {}, notified: {}, interrupts: [], last_ping: null, batch_hour: '', activity: [], held: 0 })
   let state = blank()
@@ -272,11 +275,9 @@ export function createAttentionTriage(options = {}) {
     const t = now(), zone = tz()
     const vm = voteMap()
     const rows = await loadRows()
-    let disp = {}
-    try { disp = dispositions() || {} } catch { disp = {} }
     let days = 7
     try { days = archiveDays() } catch { days = 7 }
-    return { at: t, ...rankAttention(rows, { now: t, tz: zone, presence, smart: (() => { try { return smart() === true } catch { return false } })(), vote: id => vm.get(id) ?? null, dispositions: disp, archiveDays: days, hidden }) }
+    return { at: t, ...rankAttention(rows, { now: t, tz: zone, presence, smart: (() => { try { return smart() === true } catch { return false } })(), vote: id => vm.get(id) ?? null, snoozed: id => { try { return snoozed(id) === true } catch { return false } }, archiveDays: days, hidden }) }
   }
 
   async function list({ hidden = null, opened = false } = {}) {
@@ -321,14 +322,24 @@ export function createAttentionTriage(options = {}) {
   }
   // An interrupt another sender wants to make (the phone's chat-reply note) while the switch is on: allowed only in the
   // owner's day and within the budget; a refused one waits for the batch. Switch off: always allowed (unchanged).
+  // Returns false (held), or a slot: { release() } gives it back when the send then fails, so a failed send never
+  // spends the budget.
   function allowInterrupt({ thread = '' } = {}) {
-    if (!isOn()) return true
+    if (!isOn()) return { release: () => {} }
     const t = now()
     if (!inOwnerDay(t, tz()) || interruptsLeft(t) <= 0) { state.held += 1; save(); log(`interrupt held for the batch${thread ? ` (${thread})` : ''}`); return false }
-    state.interrupts.push({ at: t, hour: budgetHour(t), thread, by: 'reply-note' })
+    const slot = { at: t, hour: budgetHour(t), thread, by: 'reply-note' }
+    const before = thread ? state.notified[thread] : undefined
+    state.interrupts.push(slot)
     if (thread) state.notified[thread] = t
     save()
-    return true
+    return {
+      release: () => {
+        state.interrupts = state.interrupts.filter(i => i !== slot)
+        if (thread) { if (before === undefined) delete state.notified[thread]; else state.notified[thread] = before }
+        save()
+      },
+    }
   }
   const isOn = () => { try { return on() === true } catch { return false } }
   const send = async note => {

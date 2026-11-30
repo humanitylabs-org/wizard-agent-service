@@ -7130,8 +7130,10 @@ function buildWizardServer(options, lifetime) {
     notify: async (note, agent, session) => {
       // Attention triage (issue 771): while it is on, a main-agent reply note is an interrupt like any other: inside the
       // owner's day and the 2-an-hour budget, else it waits for the hourly batch (the watch is done either way).
-      if (attentionTriage && (!agent || agent === 'main' || agent === MAIN_AGENT_ID) && !attentionTriage.allowInterrupt({ thread: session || '' })) return
-      return phoneNotifier.send({ ...note, agent: agent || 'main', about: CHATS_APP, tags: CHAT_REPLY_TAG })
+      const slot = attentionTriage && (!agent || agent === 'main' || agent === MAIN_AGENT_ID) ? attentionTriage.allowInterrupt({ thread: session || '' }) : null
+      if (slot === false) return
+      try { return await phoneNotifier.send({ ...note, agent: agent || 'main', about: CHATS_APP, tags: CHAT_REPLY_TAG }) }
+      catch (error) { slot?.release(); throw error } // a failed send spends no budget; the watch tries again
     },
   }) : null
   if (phoneReplyNotes) lifetime.own(() => phoneReplyNotes.stop(), () => phoneReplyNotes.stop())
@@ -7163,7 +7165,7 @@ function buildWizardServer(options, lifetime) {
     shellUrl: () => options.phoneReplyShellUrl ?? shellUrlFromApps(appsJsonPath),
     votes: () => (agentInboxOn() ? agentInbox.attentionVotes() : []).slice().sort((x, y) => (y.at || 0) - (x.at || 0)),
     smart: () => smartInboxOn(),
-    dispositions: () => threadDispositionStore.get('wizard-account-local'),
+    snoozed: id => threadDispositionStore.deferredAt('direct', id) > 0,
     archiveDays: () => readUiPreferences(resolve(bridgeOsHome || wizardOsHome(), 'ui-preferences.json')).archiveAfterDays,
     now: options.attentionTriageNow ?? Date.now,
     tickMs: options.attentionTriageTickMs ?? 60_000,

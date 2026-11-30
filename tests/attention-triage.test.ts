@@ -57,7 +57,7 @@ describe('rules', () => {
       row('k', { state: 'needs_you', at: now - 1000 }), // snoozed
       row('l', { state: 'needs_you', ask: 'Pick one', at: now - 30_000 }), // newer needs_you
     ]
-    const { items } = rankAttention(rows, { now, tz: 'UTC', dispositions: { 'direct:k': { deferred: true } } })
+    const { items } = rankAttention(rows, { now, tz: 'UTC', snoozed: (id: string) => id === 'k' })
     expect(items.map((i: any) => [i.thread, i.tier])).toEqual([['g', 1], ['f', 2], ['e', 3], ['d', 4], ['l', 5], ['b', 5], ['a', 6], ['c', 7]])
     expect(items.map((i: any) => i.rank)).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
     expect(items.every((i: any) => i.why.length <= 80)).toBe(true)
@@ -104,7 +104,7 @@ describe('engine', () => {
     expect((await triage.tick()).ran).toBe(false)
     clock.at = T('2026-12-01T10:00:30Z'); await triage.tick()
     expect(sent).toEqual([])
-    for (let k = 0; k < 5; k++) expect(triage.allowInterrupt({ thread: 'a' })).toBe(true)
+    for (let k = 0; k < 5; k++) expect(triage.allowInterrupt({ thread: 'a' })).toBeTruthy()
   })
   it('the pile at switch-on never interrupts; a new urgent one does, at most 2 an hour; the batch carries the rest', async () => {
     const { triage, sent, set, clock } = setup()
@@ -143,8 +143,11 @@ describe('engine', () => {
   it('night: nothing at all; the phone note gate holds over budget and at night', async () => {
     const { triage, sent, set, clock, dir } = setup()
     set([]); await triage.tick()
-    expect(triage.allowInterrupt({ thread: 'x' })).toBe(true)
-    expect(triage.allowInterrupt({ thread: 'y' })).toBe(true)
+    const x: any = triage.allowInterrupt({ thread: 'x' })
+    expect(x).toBeTruthy()
+    x.release() // the send failed: the slot comes back
+    expect(triage.allowInterrupt({ thread: 'x' })).toBeTruthy()
+    expect(triage.allowInterrupt({ thread: 'y' })).toBeTruthy()
     expect(triage.allowInterrupt({ thread: 'z' })).toBe(false) // budget spent this hour
     clock.at = T('2026-12-02T03:30:00Z')
     expect(triage.allowInterrupt({ thread: 'z' })).toBe(false)
@@ -155,7 +158,7 @@ describe('engine', () => {
     expect(sent.map(n => n.title)).toEqual(['1 thing needs your attention'])
     // A reply the phone note already told him about is not sent again.
     clock.at = T('2026-12-02T09:30:00Z')
-    expect(triage.allowInterrupt({ thread: 'r' })).toBe(true)
+    expect(triage.allowInterrupt({ thread: 'r' })).toBeTruthy()
     set([row('n', { state: 'needs_you', ask: 'Fraud alert on the card', at: T('2026-12-02T03:30:00Z') }), row('r', { at: clock.at - 1000, userAgo: 60_000 })]); await triage.tick()
     expect(sent.length).toBe(1)
     expect(JSON.parse(readFileSync(join(dir, 'attention-triage.json'), 'utf8')).version).toBe(1)
@@ -175,6 +178,15 @@ describe('engine', () => {
     expect(sent.filter(n => n.message.startsWith('Due 11:30')).length).toBe(1)
     clock.at = T('2026-12-01T11:10:00Z'); await triage.tick()
     expect(sent.filter(n => n.message.startsWith('Due 11:30')).length).toBe(1)
+  })
+  it('a later request that fails before any new reply is a new failure', async () => {
+    const { triage, sent, set, clock } = setup()
+    const ans = clock.at - 30 * 60_000
+    set([row('f', { state: 'done', ask: 'Draft written', at: ans, status: 'failed', extra: { wizard_safe_error: 'Provider down' } })]); await triage.tick() // pile
+    clock.at += 10 * 60_000
+    // He asks again; that run fails too: the last agent reply is unchanged, his newer request is not.
+    set([row('f', { state: 'done', ask: 'Draft written', at: ans, status: 'failed', extra: { wizard_safe_error: 'Provider down', wizard_last_user_at: (clock.at - 30_000) / 1000 } })]); await triage.tick()
+    expect(sent.map(n => n.message)).toEqual(['Something you\'re waiting on failed: Provider down'])
   })
   it('the list shape and presence', async () => {
     const { triage, set, clock } = setup()
