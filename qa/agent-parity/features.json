@@ -3269,6 +3269,24 @@
       ],
       "fixture": null,
       "policy_exemptions": []
+    },
+    {
+      "id": "reply-shortcuts",
+      "description": "humanitylabs-org/wizard-ux issue 2186 (switch wizard/reply-shortcuts, off by default): selected words in a chat show a second row under the selection menu's tools: Quote, the owner's reply shortcuts (Expand, Clarify, Simplify, Evidence, Source, Example, Counter by default) and +. A shortcut quotes the words in that thread's own reply box with its line under them and never sends; Undo takes back only that insert. The list is the owner's, kept on the box as ui-preferences replyShortcuts (seed/add/remove/set/move/reset item operations, this repo's server/ui-preferences.mjs). Save sends the exact words, the thread link and the agent's name to the installed app the owner picked (ui-preferences saveTo) among those that answer wizard.saved-text/1, never from a private agent's or an Incognito chat. The same row, insert and Save for main, host-profile, container and restricted threads; no run, route or message change.",
+      "layer": "ux",
+      "how_to_test": "Here: npx vitest run tests/ui-preferences-reply-shortcuts.test.ts (the two keys, every operation, seed never replacing a stored list, malformed operations refused). In wizard-ux: node --test tests/reply-shortcuts.test.mjs (the real Settings code on two devices against one box, stale and simultaneous, with and without PATCH) and the browser proof tests/qa-reply-shortcuts.cjs (phone 360/412 and desktop, Nebula and a light skin, synthetic transport with a main agent plus a host-profile, container and restricted agent: two rows, the top row fits at 360 px, a shortcut writes into each kind's own reply box, Undo, nothing sent, Save names that thread's agent and links to it, a second device shows the same list; QA_SWITCH=off shows today's menu). Synthetic evidence, not live box proof.",
+      "source_refs": [
+        "wizard-ux/web/core/sel-menu.js",
+        "wizard-ux/web/live-work.js",
+        "server/ui-preferences.mjs"
+      ],
+      "reference_tests": [
+        "tests/ui-preferences-reply-shortcuts.test.ts",
+        "wizard-ux/tests/reply-shortcuts.test.mjs",
+        "wizard-ux/tests/qa-reply-shortcuts.cjs"
+      ],
+      "fixture": null,
+      "policy_exemptions": []
     }
   ]
 }
