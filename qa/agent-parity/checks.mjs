@@ -17,6 +17,7 @@ const featureScenes = {
   'private-first-setup': kind => scene(kind, { privateFirst: true }),
   'needs-you-reason-dismiss': kind => scene(kind, { backgroundResultsRefreshMs: 100 }),
   'plain-chat-titles': kind => scene(kind, ({ root }) => ({ pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false, fixtureUniqueTitles: true })),
+  'channel-post-titles': kind => scene(kind, { channelStore: true, channelDaily: false, canonicalSessionListing: true, canonicalSessionCacheMs: 0 }),
   'graceful-restart-hold': kind => scene(kind, { gracefulRestart: true }),
   'chat-after-reset-list': kind => scene(kind, { canonicalSessionListing: true, canonicalSessionCacheMs: 0 }),
   'chats-channels': kind => scene(kind, { channelStore: true, channelDaily: false, channelFirstPosts: false, canonicalSessionListing: true, canonicalSessionCacheMs: 0, fixtureSearchIndex: true }),

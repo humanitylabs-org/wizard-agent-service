@@ -160,6 +160,32 @@ export const serverChecks = {
     assert.equal((await listed()).title, 'Synthetic trip (14 Nov)', `${s.kind}: an owner's own dated title keeps its date`)
   },
 
+  // Issue 766: with channels on a chat's title is its post name (two to five words), on every kind. A five-word post name
+  // is kept, and the channel's own name is never the title, proposed or stood in.
+  'channel-post-titles': async s => {
+    const json = (method, body) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    const made = await s.raw('/wizard/v1/channels', json('POST', { name: 'Synthetic Reports', agent: s.id }))
+    assert.equal(made.status, 201, `${s.kind}: the channel is made`)
+    const channel = await made.json()
+    const row = s.sessions.get('wizard_parity'); row.hidden = false
+    const say = (title) => row.messages.push({ role: 'assistant', content: `Synthetic answer\n[WIZARD_STATUS_V1] ${JSON.stringify({ state: 'needs_you', ask: 'Synthetic status', subject: 'Synthetic Reports', title, channel: channel.id })}[/WIZARD_STATUS_V1]`, timestamp: Date.now() / 1000 + row.messages.length })
+    const settled = async (want) => {
+      let last
+      for (let n = 0; n < 60; n++) {
+        if (s.kind === 'main') await (await s.request('/api/sessions?limit=100')).json()
+        last = (await (await s.request('/api/sessions?view=list')).json()).data.find(x => x.id === 'wizard_parity')
+        if (row.title === want && last?.title === want) return last
+        await new Promise(resolve => setTimeout(resolve, 25))
+      }
+      return last
+    }
+    say('Mac app and forum readiness')
+    assert.equal((await settled('Mac app and forum readiness'))?.title, 'Mac app and forum readiness', `${s.kind}: a five-word post name is kept`)
+    say('Synthetic Reports')
+    await settled('Synthetic Reports'); await new Promise(resolve => setTimeout(resolve, 100))
+    assert.equal(row.title, 'Mac app and forum readiness', `${s.kind}: the channel's name never replaces a post name`)
+  },
+
   // Issue 761: a Chats window left open re-reads the list every 15 s. Those idle refreshes never read an unchanged
   // chat's transcript again, and a new reply still shows on the next read.
   'chats-idle-refresh': async s => {

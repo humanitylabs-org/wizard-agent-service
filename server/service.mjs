@@ -3626,8 +3626,13 @@ function buildWizardServer(options, lifetime) {
   const heavyNotices = (agentId, sessionId) => heavyWork?.queue.noticeContext(agentId, sessionId) || ''
   // A dispatched run also delivers the owner's Mark done events it carried (wizard-ux issue 2166).
   const acknowledgeHeavyNotices = (agentId, sessionId, body) => { try { ownerDone.acknowledge(agentId, sessionId, body) } catch { /* optional */ } return heavyWork?.queue.acknowledgeNotices(agentId, sessionId, body) }
+  // Channels on (issue 766): titles are post names, never one of the agent's channel names. null while channels are off.
+  const channelPostNames = (agent) => {
+    if (!channelAgentFilingOn()) return null
+    try { return channelStoreNow()?.list({ agent }).channels.map(channel => channel.name).filter(name => typeof name === 'string') ?? [] } catch { return [] }
+  }
   const routedPresentation = agents ? createRoutedPresentation({ registry: agents, subjects: new SubjectCatalog(options.subjectsPath || ''), spaces: spaceFiling,
-    heavyStatus, heavyNotices, trackerNote: (agentId, id) => [trackerNote(agentId, id), ownerDone.noteContext(agentId, id), dailyNote(agentId, id), capabilities.runNote(agentId), firstChatNote(), buttonsNote(), quickNote()].filter(Boolean).join('\n') }) : null
+    heavyStatus, heavyNotices, postNames: channelPostNames, trackerNote: (agentId, id) => [trackerNote(agentId, id), ownerDone.noteContext(agentId, id), dailyNote(agentId, id), capabilities.runNote(agentId), firstChatNote(), buttonsNote(), quickNote()].filter(Boolean).join('\n') }) : null
   const dismissedFailureStore = new DismissedFailureStore(options.dismissedFailureStatePath ? resolve(String(options.dismissedFailureStatePath)) : '')
   const providerFailureDismissed = record => dismissedFailureStore.isDismissedAfter(record.sessionId, record.createdAt * 1000, record.agent_id)
     || dismissedFailureStore.isDismissed(record.sessionId, record.publicRunId, record.agent_id)
@@ -6008,7 +6013,9 @@ function buildWizardServer(options, lifetime) {
       const record = known ?? null
       // The topic (app or area) stands in when the agent echoes the opener placeholder or proposes opener words.
       const topic = topicFor({ appId: status?.app_id, catalog: appCatalog(), texts: [record?.title, current.title], subject: status?.subject })
-      const next = titleToApply({ currentTitle: current.title, proposed, record: { ...(record ?? {}), locked: titleLocked(current, record) }, assistantAt, topic })
+      // Channels on (issue 766): the title is the chat's post name, never the channel's own name or the subject.
+      const channelNames = channelPostNames(MAIN_AGENT_ID), post = Array.isArray(channelNames)
+      const next = titleToApply({ currentTitle: current.title, proposed, record: { ...(record ?? {}), locked: titleLocked(current, record) }, assistantAt, topic, post, avoid: post ? channelNames : [], subject: status?.subject })
       if (!next) { threadTitleStore.markConsidered(sessionId, assistantAt); return }
       const applied = await patchHermesTitle(sessionId, next)
       if (!applied) { threadTitleStore.markConsidered(sessionId, assistantAt); return }
