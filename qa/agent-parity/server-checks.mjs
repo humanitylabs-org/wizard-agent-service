@@ -127,6 +127,33 @@ export const serverChecks = {
     assert.equal((await listed()).title, 'Synthetic trip (14 Nov)', `${s.kind}: an owner's own dated title keeps its date`)
   },
 
+  // Issue 761: a Chats window left open re-reads the list every 15 s. Those idle refreshes never read an unchanged
+  // chat's transcript again, and a new reply still shows on the next read.
+  'chats-idle-refresh': async s => {
+    const row = s.sessions.get('wizard_parity'), now = Date.now() / 1000
+    const marker = (state, ask) => `[WIZARD_STATUS_V1]${JSON.stringify({ state, ask, subject: 'Parity QA' })}[/WIZARD_STATUS_V1]`
+    Object.assign(row, { hidden: false })
+    row.messages.push({ role: 'user', content: 'Synthetic idle question', timestamp: now - 20 },
+      { role: 'assistant', content: `Synthetic first answer\n${marker('needs_you', 'Synthetic approval')}`, timestamp: now - 10 })
+    const query = '/api/sessions?view=list&window=archive-50&overrides=&limit=100&offset=0&include_children=false'
+    const listed = async () => { const r = await s.request(query); assert.equal(r.status, 200); return (await r.json()).data.find(x => x.id === 'wizard_parity') }
+    const waitFor = async (ok, what) => {
+      let item
+      for (let n = 0; n < 60; n++) { item = await listed(); if (item && ok(item)) return item; await new Promise(done => setTimeout(done, 100)) }
+      assert.fail(`${s.kind}: ${what} (last row ${JSON.stringify(item)})`)
+    }
+    await waitFor(item => item.attention?.state === 'needs_you', 'the open ask lists')
+    const transcriptReads = () => s.seen.filter(r => r.method === 'GET' && /\/api\/sessions\/wizard_parity\/messages$/.test(r.path)).length
+    // One-time catch-up after the new messages (the listing refresh it triggers, a routed chat's first post) lands first.
+    for (let n = 0, last = -1; n < 20 && transcriptReads() !== last; n++) {
+      last = transcriptReads(); await new Promise(done => setTimeout(done, 700)); await listed()
+    }
+    const before = transcriptReads()
+    for (let i = 0; i < 4; i++) assert.equal((await listed())?.attention?.state, 'needs_you', `${s.kind}: idle refresh ${i + 1} keeps the row`)
+    assert.equal(transcriptReads(), before, `${s.kind}: idle Chats refreshes read no transcript of an unchanged chat`)
+    row.messages.push({ role: 'assistant', content: `Synthetic follow-up\n${marker('done', 'Synthetic outcome')}`, timestamp: now })
+    await waitFor(item => item.attention?.state === 'done', 'a new reply shows on the next refreshes')
+  },
   'chat-source-list': async s => {
     const row = s.sessions.get('wizard_parity')
     Object.assign(row, { hidden: false, source: 'telegram' })

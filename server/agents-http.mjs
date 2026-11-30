@@ -23,6 +23,40 @@ import { markHeldFirstSends } from './held-first-send.mjs'
 const listWindows = new WeakMap()
 const agentListSnapshots = new WeakMap()
 const profileRunCache = new WeakMap()
+const catalogCensusAt = new WeakMap()
+const CATALOG_CENSUS_MS = 60_000
+// Issue 761: what each routed chat's latest messages say (its newest status line, the replies an open ask is judged
+// by, its last owner message), kept per chat and reused while the agent's listing row for that chat is unchanged.
+// Before, every Chats refresh (every open window, every 15 s) fetched and parsed the latest 100 messages of every chat
+// the agent has, about 0.5 s of CPU per agent per refresh here and the same again inside the agent. A new message,
+// rename, archive or run changes the listing row and fetches again; a safety re-read every 10 minutes covers a
+// transcript edit that leaves the row as it was.
+const transcriptFactsCache = new WeakMap()
+export const TRANSCRIPT_FACTS_TTL_MS = 10 * 60_000
+const TRANSCRIPT_FACTS_MAX = 20_000
+async function routedTranscriptFacts(ctx, agent, row, headers, secrets) {
+  if (!transcriptFactsCache.has(ctx)) transcriptFactsCache.set(ctx, new Map())
+  const cache = transcriptFactsCache.get(ctx), key = `${agent.id}\u0000${row.id}`, fingerprint = JSON.stringify(row)
+  const now = Date.now(), held = cache.get(key)
+  // Kept as JSON: every reader gets its own objects (the row projection may change the status it is handed).
+  if (held && held.fingerprint === fingerprint && now - held.at < TRANSCRIPT_FACTS_TTL_MS) return JSON.parse(held.facts)
+  const response = await ctx.registry.fetchAgent(agent, `/api/sessions/${encodeURIComponent(row.id)}/messages?order=latest&limit=100&include_compacted=true`, { headers, redirect: 'manual', signal: AbortSignal.timeout(1500) })
+  const raw = Buffer.from(await response.arrayBuffer())
+  if (!response.ok || secrets.some(secret => raw.includes(Buffer.from(secret)))) { cache.delete(key); return null }
+  const payload = JSON.parse(raw.toString('utf8')), messages = payload.data || payload.messages || []
+  const safeMessages = withoutAgentToAgentTurns(messages)
+  const latest = safeMessages.filter(m => ['user', 'assistant'].includes(m.role)).sort((a,b) => Number(b.timestamp || 0) - Number(a.timestamp || 0))[0]
+  const ordered = safeMessages.filter(m => ['user', 'assistant'].includes(m.role) && (!m.display_kind || m.display_kind === 'final')).sort((a,b) => replyEpoch(a.timestamp) - replyEpoch(b.timestamp))
+  const facts = {
+    stripped: safeMessages.length !== messages.length,
+    askReplies: ordered.filter(m => m.role === 'assistant').map(m => ({ timestamp: m.timestamp, status: parseStatus(m.content) })),
+    lastUserAt: ordered.filter(m => m.role === 'user').at(-1)?.timestamp || 0,
+    latestAssistant: latest?.role === 'assistant' ? { attention: parseStatus(latest.content), at: latest.timestamp } : null,
+  }
+  cache.delete(key); cache.set(key, { fingerprint, at: now, facts: JSON.stringify(facts) })
+  while (cache.size > TRANSCRIPT_FACTS_MAX) cache.delete(cache.keys().next().value)
+  return facts
+}
 
 // Shared metadata census for the list window and scoped Spaces tools. Never discovers other agents.
 export async function loadAgentSessionRows(ctx, agent, { headers = {}, secrets = [], signal, archiveLimit = 100, requireComplete = false } = {}) {
@@ -183,17 +217,12 @@ export async function projectProfileSessions(ctx, agent, rows, headers, secrets)
         let askReplies = run?.output ? [{ timestamp: run.updated_at, status: parseStatus(run.output) }] : []
         let askUserAt = run?.created_at || 0
         if (!run || ctx.projectOpenAsk) {
-          const response = await ctx.registry.fetchAgent(agent, `/api/sessions/${encodeURIComponent(row.id)}/messages?order=latest&limit=100&include_compacted=true`, { headers, redirect: 'manual', signal: AbortSignal.timeout(1500) })
-          const raw = Buffer.from(await response.arrayBuffer())
-          if (response.ok && !secrets.some(secret => raw.includes(Buffer.from(secret)))) {
-            const payload = JSON.parse(raw.toString('utf8')), messages = payload.data || payload.messages || []
-            const safeMessages = withoutAgentToAgentTurns(messages)
-            if (safeMessages.length !== messages.length) row = { ...row, latest_message: null, last_user_message: null, preview: '' }
-            const latest = safeMessages.filter(m => ['user', 'assistant'].includes(m.role)).sort((a,b) => Number(b.timestamp || 0) - Number(a.timestamp || 0))[0]
-            const ordered = safeMessages.filter(m => ['user', 'assistant'].includes(m.role) && (!m.display_kind || m.display_kind === 'final')).sort((a,b) => replyEpoch(a.timestamp) - replyEpoch(b.timestamp))
-            askReplies = ordered.filter(m => m.role === 'assistant').map(m => ({ timestamp: m.timestamp, status: parseStatus(m.content) }))
-            askUserAt = ordered.filter(m => m.role === 'user').at(-1)?.timestamp || askUserAt
-            if (latest?.role === 'assistant') { attention = parseStatus(latest.content); assistantAt = latest.timestamp }
+          const facts = await routedTranscriptFacts(ctx, agent, row, headers, secrets)
+          if (facts) {
+            if (facts.stripped) row = { ...row, latest_message: null, last_user_message: null, preview: '' }
+            askReplies = facts.askReplies
+            askUserAt = facts.lastUserAt || askUserAt
+            if (facts.latestAssistant) { attention = facts.latestAssistant.attention; assistantAt = facts.latestAssistant.at }
           }
         }
         projected = attention ? { ...projected, wizard_attention: attention } : projected
@@ -928,7 +957,15 @@ export async function proxyToAgent(ctx, { agent, method, upstreamPath, searchPar
         result = Buffer.from(JSON.stringify(listing))
       }
       registry.observeSessions?.(agent.id, (listing.data ?? listing.sessions ?? listing.items ?? []).map(row => row?.id))
-      await registry.refreshCatalog?.(agent.id).catch(() => undefined)
+      // The catalog census pages through every one of this agent's threads again (children included). The rows just
+      // listed are observed above, so, as for the main agent, the census runs at most once a minute per agent, not on
+      // every Chats refresh of every open window (issue 761).
+      if (!catalogCensusAt.has(ctx)) catalogCensusAt.set(ctx, new Map())
+      const censusAt = catalogCensusAt.get(ctx)
+      if (!(Date.now() - (censusAt.get(agent.id) ?? -Infinity) < CATALOG_CENSUS_MS)) {
+        censusAt.set(agent.id, Date.now())
+        await registry.refreshCatalog?.(agent.id).catch(() => { censusAt.delete(agent.id) })
+      }
       if (searchParams.get('window') === 'archive-50' || searchParams.has('q') || channelFeed) {
         if (!listWindows.has(ctx)) listWindows.set(ctx, createListWindows({ archiveDays: () => ctx.archiveAfterDays?.() ?? 7 }))
         if (!agentListSnapshots.has(ctx)) agentListSnapshots.set(ctx,new Map())

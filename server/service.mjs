@@ -5757,7 +5757,12 @@ function buildWizardServer(options, lifetime) {
         .then(() => canonicalSessionReader())
         .then((sessions) => {
           if (!Array.isArray(sessions)) throw new Error('canonical session listing unavailable')
-          canonicalSessionCache = { sessions, expiresAt: Date.now() + Number(options.canonicalSessionCacheMs ?? CANONICAL_SESSION_CACHE_MS), assistantRevision, generation: (canonicalSessionCache.generation ?? 0) + 1 }
+          // Issue 761: the listing is re-read every 30 s while any Chats window is open. An identical listing keeps its
+          // generation, so the list snapshot is not rebuilt for a listing that did not change.
+          const fingerprint = JSON.stringify(sessions)
+          const same = fingerprint === canonicalSessionCache.fingerprint
+          canonicalSessionCache = { sessions, expiresAt: Date.now() + Number(options.canonicalSessionCacheMs ?? CANONICAL_SESSION_CACHE_MS), assistantRevision, fingerprint,
+            generation: (canonicalSessionCache.generation ?? 0) + (same ? 0 : 1) }
           return sessions
         })
         .finally(() => { canonicalSessionInFlight = null })
@@ -6446,7 +6451,11 @@ function buildWizardServer(options, lifetime) {
     let lastFallbackLogAt = 0
     const stats = { mode: configured, builds: 0, resets: 0, fallbacks: 0, checks: 0, check_differences: 0, check_live_differences: 0,
       last_build_ms: 0, head_ms: 0, hot_ms: 0, head_reused: 0, head_projected: 0, head_blocked: {}, head_extras: 0, last_projected: 0, last_cached: 0, last_hot: 0, last_check_ms: 0, last_check_at: null, disabled: '' }
-    const projector = createHybridProjector()
+    // Issue 761: threads active this week but outside the first 100 rows and without any live signal were re-projected
+    // every minute while any Chats window was open (about 300 threads on a busy box, a full rescan each minute). A new
+    // message, run, queue change, helper or failure still re-projects a thread at once, and the first 100 rows keep their
+    // 30-60 s refresh; the quiet ones are rechecked every 5 minutes.
+    const projector = createHybridProjector({ warmMaxAgeMs: Number(options.listCacheWarmMs ?? 5 * 60_000) })
     const snapshot = createSharedSnapshot({ staleMs: Number(options.listCacheStaleMs ?? 20_000) })
     const alarm = (kind, detail) => {
       const entry = { at: new Date().toISOString(), kind, ...detail }
