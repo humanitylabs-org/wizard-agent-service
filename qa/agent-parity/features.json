@@ -1344,6 +1344,25 @@
       "policy_exemptions": []
     },
     {
+      "id": "archive-source-log",
+      "description": "Issue 764: who archived a chat. Every archive or unarchive through the sessions PATCH (main, operator and every routed agent) prints one `[threads] archived|unarchived <id> source=<source> by=<owner|agent|service>` line and appends one JSON line to archive-log.jsonl beside the thread state (rotates at 256 KB, one old copy kept), so it survives a container restart. The source comes from the body `source` field or the X-Wizard-Archive-Source header (unknown when missing), and `source` is taken off before Hermes, which refuses unknown session fields. The Service's own writers name themselves: catch-up, close-and-file, watch:preserve, watch:result, agent-run:keep, new-turn and run-return. On for everyone.",
+      "layer": "server",
+      "how_to_test": "For main, host-profile, container and restricted: PATCH the parity thread archived with body source owner-key, unarchive with the X-Wizard-Archive-Source header row, archive with no source, then rename with a source; Hermes never receives `source`, archive-log.jsonl holds exactly the three archive changes with by=owner (and the agent id for routed kinds), still after a Service restart; an owner run in the archived thread ending with a visible reply adds an unarchive with source run-return by=service. The catch-me-up check asserts a catch-up clear records source catch-up (main). tests/archive-log.test.ts covers the main proxy against a Hermes stand-in that refuses unknown fields; tests/scheduler.test.ts covers watch:preserve and watch:result. Synthetic HTTP fixture evidence, not live box proof.",
+      "source_refs": [
+        "server/archive-log.mjs",
+        "server/service.mjs",
+        "server/agents-http.mjs",
+        "server/routed-run-queue.mjs"
+      ],
+      "reference_tests": [
+        "tests/archive-log.test.ts",
+        "tests/scheduler.test.ts",
+        "qa/agent-parity/server-checks.mjs"
+      ],
+      "fixture": "archive-source-log",
+      "policy_exemptions": []
+    },
+    {
       "id": "archive-while-working",
       "description": "wizard-ux issue 1997: the owner may archive a thread while his own run still works (the shell offers Archive and Snooze there). Archive is only the session flag and never stops the run; when that owner run ends with a visible reply (or stops to wait for his approval) the thread comes back to Inbox once, and an empty or [SILENT] reply keeps it archived. Service- and agent-started runs keep their issue 675 rules.",
       "layer": "server",

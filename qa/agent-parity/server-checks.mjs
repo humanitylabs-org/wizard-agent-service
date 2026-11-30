@@ -14,6 +14,7 @@ import { post, png, scene } from './fixture.mjs'
 import { PRESETS } from '../../server/agents.mjs'
 import { sameWords as sameWordsOf } from '../../server/sent-log.mjs'
 import { createChannelStore } from '../../server/channel-store.mjs'
+import { createArchiveLog } from '../../server/archive-log.mjs'
 import { importInboxUploads } from '../../server/inbox-import.mjs'
 import { guardOwnedOpenWork } from '../../server/owned-open-work.mjs'
 import { SUPERVISOR_SPELL, FINISH_REPORT_INSTRUCTIONS, CONCISE_REPLY_INSTRUCTIONS, STATUS_INSTRUCTIONS, STATUS_PROTOCOL_INSTRUCTIONS, OWNED_OPEN_WORK_INSTRUCTIONS } from '../../server/thread-status.mjs'
@@ -66,6 +67,38 @@ export const sentClock = { at: null }
 // Issue 532: the synthetic loopback capability of the main agent's schedule tool in the Daily scene.
 export const dailyScheduleToken = crypto.randomUUID() + crypto.randomUUID() // generated per run, never a fixed value
 export const serverChecks = {
+  // Issue 764: who archived a chat. Every archive change through this kind's sessions PATCH names its source (body
+  // `source` or the X-Wizard-Archive-Source header, else unknown), `source` never reaches Hermes (it refuses unknown
+  // session fields), the record is kept in archive-log.jsonl across a restart, and the Service's own run-return
+  // unarchive names itself.
+  'archive-source-log': async s => {
+    const file = join(s.root, 'archive-log.jsonl')
+    const rows = () => createArchiveLog({ path: file }).read('wizard_parity').map(r => [r.archived, r.source, r.by, r.agent ?? ''])
+    const agent = s.id === 'hermes' ? '' : s.id
+    const patch = (body, headers = {}) => s.request('/api/sessions/wizard_parity', { ...post(body), method: 'PATCH', headers: { ...post(body).headers, ...headers } })
+    const before = s.seen.length
+    assert.equal((await patch({ hidden: false, archived: true, source: 'owner-key' })).status, 200, `${s.kind}: archive with a source`)
+    assert.equal(s.sessions.get('wizard_parity').archived, true)
+    assert.equal((await patch({ archived: false }, { 'X-Wizard-Archive-Source': 'row' })).status, 200, `${s.kind}: restore with the header`)
+    assert.equal((await patch({ archived: true })).status, 200, `${s.kind}: archive with no source`)
+    assert.equal((await patch({ title: 'Parity · Archive log', source: 'owner-tap' })).status, 200, `${s.kind}: a rename is not an archive`)
+    const sentOn = s.seen.slice(before).filter(r => r.method === 'PATCH' && /\/api\/sessions\/wizard_parity$/u.test(r.path))
+    assert.equal(sentOn.length, 4)
+    assert.ok(sentOn.every(r => r.body && !Object.hasOwn(r.body, 'source')), `${s.kind}: source never reaches Hermes`)
+    assert.deepEqual(rows(), [[true, 'owner-key', 'owner', agent], [false, 'row', 'owner', agent], [true, 'unknown', 'owner', agent]], `${s.kind}: one record per archive change`)
+    await s.restart()
+    assert.equal(rows().length, 3, `${s.kind}: the record survives a restart`)
+    // The owner's run ends with a visible reply in the archived chat: the Service brings it back and says so.
+    const admitted = await s.request('/v1/runs', post({ session_id: 'wizard_parity', input: 'Synthetic long task' }))
+    assert.equal(admitted.status, 202)
+    const runId = (await admitted.json()).run_id
+    assert.equal((await patch({ archived: true, source: 'swipe' })).status, 200)
+    const run = [...s.runs.values()].at(-1)
+    Object.assign(run, { status: 'completed', updated_at: Date.now() / 1000, output: 'Synthetic visible reply' })
+    s.sessions.get('wizard_parity').messages.push({ role: 'assistant', content: 'Synthetic visible reply', timestamp: Date.now() / 1000 + 1 })
+    for (let n = 0; n < 3; n++) assert.equal((await s.request(`/v1/runs/${runId}`)).status, 200)
+    assert.deepEqual(rows().slice(-2), [[true, 'swipe', 'owner', agent], [false, 'run-return', 'service', agent]], `${s.kind}: the run-return unarchive names its source`)
+  },
   // wizard-ux issue 1997: the owner archives a thread while his own run still works. Archive never stops the run;
   // its visible reply brings the thread back to Inbox, and a [SILENT] reply keeps it archived, for every kind.
   'archive-while-working': async s => {
@@ -3641,6 +3674,8 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     const cleared = await tool({ action: 'clear', chats: ['wizard_parity_cu_a'], records: [ids.confirm] })
     assert.ok(!cleared.isError, cleared.content?.[0]?.text)
     assert.equal(s.sessions.get('wizard_parity_cu_a').archived, true, 'clear archives the chat in Hermes')
+    assert.deepEqual(createArchiveLog({ path: join(s.root, 'archive-log.jsonl') }).read('wizard_parity_cu_a').map(r => [r.archived, r.source, r.by]),
+      [[true, 'catch-up', 'service']], 'the catch-up archive names its source (issue 764)')
     assert.equal((await record(ids.confirm)).state, 'archived')
     const deferred = await tool({ action: 'defer', chats: ['wizard_parity_cu_b'], items: ['Synthetic mail from Sam'] })
     assert.ok(!deferred.isError, deferred.content?.[0]?.text)
