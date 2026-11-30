@@ -43,3 +43,20 @@ export function readArchivedSessions(sessionDbPath, { all = false, limit = all ?
     database.close()
   }
 }
+
+// What some threads are now, by id (wizard-ux issue 2187): Map id → { archived, hidden } for the ids the database
+// holds. The Sent log names a thread only by id, and the shell lists just the newest 50 archived threads and never a
+// hidden one, so the Service says which of a Sent page's threads are archived or hidden.
+export function readSessionStates(sessionDbPath, sessionIds) {
+  const ids = [...new Set((sessionIds || []).filter((id) => typeof id === 'string' && id))].slice(0, 500)
+  const out = new Map()
+  if (!sessionDbPath || !ids.length || !existsSync(sessionDbPath)) return out
+  const database = new DatabaseSync(sessionDbPath, { readOnly: true })
+  try {
+    const rows = database.prepare(`SELECT id, archived, hidden FROM sessions WHERE id IN (${ids.map(() => '?').join(',')})`).all(...ids)
+    for (const row of rows) out.set(String(row.id), { archived: Boolean(row.archived), hidden: Boolean(row.hidden) })
+    return out
+  } finally {
+    database.close()
+  }
+}

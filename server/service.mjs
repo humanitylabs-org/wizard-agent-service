@@ -133,7 +133,7 @@ import { agentIngressPathAllowed, agentPathAllowed, createPrincipalResolver, isA
 import { createAppBindings, appForToken } from './app-bindings.mjs'
 import { createShareAgentRouting } from './share-agents.mjs'
 import { DEFAULT_PRIVATE_ACCESS_SOCKET, createPhoneSetup } from './phone-setup.mjs'
-import { readArchivedSessions } from './archived-sessions.mjs'
+import { readArchivedSessions, readSessionStates } from './archived-sessions.mjs'
 import { ARCHIVE_SOURCE_HEADER, archivePatch, createArchiveLog } from './archive-log.mjs'
 import { createHermesStateHealth } from './hermes-state-health.mjs'
 import { createMainProviderAttach } from './main-provider-attach.mjs'
@@ -4788,6 +4788,22 @@ function buildWizardServer(options, lifetime) {
     if (!scheduled && !(ownerSweep && principal?.kind === 'owner' && isSweepPhrase(text))) return null
     return { scheduled }
   }
+  // wizard-ux issue 2187: Map thread id → { archived, hidden } for a Sent page, from the read-only state.db (every
+  // thread, any age); without it, from the cached canonical listing (the threads it holds). A failed read says nothing.
+  const sentThreadStates = (ids) => {
+    const out = new Map()
+    if (!ids.length) return out
+    try {
+      const read = options.sentThreadStateReader ?? (hermesStatePath ? (list) => hermesStateHealth.read('sent-threads', () => readSessionStates(hermesStatePath, list)) : null)
+      if (read) return read(ids) ?? out
+    } catch { return out }
+    const want = new Set(ids)
+    for (const row of canonicalSessionCache.sessions || []) {
+      const id = String(row?.id ?? '')
+      if (want.has(id)) out.set(id, { archived: row.archived === true, hidden: row.hidden === true })
+    }
+    return out
+  }
   const catchUpSentThreads = async () => {
     const listing = await readCanonicalSessionsHttp((path) => hermesJson(path), { limit: 2000, archived: archivedListReader, parents: canonicalSessionParents })
     const listed = new Map(listing.map(row => [String(row.id), row]))
@@ -8063,8 +8079,16 @@ function buildWizardServer(options, lifetime) {
             // can see archived, so its sends from before the clear are left out (until it is listed again, not archived).
             const gone = catchUp.cleared()
             const back = id => canonicalSessionCache.sessions?.some?.(row => String(row?.id) === id && !row.archived)
-            const rows = page.rows.filter(row => !(row.thread_id && Object.hasOwn(gone, row.thread_id) && (Number(row.at) || 0) <= gone[row.thread_id].at && !back(row.thread_id))).map(row => {
+            const kept = page.rows.filter(row => !(row.thread_id && Object.hasOwn(gone, row.thread_id) && (Number(row.at) || 0) <= gone[row.thread_id].at && !back(row.thread_id)))
+            // wizard-ux issue 2187: what each row's thread is now. The shell lists only the newest 50 archived threads and
+            // never a hidden one, so without this an older archived thread (or a finished helper's hidden worker) stayed in
+            // Sent › Processed. Main-agent threads only; a privately routed row's thread lives in its own runtime.
+            const states = sentThreadStates(kept.filter(row => row.thread_id && (!row.agent_id || row.agent_id === MAIN_AGENT_ID)).map(row => row.thread_id))
+            const rows = kept.map(row => {
               const view = sentView(row), judged = typed.verdicts.get(row.id)
+              const state = row.thread_id && (!row.agent_id || row.agent_id === MAIN_AGENT_ID) ? states.get(row.thread_id) : null
+              if (state?.archived) view.thread_archived = true
+              if (state?.hidden) view.thread_hidden = true
               return judged ? { ...view, typed_guess: judged.guess, typed_verdict: judged.verdict } : view
             })
             sendJson(response, 200, { rows, next: page.next, check: sentLog.lastCheck(), typed_routing: typed.view }, { 'Cache-Control': 'no-store' })
