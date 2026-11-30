@@ -42,6 +42,15 @@ describe('the owner done store', () => {
     expect(store.undo('hermes', 't4', undo!.id)).toMatchObject({ id: 'done-undo01' })
     expect(store.undo('hermes', 't4', undo!.id)).toBeNull()
     expect(store.noteContext('hermes', 't4')).toBe('')
+    // A queued run's instructions at dispatch: a Mark done after admission is added, an undone one dropped.
+    const fresh = new OwnerDoneStore('', { now: c.now })
+    const admitted = ['Title note', fresh.noteContext('hermes', 'q1')].filter(Boolean).join('\n')
+    expect(fresh.refreshInstructions('hermes', 'q1', admitted)).toBe(admitted)
+    const late = fresh.record('hermes', 'q1', { id: 'done-late01', ask: SOFA })
+    const withLate = fresh.refreshInstructions('hermes', 'q1', admitted)
+    expect(withLate).toContain('Title note'); expect(withLate).toContain(`The owner marked “${SOFA}” done.`)
+    fresh.undo('hermes', 'q1', late!.id)
+    expect(fresh.refreshInstructions('hermes', 'q1', withLate)).toBe('Title note')
   })
 
   it('takes the done ask off the row, shows the next open item, and a newer reply wins', () => {
@@ -60,7 +69,13 @@ describe('the owner done store', () => {
     // A reply after the Mark done that asks again is on purpose: it shows.
     const newer = { ...one, last_assistant_at: new Date(c.at + 60_000).toISOString() }
     expect(store.project('hermes', newer)).toBe(newer)
-    // A list clip (…) of the ask is the same ask.
+    // A routed row with no reply field: the reader's own newest message time decides.
+    const bare = { id: 't1', wizard_attention: { state: 'needs_you', ask: LAMP } }
+    expect(store.project('hermes', bare, (c.at + 60_000) / 1000)).toBe(bare)
+    expect(store.project('hermes', bare, (c.at - 60_000) / 1000).wizard_attention).toBeUndefined()
+    // A list clip (…) of the ask is the same ask, and so is the 140-character Ready clip of a long one.
+    const long = 'x'.repeat(130) + ' and then the rest of a very long ask that goes on'
+    expect(sameAsk(long.slice(0, 140), long)).toBe(true)
     expect(sameAsk('Pick a colour for the…', LAMP)).toBe(true)
     expect(sameAsk('Pick a colour', LAMP)).toBe(false)
     // The shell reads the open items: ids, titles and asks only.
@@ -146,6 +161,35 @@ describe('POST /wizard/v1/thread-done, per agent kind', () => {
       expect((await s.raw('/wizard/v1/thread-done', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: '{}' })).status).toBe(415)
       const cross = post({ thread: 'wizard_done_one', ask: LAMP })
       expect((await s.raw('/wizard/v1/thread-done', { ...cross, headers: { ...cross.headers, 'Sec-Fetch-Site': 'cross-site' } })).status).toBe(403)
+    } finally { await s.close() }
+  }, 60_000)
+})
+
+describe('two devices on one box (stale device, simultaneous Mark done and Undo)', () => {
+  for (const kind of ['main', 'container']) it(`each event is its own item: no device erases another's / ${kind}`, async () => {
+    const d = tmp()
+    const s: any = await scene(kind, { ownerDoneStatePath: join(d, 'owner-done.json') })
+    try {
+      const agent = kind === 'main' ? '' : s.id
+      const phone = (body: object) => s.raw('/wizard/v1/thread-done', post({ ...(agent ? { agent } : {}), ...body }))
+      const desk = (body: object) => s.raw('/wizard/v1/thread-done', post({ ...(agent ? { agent } : {}), ...body }))
+      expect((await s.request('/api/sessions', post({ id: 'wizard_two_dev', source: 'wizard-mobile', hidden: false }))).status).toBe(201)
+      const t = Date.now() / 1000 - 120
+      s.sessions.get('wizard_two_dev').messages.push({ id: 1, role: 'user', content: 'Sort out the room', timestamp: t }, { id: 2, role: 'assistant', content: `Here.\n${tag(two)}`, timestamp: t + 10 })
+      const row = async () => ((await (await s.request('/api/sessions')).json()).data || []).find((r: any) => r.id === 'wizard_two_dev')
+      // Simultaneous: the phone marks the lamp, the desktop the sofa, at the same moment. Both stand.
+      const [a, b] = await Promise.all([phone({ thread: 'wizard_two_dev', id: 'done-phone-1', ask: LAMP, item: 'lamp-colour' }), desk({ thread: 'wizard_two_dev', id: 'done-desk-1', ask: SOFA, item: 'sofa-fabric' })])
+      expect([a.status, b.status]).toEqual([200, 200])
+      expect((await row())?.wizard_attention).toBeUndefined()
+      // The same tap retried (a flaky network) is one event, not two.
+      expect((await (await phone({ thread: 'wizard_two_dev', id: 'done-phone-1', ask: LAMP, item: 'lamp-colour' })).json()).event.id).toBe('done-phone-1')
+      // A stale device undoes only its own event: the desktop's Mark done of the sofa stays.
+      expect((await (await phone({ thread: 'wizard_two_dev', undo: 'done-phone-1' })).json()).undone).toBe(true)
+      expect((await row())?.wizard_attention).toMatchObject({ state: 'needs_you', ask: LAMP })
+      expect((await row())?.wizard_attention?.items?.map((i: any) => i.id)).toEqual(['lamp-colour'])
+      // An Undo of an event that is already gone changes nothing.
+      expect((await (await desk({ thread: 'wizard_two_dev', undo: 'done-phone-1' })).json()).undone).toBe(false)
+      expect((await row())?.wizard_attention).toMatchObject({ ask: LAMP })
     } finally { await s.close() }
   }, 60_000)
 })

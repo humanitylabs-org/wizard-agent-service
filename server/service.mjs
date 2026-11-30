@@ -3664,6 +3664,8 @@ function buildWizardServer(options, lifetime) {
   const routedQueues = agents && options.runQueueStatePath ? createRoutedQueues({ launchHold, archiveHold: () => archiveHoldOn(), registry: agents, queuedHistory: queuedOwnerHistory, restoreOwnerTurns: routedOwnerTurns, keepOwnerTurns: ownerTurnLedger, own: dispose => lifetime.own(dispose), ...providerRecoveryOptions, pollIntervalMs: options.runQueuePollIntervalMs ?? 1500, maxActive: Number(options.runQueueMaxActive ?? 8),
     ...(options.runQueueLaunchWaitMs !== undefined ? { launchWaitMs: Number(options.runQueueLaunchWaitMs) } : {}),
     decorateDispatch: (agentId, sessionId, body) => {
+      // Mark done (wizard-ux issue 2166): the owner's done events as they stand at dispatch, not at admission.
+      try { const ins = ownerDone.refreshInstructions(agentId, sessionId, body.instructions); if (ins !== String(body.instructions || '')) body = { ...body, instructions: ins } } catch { /* optional */ }
       const note = heavyNotices(agentId, sessionId)
       return note && !String(body.instructions || '').includes(note) ? { ...body, instructions: [body.instructions, note].filter(Boolean).join('\n') } : body
     }, onDispatch: acknowledgeHeavyNotices, onStatus: (agent, thread, output) => spaceFiling.apply(agent, thread, parseStatus(output)),
@@ -3722,7 +3724,7 @@ function buildWizardServer(options, lifetime) {
         background: threadBackground(truth), heavyPending: !!truth.heavyPending, live: liveWorker(truth) })
     },
     acknowledgeHeavyNotices,
-    ownerDone: (agentId, row) => ownerDone.project(agentId, row),
+    ownerDone: (agentId, row, assistantAt) => ownerDone.project(agentId, row, assistantAt),
     fetchAgent: (agent, path, init) => routedQueues ? routedQueues.fetch(agent, path, init) : agents.fetchAgent(agent, path, init),
     // A graceful restart's held first sends stay listed (wizard-ux issue 1362): this agent's own queue, only while the
     // restart switch is on and the agent already has a queue (a list read never creates one).

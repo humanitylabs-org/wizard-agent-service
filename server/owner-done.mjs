@@ -36,7 +36,10 @@ export function sameAsk(a, b) {
   if (!x || !y) return false
   if (x === y) return true
   const cut = s => s.endsWith('…') ? s.slice(0, -1).trimEnd() : ''
-  return (!!cut(x) && y.startsWith(cut(x))) || (!!cut(y) && x.startsWith(cut(y)))
+  if ((!!cut(x) && y.startsWith(cut(x))) || (!!cut(y) && x.startsWith(cut(y)))) return true
+  // A list clip with no ellipsis (the 140-character Ready line) is the start of the full ask.
+  const [short, long] = x.length <= y.length ? [x, y] : [y, x]
+  return short.length >= 120 && long.startsWith(short)
 }
 const itemText = item => String(item?.ask || item?.title || '')
 const epochMs = value => {
@@ -141,6 +144,17 @@ export class OwnerDoneStore {
     return [NOTE_HEAD, ...lines, ...events.map(event => this.noteLine(event))].join('\n')
   }
 
+  /** A queued run's instructions at dispatch: its owner done lines replaced by the ones still pending now (a Mark done
+   *  after admission is added, an undone one dropped). Unchanged text when nothing applies. */
+  refreshInstructions(agent, thread, instructions) {
+    const text = String(instructions || '')
+    const mine = line => line === NOTE_HEAD || line.startsWith('[Wizard owner done] ') || /^The owner marked “.*” done(?: \(item [a-z0-9-]+\))?\.$/u.test(line)
+    const lines = text.split('\n'), kept = lines.filter(line => !mine(line))
+    const note = this.noteContext(agent || 'hermes', thread)
+    if (kept.length === lines.length && !note) return text
+    return [kept.join('\n'), note].filter(Boolean).join('\n')
+  }
+
   /** A run was dispatched with these instructions: the events whose exact line it carried are delivered. */
   acknowledge(agent, thread, body) {
     agent ||= 'hermes'
@@ -154,13 +168,15 @@ export class OwnerDoneStore {
   }
 
   /** The row as the owner's lists show it once his events are applied (see the head of this file). */
-  project(agent, row) {
+  project(agent, row, assistantAt = null) {
     if (!row || typeof row.id !== 'string') return row
     const events = this.events(agent || 'hermes', row.id)
     if (!events.length) return row
     const attention = row.wizard_attention
     if (!attention || typeof attention !== 'object' || !ASK_STATES.has(attention.state)) return row
-    const reply = replyAt(row)
+    // The row's newest reply; a routed row may carry it only in the reader's own newest message time.
+    let reply = replyAt(row)
+    if (!Number.isFinite(reply)) reply = epochMs(assistantAt)
     const live = events.filter(event => !(event.at < reply))
     if (!live.length) return row
     const doneIds = new Set(live.map(event => event.item).filter(Boolean))
@@ -168,8 +184,9 @@ export class OwnerDoneStore {
     const items = Array.isArray(attention.items) ? attention.items : []
     const askItem = items.find(item => sameAsk(itemText(item), attention.ask)) ?? (items.length === 1 ? items[0] : null)
     const covered = done(attention.ask) || (!!askItem && doneIds.has(askItem.id))
-    const left = items.filter(item => item !== askItem && !doneIds.has(item.id) && !done(itemText(item)))
-    if (!covered) return left.length === items.length ? row : { ...row, wizard_attention: { ...attention, items: left } }
+    const open = items.filter(item => !doneIds.has(item.id) && !done(itemText(item)))
+    if (!covered) return open.length === items.length ? row : { ...row, wizard_attention: { ...attention, items: open } }
+    const left = open.filter(item => item !== askItem)
     const next = left.find(item => item.state === 'needs_you' && itemText(item))
     const { wizard_attention: _gone, ...rest } = row
     if (!next) return rest
