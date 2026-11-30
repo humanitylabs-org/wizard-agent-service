@@ -2774,7 +2774,7 @@
     },
     {
       "id": "chat-mark-done-finishes",
-      "description": "wizard-ux issue 2166 (shell switch wizard/mark-done-archives, off by default): Mark done on a Needs you ask posts one quiet owner event (POST /wizard/v1/thread-done {thread, agent?, id, message, item?, ask, approval?}; {undo: id} takes it back). The Service keeps it per agent and thread (server/owner-done.mjs), takes that ask off the row's Needs you on every device for main and routed lists (the next open needs_you item of that reply takes its place; a reply newer than the event that asks again wins), puts it into that thread's next run notes once (acknowledged on dispatch, like heavy-work notices; an approval's turn is the owner's own message, so it is never repeated), sets the main agent's tracker item done, and row attention carries its open needs_you items (id, title, ask) so the shell can tell the only ask from one of several. With the switch on the shell archives the thread when nothing else waits (Undo withdraws the event and restores both), keeps it with the next ask shown when another waits, and an approval also sends one owner message through the thread's own send path.",
+      "description": "wizard-ux issue 2166 (shell switch wizard/mark-done-archives, off by default): Mark done on a Needs you ask posts one quiet owner event (POST /wizard/v1/thread-done {thread, agent?, id, message, item?, ask, approval?}; {undo: id} takes it back). The Service keeps it per agent and thread (server/owner-done.mjs), takes that ask off the row's Needs you on every device for main and routed lists (the next open needs_you item of that reply takes its place; a reply newer than the event that asks again wins), puts it into that thread's next run notes once (acknowledged on dispatch, like heavy-work notices; an approval's turn is the owner's own message, so it is never repeated), sets the main agent's tracker item done, and row attention carries its open needs_you items (id, title, ask) so the shell can tell the only ask from one of several. With the switch on the shell archives the thread when nothing else waits (Undo withdraws the event and restores both), keeps it with the next ask shown when another waits, and an approval also sends one owner message through the thread's own send path. wizard-ux issue 2183: the thread's actions row then reads Snooze · Mark done (Archive hidden there, since both archive), and that row's Mark done always archives through Archive's path, also when another ask waits.",
       "layer": "ux",
       "how_to_test": "In this repo run npx vitest run tests/owner-done.test.ts: the store, the list projection, the tracker item and, for main, host-profile, container and restricted threads, the real route: one open ask leaves the row (full and view=list), two open asks leave the other on the row with its items, Undo brings it back, no run starts, and the thread's next upstream run carries the marked-done line once. In wizard-ux run node --test tests/mark-done-archives.test.mjs (the switch, the approval rule, the event and send for main and the three routed kinds) and the browser proof wizard-ux/tests/qa-mark-done-archives.cjs (phone and desktop, Nebula and Grove, main and routed threads; QA_EXPECT=broken records today's clear-only Mark done). Synthetic source-executing fixtures only.",
       "source_refs": [
@@ -2790,6 +2790,7 @@
       "reference_tests": [
         "wizard-ux/tests/mark-done-archives.test.mjs",
         "wizard-ux/tests/qa-mark-done-archives.cjs",
+        "wizard-ux/tests/vote-chip-row.test.mjs",
         "tests/owner-done.test.ts"
       ],
       "fixture": null,
@@ -2818,9 +2819,9 @@
     },
     {
       "id": "chat-attention-votes",
-      "description": "wizard-ux issue 2112 (switch wizard/attention-votes, off by default; Service half wizard-agent-service issue 746): an idle thread whose last message is the agent's shows one quiet text button under it, Didn't need me while the lists put the thread in Inbox and Should've notified me while they put it in Sent. One tap stores a vote for that agent turn (PUT /wizard/v1/attention-votes/<thread> {turn, vote, shown_in}, ?agent=<id> for a routed agent's thread), a second takes it back (DELETE ?turn=), and GET shows ✓ Noted on every device. A vote is feedback for the Inbox triage, never an action: no archive, attention, Ready, read, Sent, run or message change.",
+      "description": "wizard-ux issue 2112 (switch wizard/attention-votes, off by default; Service half wizard-agent-service issue 746): an idle thread whose last message is the agent's shows Didn't need me while the lists put the thread in Inbox and Should've notified me while they put it in Sent; since wizard-ux issue 2183 it is an outlined chip at the left end of the thread's Snooze / Archive row (crossed-out or ringing bell; after the tap a check and the accent, Moved to Sent / Moved to Inbox with Smart inbox on, wizard-ux issue 2182), never a line of its own, and on a phone the row's Snooze is icon-only so the row stays one line. One tap stores a vote for that agent turn (PUT /wizard/v1/attention-votes/<thread> {turn, vote, shown_in}, ?agent=<id> for a routed agent's thread), a second takes it back (DELETE ?turn=), and GET shows ✓ Noted on every device. A vote is feedback for the Inbox triage, never an action: no archive, attention, Ready, read, Sent, run or message change.",
       "layer": "ux",
-      "how_to_test": "In wizard-ux run node --test tests/attention-votes.test.mjs (the real WizCore.attentionVotes for main, host-profile, container and restricted threads: words per place, ?agent= on GET, PUT and DELETE, rollback, stale read, two devices) and the browser proof wizard-ux/tests/qa-attention-votes.cjs (phone, Classic and AI apps desktop, three skins, fake box: before/after snapshot of Inbox, Ready, badges and the thread's state). Server side: tests/attention-votes.test.ts once wizard-agent-service#747 lands. Synthetic evidence, not live box proof.",
+      "how_to_test": "In wizard-ux run node --test tests/attention-votes.test.mjs (the real WizCore.attentionVotes for main, host-profile, container and restricted threads: words per place, ?agent= on GET, PUT and DELETE, rollback, stale read, two devices) and the browser proof wizard-ux/tests/qa-attention-votes.cjs (phone, Classic and AI apps desktop, three skins, fake box: before/after snapshot of Inbox, Ready, badges and the thread's state). The chip on the actions row (wizard-ux issue 2183): node --test tests/vote-chip-row.test.mjs and the browser proof wizard-ux/tests/qa-vote-chip-row.cjs (one row, no wrap or sideways scroll at 412 px and 1280 px, every switch combination). Server side: tests/attention-votes.test.ts once wizard-agent-service#747 lands. Synthetic evidence, not live box proof.",
       "source_refs": [
         "wizard-ux/web/core/chats-threadacts.js",
         "wizard-ux/web/core/chats-threadpaint.js",
@@ -2828,7 +2829,9 @@
       ],
       "reference_tests": [
         "wizard-ux/tests/attention-votes.test.mjs",
-        "wizard-ux/tests/qa-attention-votes.cjs"
+        "wizard-ux/tests/qa-attention-votes.cjs",
+        "wizard-ux/tests/vote-chip-row.test.mjs",
+        "wizard-ux/tests/qa-vote-chip-row.cjs"
       ],
       "fixture": null,
       "policy_exemptions": []
