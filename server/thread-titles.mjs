@@ -81,12 +81,14 @@ function openerWordsFrom(text) {
 const CLASH_SUFFIX = /\s*(?:#\d+|\(\d{1,2} [A-Za-z]{3}(?: \d{2}:\d{2}(?: [a-z0-9]{1,4})?)?\))$/u
 export const titleKey = (value) => squash(value).toLocaleLowerCase().replace(CLASH_SUFFIX, '')
 
-// Sentence-like titles (the opener's auto title) that should give way to a project label.
-export function looksLikeSentence(title) {
+// Sentence-like titles (the opener's auto title) that should give way to a project label. A project label has one to
+// four words; a channel post name (issue 766, channels on) may have five, as the channel instructions ask.
+export const POST_WORDS_MAX = 5
+export function looksLikeSentence(title, { maxWords = 4 } = {}) {
   const text = squash(title)
   if (!text) return true
   if (LEADING_VERB.test(text)) return true
-  return text.replace(CLASH_SUFFIX, '').split(/\s+/u).filter(word => word !== '·').length > 4
+  return text.replace(CLASH_SUFFIX, '').split(/\s+/u).filter(word => word !== '·').length > maxWords
 }
 
 // A title that is not a label (issue 694): a leading verb (a task line), more than six words outside a " · " surface,
@@ -126,9 +128,9 @@ export function labelFrom(value) {
 
 // Opener words, not a topic: a sentence, a first-person or conversational fragment, a comma clause.
 const CHATTER = /(?:^|\s)(?:i|i'm|i'd|i've|my|me|we|you|your|our|isn't|aren't|don't|doesn't|won't|can't|couldn't|could|would|should|actually|just|bro|hey|please)(?=[\s,.]|$)|[,;?!]/iu
-export function looksLikeOpener(title) {
+export function looksLikeOpener(title, { maxWords = 4 } = {}) {
   const text = squash(title)
-  return !text || looksLikeSentence(text) || CHATTER.test(text)
+  return !text || looksLikeSentence(text, { maxWords }) || CHATTER.test(text)
 }
 
 // ---- Topic: the app or area a thread works on, from facts the Service already holds. ----
@@ -414,7 +416,10 @@ export class ThreadTitleStore {
 // Decide whether an agent proposal renames the thread. Returns the title to apply, or ''.
 // `topic` (main chats only; undefined leaves routed agents untouched) is the app or area the Service worked out: an
 // agent that echoes the opener placeholder, or proposes opener words, gets that topic instead - or no rename.
-export function titleToApply({ currentTitle, proposed, record, assistantAt, topic }) {
+// `post` (issue 766: channels are on, so the title is the chat's post name) accepts up to five words, and a stand-in
+// title then comes from the proposal's own words first and never equals one of the `avoid` names (the status subject
+// and the channel names), since a channel already names the project and every chat in it would share that title.
+export function titleToApply({ currentTitle, proposed, record, assistantAt, topic, post = false, avoid = /** @type {unknown[]} */ ([]) }) {
   if (!proposed || record?.locked) return ''
   if (assistantAt !== null && assistantAt !== undefined && record?.appliedFor === assistantAt) return ''
   let next = normalizeTitle(proposed)
@@ -424,17 +429,22 @@ export function titleToApply({ currentTitle, proposed, record, assistantAt, topi
   const needsLabel = record?.provisional === true || isSentenceTitle(currentTitle)
   // A task line or sentence is never applied, on any agent (routed agents pass no topic).
   const sentence = isSentenceTitle(next) || isSentenceTitle(squash(proposed).replace(/[.!?。]+$/u, ''))
+  const words = post ? { maxWords: POST_WORDS_MAX } : {}
+  const avoided = new Set((Array.isArray(avoid) ? avoid : []).map(titleKey).filter(Boolean))
+  const standIn = (value) => value && !(post && avoided.has(titleKey(value))) ? value : ''
   if (topic !== undefined) {
     const echoedPlaceholder = record?.provisional === true && titleKey(next) === titleKey(record.title || currentTitle)
-    if (echoedPlaceholder || sentence || looksLikeOpener(next)) {
+    if (echoedPlaceholder || sentence || looksLikeOpener(next, words)) {
       // The topic stands in only for a title that must give way; a label stays when the proposal is unusable.
-      next = needsLabel ? normalizeTitle(topic) : ''
-      if (!next || next.length < 3 || looksLikeOpener(next) || isSentenceTitle(next)) next = ''
+      const area = needsLabel ? normalizeTitle(topic) : ''
+      next = area && area.length >= 3 && !looksLikeOpener(area) && !isSentenceTitle(area) ? area : ''
+      // A post name comes from the proposal's own words before the topic (in a channel, the topic is the channel's name).
+      next = needsLabel && post ? standIn(echoedPlaceholder ? '' : labelFrom(proposed)) || standIn(next) : next
     }
   } else if (sentence) next = ''
   if (!next) {
     if (!needsLabel) return ''
-    next = labelFrom(proposed) || labelFrom(currentTitle) || labelFrom(record?.title)
+    next = standIn(labelFrom(proposed)) || standIn(labelFrom(currentTitle)) || standIn(labelFrom(record?.title))
     if (!next) return ''
   }
   const currentKey = titleKey(currentTitle)

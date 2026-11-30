@@ -76,6 +76,21 @@ describe('when a title changes', () => {
     expect((titleToApply as any)({ currentTitle: 'A', proposed: 'B project', record: { appliedFor: 7 }, assistantAt: 7 })).toBe('')
   })
 
+  it('keeps a five-word post name with channels on and never stands in the channel name (issue 766)', () => {
+    const record = { provisional: true, title: 'Where are the Mac app', appliedFor: null }
+    const decide = (proposed: string, post: boolean) => titleToApply({ currentTitle: 'Where are the Mac app', proposed, record, assistantAt: 1, topic: topicFor({ subject: 'Reports' }), post, avoid: post ? ['Reports', 'Reports', 'Inbox'] : [] })
+    expect(decide('Mac app and forum readiness', true)).toBe('Mac app and forum readiness')
+    expect(decide('Review the Mac app and forum readiness', true)).toBe('Mac app')
+    expect(decide('Reports', true)).toBe('Reports') // the agent's own choice, not a stand-in
+    expect(decide('Where are the Mac app', true)).toBe('Mac app') // an echoed placeholder never becomes the channel name
+    expect(decide('Mac app and forum readiness and more', true)).not.toBe('Reports')
+    // Channels off: unchanged, a project label has one to four words.
+    expect(decide('Mac app and forum readiness', false)).toBe('Reports')
+    expect(looksLikeOpener('Mac app and forum readiness')).toBe(true)
+    expect(looksLikeOpener('Mac app and forum readiness', { maxWords: 5 })).toBe(false)
+    expect(looksLikeOpener('I need the Mac app', { maxWords: 5 })).toBe(true)
+  })
+
   it('marks renames in the thread, quietly for a barely-seen opener title', async () => {
     let now = 1_000_000
     const path = join(await tempDir(), 'titles.json')
@@ -563,6 +578,32 @@ describe('the Agent Service applies titles through Hermes', () => {
     const after = (await list()).title
     expect(after).toBe('Inbox')
     expect(after.length).toBeLessThanOrEqual(32)
+  })
+  // Issue 766: with channels on, the title is the chat's post name (two to five words), and a fallback is never the channel's own name.
+  const channelChat = async (proposal: string, opener = 'Hey, where are the Mac app and the forum at') => {
+    const directory = await tempDir()
+    const { createChannelStore } = await import('../server/channel-store.mjs')
+    const store = createChannelStore(join(directory, 'channels.sqlite'))
+    const reports = (store.create as any)({ name: 'Reports' })
+    store.close?.()
+    const setup = await fixture({ title: null, startedAgo: 5, queued: true, subject: 'Reports', proposal, extra: { channelStore: true, wizardOsHome: directory } })
+    setup.reply.channel = reports.id
+    await firstSend(setup.origin, 'first-send-766', opener)
+    await settle()
+    return setup
+  }
+  it('keeps a five-word post name in a channel instead of the channel name (issue 766)', async () => {
+    const { list, patches } = await channelChat('Mac app and forum readiness')
+    await list(); await settle()
+    expect(patches.map((patch) => patch.body.title).slice(1)).toEqual(['Mac app and forum readiness'])
+    expect((await list()).title).toBe('Mac app and forum readiness')
+  })
+  it('never falls back to the channel name for an unusable post name (issue 766)', async () => {
+    const { list, patches } = await channelChat('Review the Mac app and forum readiness')
+    await list(); await settle()
+    const titles = patches.map((patch) => patch.body.title).slice(1)
+    expect(titles).toEqual(['Mac app'])
+    expect((await list()).title).not.toMatch(/^Reports/u)
   })
   it('repairs stored sentence titles once on update and never touches an owner-set title (issue 694)', async () => {
     const { list, patches, directory, statePath } = await fixture({ title: 'Fix archive navigation after thread link', titleSource: 'llm', others: [['wizard_mine', 'My very long owner title that I typed on purpose myself']], subject: '', proposal: 'Fix archive navigation after thread link', extra: { titleRepairDelayMs: 5, respellStoredTitles: false } })

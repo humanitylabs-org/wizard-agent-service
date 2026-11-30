@@ -6008,7 +6008,11 @@ function buildWizardServer(options, lifetime) {
       const record = known ?? null
       // The topic (app or area) stands in when the agent echoes the opener placeholder or proposes opener words.
       const topic = topicFor({ appId: status?.app_id, catalog: appCatalog(), texts: [record?.title, current.title], subject: status?.subject })
-      const next = titleToApply({ currentTitle: current.title, proposed, record: { ...(record ?? {}), locked: titleLocked(current, record) }, assistantAt, topic })
+      // Channels on (issue 766): the title is the chat's post name, never the channel's own name or the subject.
+      const post = channelAgentFilingOn()
+      let channelNames = []
+      if (post) { try { channelNames = channelStoreNow()?.list({ agent: MAIN_AGENT_ID }).channels.map(channel => channel.name) ?? [] } catch { channelNames = [] } }
+      const next = titleToApply({ currentTitle: current.title, proposed, record: { ...(record ?? {}), locked: titleLocked(current, record) }, assistantAt, topic, post, avoid: post ? [status?.subject, ...channelNames] : [] })
       if (!next) { threadTitleStore.markConsidered(sessionId, assistantAt); return }
       const applied = await patchHermesTitle(sessionId, next)
       if (!applied) { threadTitleStore.markConsidered(sessionId, assistantAt); return }
