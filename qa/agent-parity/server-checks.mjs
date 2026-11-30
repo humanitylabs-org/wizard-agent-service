@@ -1301,8 +1301,12 @@ export const serverChecks = {
     assert.equal((await vote({ turn: '901', vote: 'needed', shown_in: 'sent' })).status, 200)
     const listed = (await (await s.raw(`/wizard/v1/attention-votes/${thread}${q()}`)).json()).votes
     assert.deepEqual(listed.map(v => [v.turn, v.vote]), [['901', 'needed']], 'a second vote on the same turn replaces the first')
+    // wizard-ux issue 2182: the no-thread list names this kind's thread once, with its agent on a routed kind.
+    const mine = (await (await s.raw('/wizard/v1/attention-votes')).json()).votes.filter(v => v.thread_id === thread)
+    assert.deepEqual(mine.map(v => [v.agent || '', v.turn, v.vote]), [[s.kind === 'main' ? '' : s.id, '901', 'needed']], 'the list of every thread\'s newest vote')
     assert.equal((await (await s.raw(`/wizard/v1/attention-votes/${thread}${q('turn=901')}`, { method: 'DELETE' })).json()).removed, true)
     assert.deepEqual((await (await s.raw(`/wizard/v1/attention-votes/${thread}${q()}`)).json()).votes, [], 'DELETE takes it back')
+    assert.equal((await (await s.raw('/wizard/v1/attention-votes')).json()).votes.filter(v => v.thread_id === thread).length, 0, 'gone from the list too')
     assert.equal((await vote({ turn: '901', vote: 'needed' }, 'wizard_votes_unknown')).status, 404, 'unknown thread')
     assert.equal((await vote({ turn: '901', vote: 'maybe' })).status, 400, 'bad vote')
     assert.equal(writes(), writesBefore, 'only reads reached the agent: no run, no session write')

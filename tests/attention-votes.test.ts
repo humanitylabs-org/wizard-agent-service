@@ -241,7 +241,11 @@ describe('attention votes on every agent kind', () => {
       expect(put.status).toBe(200)
       expect((await put.json()).vote).toMatchObject({ thread_id: id, turn: '701', vote: 'needed', attention_state: 'done', ask: 'Booked the table', ...(agent ? { agent } : {}) })
       expect((await (await s.raw(`/wizard/v1/attention-votes/${id}${q()}`)).json()).votes.map((v: any) => v.vote)).toEqual(['needed'])
+      // wizard-ux issue 2182: the no-thread list names this thread once, with its agent on a routed kind.
+      const all = (await (await s.raw('/wizard/v1/attention-votes')).json()).votes.filter((v: any) => v.thread_id === id)
+      expect(all.map((v: any) => [v.agent ?? '', v.turn, v.vote])).toEqual([[agent, '701', 'needed']])
       expect((await (await s.raw(`/wizard/v1/attention-votes/${id}${q('turn=701')}`, { method: 'DELETE' })).json()).removed).toBe(true)
+      expect((await (await s.raw('/wizard/v1/attention-votes')).json()).votes.filter((v: any) => v.thread_id === id)).toEqual([])
       expect((await s.raw(`/wizard/v1/attention-votes/wizard_unknown_746${q()}`)).status).toBe(404)
       // Only reads reached the agent: no message, no run, no session change.
       expect(runs(s).length).toBe(before)
