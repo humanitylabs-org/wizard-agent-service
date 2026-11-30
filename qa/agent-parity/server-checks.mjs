@@ -1859,6 +1859,8 @@ export const serverChecks = {
         assert.ok([200, 202].includes(typed.status))
         await new Promise(r => setTimeout(r, 100))
         assert.equal((await rows()).length, 7, `${s.kind}: this agent's own turns are not main Sent rows`)
+        // wizard-ux issue 2187: thread marks come only from main's own store; this kind's rows carry none.
+        assert.ok(!(await rows()).some(x => 'thread_archived' in x || 'thread_hidden' in x), `${s.kind}: no thread marks without main's store`)
         await spoken()
         return
       }
@@ -1877,6 +1879,22 @@ export const serverChecks = {
       assert.deepEqual([(await row(walk.sent_id)).decided_by, (await row(walk.sent_id)).rules_matched], ['owner_words', ['wants_reply:walk me through']])
       assert.equal((await s.request('/v1/runs', post({ session_id: 'wizard_sent_orb', input: 'Walk me through the budget' }))).status, 202)
       await settle(async () => (await row(walk.sent_id)).thread_id === 'wizard_sent_orb', 'the orb row links to its visible thread')
+      // wizard-ux issue 2187: each row says what its thread is now, read from main's state.db (any age), so the shell's
+      // Sent leaves out archived threads it never listed and hidden workers. Open threads carry no mark.
+      const noteThread = (await row(note.sent_id)).thread_id
+      assert.ok(!(await rows()).some(x => 'thread_archived' in x), 'nothing archived yet: no mark')
+      const stateDb = new DatabaseSync(join(s.root, 'hermes-state.db'))
+      try {
+        stateDb.prepare('INSERT INTO sessions (id, archived) VALUES (?, 1) ON CONFLICT(id) DO UPDATE SET archived = 1').run('wizard_sent_orb')
+        stateDb.prepare('INSERT INTO sessions (id, hidden) VALUES (?, 1) ON CONFLICT(id) DO UPDATE SET hidden = 1').run(noteThread)
+      } finally { stateDb.close() }
+      const marked = await rows()
+      assert.equal(marked.find(x => x.id === walk.sent_id).thread_archived, true, 'an archived thread is marked')
+      assert.equal(marked.find(x => x.id === note.sent_id).thread_hidden, true, 'a hidden worker is marked')
+      assert.ok(!('thread_archived' in marked.find(x => x.id === note.sent_id)) && !('thread_hidden' in marked.find(x => x.id === walk.sent_id)), 'each mark only where it holds')
+      const restoreDb = new DatabaseSync(join(s.root, 'hermes-state.db'))
+      try { restoreDb.prepare('UPDATE sessions SET archived = 0 WHERE id = ?').run('wizard_sent_orb') } finally { restoreDb.close() }
+      assert.ok(!('thread_archived' in (await rows()).find(x => x.id === walk.sent_id)), 'restored: the mark is gone on the next read')
       await spoken()
       // A typed first message is a typed row: visible thread, classified silently.
       reply = { route: 'dump', title: 'New phone', confidence: 0.8 }
