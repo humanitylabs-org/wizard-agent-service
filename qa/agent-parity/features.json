@@ -1641,6 +1641,23 @@
       "policy_exemptions": []
     },
     {
+      "id": "channel-post-titles",
+      "description": "Issue 766 (a bug fix, on for everyone with channels): with channels on, a chat's title is its post name, two to five plain words as the channel instructions ask. A five-word post name the agent proposes is kept (main used to refuse anything over four words and fall back to the status subject, which in a channel is the channel's name). A title that equals the status subject or one of the agent's channel names is never applied, proposed or stood in; a stand-in comes from the proposal's own words first. With channels off nothing changes.",
+      "layer": "server",
+      "how_to_test": "Through each main, host-profile, container and restricted agent's real Service routes with the channel store on: make a 'Synthetic Reports' channel for this agent, then the agent's status line (subject 'Synthetic Reports', channel = that channel) proposes 'Mac app and forum readiness': the chat is titled exactly that in Hermes and on the list. Then it proposes 'Synthetic Reports': the title stays 'Mac app and forum readiness'. tests/thread-titles.test.ts covers main on a provisional placeholder through the real Service (five-word post name kept; a sentence proposal gives 'Mac app', never the channel's name) and the rule with channels off. Fixture evidence, not a live box.",
+      "source_refs": [
+        "server/thread-titles.mjs",
+        "server/routed-presentation.mjs",
+        "server/service.mjs"
+      ],
+      "reference_tests": [
+        "tests/thread-titles.test.ts",
+        "qa/agent-parity/server-checks.mjs"
+      ],
+      "fixture": "channel-post-titles",
+      "policy_exemptions": []
+    },
+    {
       "id": "automatic-titles",
       "description": "Project-home titles stay stable for sub-asks, broaden legacy feature labels once, change for a new project and respect owner locks; the app-name rule reaches every runtime and main chats replace an echoed opener placeholder with the app topic",
       "layer": "server",

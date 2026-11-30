@@ -78,12 +78,18 @@ describe('when a title changes', () => {
 
   it('keeps a five-word post name with channels on and never stands in the channel name (issue 766)', () => {
     const record = { provisional: true, title: 'Where are the Mac app', appliedFor: null }
-    const decide = (proposed: string, post: boolean) => titleToApply({ currentTitle: 'Where are the Mac app', proposed, record, assistantAt: 1, topic: topicFor({ subject: 'Reports' }), post, avoid: post ? ['Reports', 'Reports', 'Inbox'] : [] })
+    const decide = (proposed: string, post: boolean) => titleToApply({ currentTitle: 'Where are the Mac app', proposed, record, assistantAt: 1, topic: topicFor({ subject: 'Reports' }), post, avoid: post ? ['Reports', 'Inbox'] : [], subject: 'Reports' })
     expect(decide('Mac app and forum readiness', true)).toBe('Mac app and forum readiness')
     expect(decide('Review the Mac app and forum readiness', true)).toBe('Mac app')
-    expect(decide('Reports', true)).toBe('Reports') // the agent's own choice, not a stand-in
+    expect(decide('Reports', true)).toBe('Mac app') // the channel's own name is never a post name, proposed or not
+    expect(titleToApply({ currentTitle: 'Tokyo hotel booking', proposed: 'Reports', record: { appliedFor: null }, assistantAt: 1, post: true, avoid: ['Reports'] })).toBe('')
     expect(decide('Where are the Mac app', true)).toBe('Mac app') // an echoed placeholder never becomes the channel name
     expect(decide('Mac app and forum readiness and more', true)).not.toBe('Reports')
+    // A chat in no channel: the agent may still name its subject, but the subject never stands in for a refused post name.
+    const loose = (proposed: string) => titleToApply({ currentTitle: 'Where are the Mac app', proposed, record, assistantAt: 1, topic: topicFor({ subject: 'DeFleur' }), post: true, avoid: ['Reports'], subject: 'DeFleur' })
+    expect(loose('DeFleur')).toBe('DeFleur')
+    expect(loose('Review the DeFleur captions for me please')).toBe('DeFleur captions')
+    expect(loose('Fix it')).toBe('Mac app')
     // Channels off: unchanged, a project label has one to four words.
     expect(decide('Mac app and forum readiness', false)).toBe('Reports')
     expect(looksLikeOpener('Mac app and forum readiness')).toBe(true)

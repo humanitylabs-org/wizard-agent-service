@@ -417,9 +417,10 @@ export class ThreadTitleStore {
 // `topic` (main chats only; undefined leaves routed agents untouched) is the app or area the Service worked out: an
 // agent that echoes the opener placeholder, or proposes opener words, gets that topic instead - or no rename.
 // `post` (issue 766: channels are on, so the title is the chat's post name) accepts up to five words, and a stand-in
-// title then comes from the proposal's own words first and never equals one of the `avoid` names (the status subject
-// and the channel names), since a channel already names the project and every chat in it would share that title.
-export function titleToApply({ currentTitle, proposed, record, assistantAt, topic, post = false, avoid = /** @type {unknown[]} */ ([]) }) {
+// title then comes from the proposal's own words first. No title, proposed or stood in, equals one of the `avoid` names
+// (the agent's channel names), and no stand-in equals `subject` (with channels on, the subject names the channel): every
+// chat in that channel would share the title.
+export function titleToApply({ currentTitle, proposed, record, assistantAt, topic, post = false, avoid = /** @type {unknown[]} */ ([]), subject = '' }) {
   if (!proposed || record?.locked) return ''
   if (assistantAt !== null && assistantAt !== undefined && record?.appliedFor === assistantAt) return ''
   let next = normalizeTitle(proposed)
@@ -431,7 +432,8 @@ export function titleToApply({ currentTitle, proposed, record, assistantAt, topi
   const sentence = isSentenceTitle(next) || isSentenceTitle(squash(proposed).replace(/[.!?。]+$/u, ''))
   const words = post ? { maxWords: POST_WORDS_MAX } : {}
   const avoided = new Set((Array.isArray(avoid) ? avoid : []).map(titleKey).filter(Boolean))
-  const standIn = (value) => value && !(post && avoided.has(titleKey(value))) ? value : ''
+  const notChannel = (value) => value && !(post && avoided.has(titleKey(value))) ? value : ''
+  const standIn = (value) => notChannel(value) && !(post && titleKey(subject) && titleKey(value) === titleKey(subject)) ? value : ''
   if (topic !== undefined) {
     const echoedPlaceholder = record?.provisional === true && titleKey(next) === titleKey(record.title || currentTitle)
     if (echoedPlaceholder || sentence || looksLikeOpener(next, words)) {
@@ -442,6 +444,8 @@ export function titleToApply({ currentTitle, proposed, record, assistantAt, topi
       next = needsLabel && post ? standIn(echoedPlaceholder ? '' : labelFrom(proposed)) || standIn(next) : next
     }
   } else if (sentence) next = ''
+  // In a channel the post name is never a channel's name, proposed or stood in.
+  next = notChannel(next)
   if (!next) {
     if (!needsLabel) return ''
     next = standIn(labelFrom(proposed)) || standIn(labelFrom(currentTitle)) || standIn(labelFrom(record?.title))
