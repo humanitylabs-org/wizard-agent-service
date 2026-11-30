@@ -144,6 +144,7 @@ import { routingNames, nameRule, chooseAgent, privateLabelBlock } from './privat
 import { FIRST_CHAT_NOTE } from './first-chat.mjs'
 import { OwnerDoneStore, openItems as ownerDoneOpenItems } from './owner-done.mjs'
 import { createPhoneReplyNotes, CHATS_APP, CHAT_REPLY_TAG } from './phone-reply-notes.mjs'
+import { ATTENTION_TRIAGE_SWITCH, createAttentionTriage } from './attention-triage.mjs'
 import { privatePushes, contentFreePing } from './private-edges.mjs'
 export { readArchivedSessions }
 
@@ -4176,6 +4177,8 @@ function buildWizardServer(options, lifetime) {
     return true
   }
   const inboxNoteRun = (agent, sessionId, run, runId = '') => {
+    // Attention triage (issue 771): a finished run re-ranks the list (and may interrupt) right away, not on the next tick.
+    if (typeof sessionId === 'string' && sessionId && TERMINAL_RUN_STATUSES.has(String(run?.status ?? ''))) attentionTriage?.poke()
     if (typeof sessionId !== 'string' || !sessionId || !run || !agentInboxOn()) return
     sentNoteRun(agent, sessionId, run, runId)
     try {
@@ -7107,6 +7110,7 @@ function buildWizardServer(options, lifetime) {
   // Chat replies on the phone through the per-app notification path (wizard-ux issue 1619, on for everyone; switch
   // wizard/phone-chat-replies removed): the phone hands an accepted send here, the box follows the run and posts the
   // reply to the Notifications app under Chats, so the phone's per-app reader delivers it (no run polling there).
+  let attentionTriage = null
   const phoneNotifier = bridge ? quietPushes(scheduleNotifier({ bridge, appsJsonPath })) : null
   const phoneReplyNotes = phoneNotifier && bridgeOsHome ? createPhoneReplyNotes({
     statePath: join(bridgeOsHome, 'phone-reply-notes.json'),
@@ -7123,9 +7127,50 @@ function buildWizardServer(options, lifetime) {
       if (!result.ok) { await result.body?.cancel(); return { status: result.status } }
       return { status: 200, payload: await result.json() }
     },
-    notify: (note, agent) => phoneNotifier.send({ ...note, agent: agent || 'main', about: CHATS_APP, tags: CHAT_REPLY_TAG }),
+    notify: async (note, agent, session) => {
+      // Attention triage (issue 771): while it is on, a main-agent reply note is an interrupt like any other: inside the
+      // owner's day and the 2-an-hour budget, else it waits for the hourly batch (the watch is done either way).
+      if (attentionTriage && (!agent || agent === 'main' || agent === MAIN_AGENT_ID) && !attentionTriage.allowInterrupt({ thread: session || '' })) return
+      return phoneNotifier.send({ ...note, agent: agent || 'main', about: CHATS_APP, tags: CHAT_REPLY_TAG })
+    },
   }) : null
   if (phoneReplyNotes) lifetime.own(() => phoneReplyNotes.stop(), () => phoneReplyNotes.stop())
+  // Attention triage (issue 771, the box half of wizard-ux issue 2195): the owner's `wizard/attention-triage` switch in
+  // the Look file (WIZARD_ATTENTION_TRIAGE '1' forces it on, '0' off), independent of Smart inbox. On: one ranked
+  // "needs attention" list of the main agent's threads (GET /wizard/v1/attention), presence from the shell, a quiet feed
+  // view, at most one "N things need your attention" ping an hour in the owner's day and at most 2 urgent interrupts an
+  // hour. Off: no ranking, no pings, no feed, and every other notifier exactly as before.
+  const attentionTriageSwitchOn = createChannelsSwitch({ id: ATTENTION_TRIAGE_SWITCH, readLook: () => pages?.read('wizard-look', 'look.json')?.text, ttlMs: options.attentionTriageTtlMs ?? 3000 })
+  const attentionTriageOn = () => channelPart(options.attentionTriage, attentionTriageSwitchOn)
+  // The same projected rows the Chats list serves (shared list cache when it is on).
+  const attentionRows = async () => {
+    if (!canonicalSessionReader) return []
+    if (listCache.mode() === 'on') {
+      try { return await listCache.served(true) } catch (error) { listCache.fellBack(error) }
+    }
+    const all = (await loadCanonicalSessions()).filter(s => isHumanSession(s, false))
+    const rows = []
+    for (let i = 0; i < all.length; i += 100) rows.push(...JSON.parse((await projectSessionList(Buffer.from(JSON.stringify({ data: all.slice(i, i + 100) })), false, true, i === 0)).toString('utf8')).data)
+    return rows
+  }
+  attentionTriage = createAttentionTriage({
+    statePath: options.attentionTriageStatePath ? resolve(String(options.attentionTriageStatePath))
+      : options.agentInboxStatePath ? join(dirname(resolve(String(options.agentInboxStatePath))), 'attention-triage.json') : '',
+    on: attentionTriageOn,
+    loadRows: attentionRows,
+    tz: () => options.attentionTriageTimezone || dailyTimeZone(),
+    notifier: options.attentionTriageNotifier ?? (bridge ? quietPushes(scheduleNotifier({ bridge, appsJsonPath })) : null),
+    shellUrl: () => options.phoneReplyShellUrl ?? shellUrlFromApps(appsJsonPath),
+    votes: () => (agentInboxOn() ? agentInbox.attentionVotes() : []).slice().sort((x, y) => (y.at || 0) - (x.at || 0)),
+    smart: () => smartInboxOn(),
+    dispositions: () => threadDispositionStore.get('wizard-account-local'),
+    archiveDays: () => readUiPreferences(resolve(bridgeOsHome || wizardOsHome(), 'ui-preferences.json')).archiveAfterDays,
+    now: options.attentionTriageNow ?? Date.now,
+    tickMs: options.attentionTriageTickMs ?? 60_000,
+    log: line => console.log(`[attention-triage] ${line}`),
+  })
+  if (options.attentionTriageTimer !== false) attentionTriage.start()
+  lifetime.own(() => attentionTriage.stop(), () => attentionTriage.stop())
   const hostJobsActive = options.systemJobsEnabled === true
   if (hostJobsActive && (!options.systemJobsStatePath || !options.systemJobsUnitDir || !options.systemJobsSocketPath)) throw new Error('Host jobs require explicit state, unit and socket paths')
   // Host execution needs the one owner credential no local caller can imitate (principals.mjs: proxy_proof).
@@ -7860,6 +7905,37 @@ function buildWizardServer(options, lifetime) {
         }
         return
       }
+      // Attention triage (issue 771, switch wizard/attention-triage): GET /wizard/v1/attention is the ranked list
+      // ({ top: 3, waiting: rest, count, next_batch_at }); POST /wizard/v1/attention/presence {thread, typed_at, spoke_at}
+      // is the shell's presence; GET /wizard/v1/attention/feed lists finished results that are not in the list. Owner
+      // only; switch off: 404 (nothing is ranked or kept).
+      const attentionRoute = /^\/wizard\/v1\/attention(?:\/(presence|feed))?$/u.exec(url.pathname)
+      if (attentionRoute) {
+        if (!attentionTriage || !attentionTriageOn()) { sendJson(response, 404, { error: 'not_found' }); return }
+        if (requireAccess && !await accessVerified(request, accessVerifier)) { sendJson(response, 403, { error: 'access_required' }); return }
+        if (isAgentIngress(request) || !ownerLike(principalOf(request))) { sendJson(response, 403, { error: 'owner_only' }); return }
+        const method = attentionRoute[1] === 'presence' ? 'POST' : 'GET'
+        if (request.method !== method) { sendJson(response, 405, { error: 'method_not_allowed' }, { Allow: method }); return }
+        if (skinOriginRefused(request)) { sendJson(response, 403, { error: 'cross_origin_request' }); return }
+        const hidden = id => hiddenSession(request, id)
+        try {
+          if (attentionRoute[1] === 'presence') {
+            if (!String(request.headers['content-type'] ?? '').toLowerCase().startsWith('application/json')) { sendJson(response, 415, { error: 'json_required' }); return }
+            let input
+            try { input = JSON.parse((await readBoundedBody(request, 4096)).toString('utf8') || '{}') } catch { sendJson(response, 400, { error: 'invalid_request' }); return }
+            if (!input || typeof input !== 'object' || Array.isArray(input)) { sendJson(response, 400, { error: 'invalid_request' }); return }
+            if (typeof input.thread === 'string' && hidden(input.thread)) input = { ...input, thread: null }
+            sendJson(response, 200, { presence: attentionTriage.notePresence(input) }, { 'Cache-Control': 'no-store' })
+          } else if (attentionRoute[1] === 'feed') {
+            sendJson(response, 200, await attentionTriage.feed({ hidden }), { 'Cache-Control': 'no-store' })
+          } else {
+            sendJson(response, 200, await attentionTriage.list({ hidden }), { 'Cache-Control': 'no-store' })
+          }
+        } catch (error) {
+          sendJson(response, Number.isInteger(error?.status) ? error.status : 503, { error: error?.code || 'attention_unavailable' })
+        }
+        return
+      }
       // GET /wizard/v1/attention-votes (no thread, wizard-ux issue 2182): the newest vote of every thread, so the shell's
       // lists can put a voted thread where the owner said it belongs on every device. Read only; same gates.
       if (url.pathname === '/wizard/v1/attention-votes') {
@@ -7937,6 +8013,7 @@ function buildWizardServer(options, lifetime) {
             } catch { attention = null }
             const title = typeof row?.title === 'string' ? (agent ? row.title : threadTitleStore.plainTitle(thread, row.title)) : ''
             const vote = agentInbox.putAttentionVote(agent, thread, input, voteSnapshot({ attention, title }))
+            attentionTriage?.poke()
             sendJson(response, 200, { vote: voteView(vote) }, { 'Cache-Control': 'no-store' })
           }
         } catch {
@@ -9460,6 +9537,7 @@ function buildWizardServer(options, lifetime) {
         if (hiddenSession(request, body?.sessionId) || hiddenSession(request, `${body?.runtime}:${body?.sessionId}`)) { sendJson(response, 404, { error: 'not_found' }); return }
         const agentId = sideAgent(request, body.session_id ?? body.sessionId, body.agent_id ?? '')
         const record = threadDispositionStore.set(scope, body.runtime, body.session_id ?? body.sessionId, body.deferred, agentId)
+        attentionTriage?.poke()
         sendJson(response, 200, { record }); return
       }
 
@@ -10058,6 +10136,7 @@ function buildWizardServer(options, lifetime) {
           }
         }
         if (upstream.ok && archiveChange) archiveLog.record({ ...archiveChange, by: principal.kind, ...(operator ? { agent: 'operator' } : {}) })
+        if (upstream.ok && archiveChange) attentionTriage?.poke()
         if (upstream.ok && titlePatch) {
           const after = readSessionTitle(titleDbPath(), titlePatch.sessionId)
           if (after?.title && titleKey(after.title) !== titleKey(titlePatch.from)) {
@@ -10324,6 +10403,7 @@ function buildWizardServer(options, lifetime) {
     supervisor?.start()
   })
   server.scheduler = scheduler
+  server.attentionTriage = attentionTriage
   server.runQueueStartupMs = runQueueStartupMs
   server.supervisor = supervisor
   server.ownedWorkEvidence = ownedWorkEvidence // testable read-only memo stats, never an HTTP authority

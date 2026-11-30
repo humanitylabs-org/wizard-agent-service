@@ -104,7 +104,7 @@ export function createPhoneReplyNotes({ statePath = '', readRun, notify, shellUr
     if (!note || (note.kind === 'ask' && w.asked)) return
     const link = threadLink(shellUrl(), w.session)
     try {
-      await notify({ title: note.title, message: note.message, link }, w.agent)
+      await notify({ title: note.title, message: note.message, link }, w.agent, w.session)
     } catch (error) { log(`notify failed: ${error?.message || error}`); return } // kept: tried again on the next read
     log(`${note.kind} ${w.session}`)
     if (note.kind === 'ask') { w.asked = true; save() } else drop(w)
