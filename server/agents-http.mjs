@@ -206,6 +206,8 @@ export async function projectProfileSessions(ctx, agent, rows, headers, secrets)
         // owner to act when it may never use needs_you.
         const shown = result[index]?.wizard_attention, demoted = demoteStatus(shown, statusNever(agent))
         if (demoted !== shown) result[index] = { ...result[index], wizard_attention: demoted }
+        // Mark done (wizard-ux issue 2166): the owner's done asks leave this agent's row the same way as main's.
+        if (ctx.ownerDone) result[index] = ctx.ownerDone(agent.id, result[index], assistantAt)
       } catch { /* Keep this row visible if its own gateway is temporarily unavailable. */ }
     }
   }))

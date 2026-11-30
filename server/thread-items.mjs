@@ -144,6 +144,9 @@ export class ThreadItemStore {
         current.items[item.id] = { ...record, created_at: when, updated_at: when, seen_at: 0 }
         changed = true
       } else if (when > old.at) {
+        // Mark done (wizard-ux issue 2166): a reply from before the owner's Mark done that still lists the ask as
+        // needs_you does not reopen it; a reply after it does (the agent was told and asks again on purpose).
+        if (item.state === 'needs_you' && old.owner_done_at && when <= old.owner_done_at) continue
         // A restatement of an unchanged ask is not an update: it keeps its anchor and its Seen mark.
         if (old.state === item.state && old.title === item.title && (old.ask || '') === (item.ask || '')) continue
         current.items[item.id] = { ...record, created_at: old.created_at, updated_at: when, seen_at: old.seen_at || 0 }
@@ -222,6 +225,27 @@ export class ThreadItemStore {
     }
     if (changed) this.#save()
     return versioned ? results : changed
+  }
+
+  /** Mark done on an ask (wizard-ux issue 2166): its item is done and seen at once. Returns its state before, or ''. */
+  ownerDone(agent, thread, id) {
+    const item = typeof id === 'string' ? this.data.threads[keyOf(agent, thread)]?.items?.[id] : null
+    if (!item) return ''
+    const before = item.state, at = this.now()
+    item.state = 'done'; delete item.try
+    item.updated_at = Math.max(at, item.updated_at || 0); item.seen_at = item.updated_at; item.owner_done_at = at
+    this.#save()
+    return before
+  }
+
+  /** Undo of that Mark done: the item gets its state back (unless a newer reply changed it since). */
+  undoOwnerDone(agent, thread, id, state) {
+    const item = typeof id === 'string' ? this.data.threads[keyOf(agent, thread)]?.items?.[id] : null
+    if (!item || !item.owner_done_at || item.state !== 'done' || !ITEM_STATES.has(state)) return false
+    item.state = state; delete item.owner_done_at
+    item.updated_at = Math.max(this.now(), item.updated_at || 0); item.seen_at = 0
+    this.#save()
+    return true
   }
 
   /** What the agent is told about this thread's tracker, so it reuses ids instead of inventing new ones. */

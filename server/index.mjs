@@ -131,6 +131,7 @@ server = createWizardServer({
   threadDispositionStatePath: process.env.WIZARD_THREAD_DISPOSITION_STATE_PATH || resolve(hermesHome, 'state', 'wizard-mobile', 'thread-dispositions.json'),
   threadTitleStatePath: process.env.WIZARD_THREAD_TITLE_STATE_PATH || resolve(hermesHome, 'state', 'wizard-mobile', 'thread-titles.json'),
   threadItemsStatePath: process.env.WIZARD_THREAD_ITEMS_STATE_PATH || resolve(hermesHome, 'state', 'wizard-mobile', 'thread-items.json'),
+  ownerDoneStatePath: process.env.WIZARD_OWNER_DONE_STATE_PATH || resolve(hermesHome, 'state', 'wizard-mobile', 'owner-done.json'),
   // Agent inbox (issue 549): next to the Thread tracker ledger, in the agent's private data and the normal backup.
   agentInboxStatePath: process.env.WIZARD_AGENT_INBOX_STATE_PATH || resolve(hermesHome, 'state', 'wizard-mobile', 'agent-inbox.json'),
   // The agent inbox and Sent log are on for everyone (wizard-ux issue 1778); WIZARD_AGENT_INBOX=0 turns them off.
