@@ -21,7 +21,7 @@ export function withApprovalWindow(payload, windowS, nowS = Date.now() / 1000) {
   return { ...payload, approval: { ...approval, window_s: windowS, expires_at: expiresAt, ...(nowS >= expiresAt ? { expired: true } : {}) } }
 }
 const json = (status, payload) => new Response(JSON.stringify(payload),{status,headers:{'Content-Type':'application/json'}})
-export function createRoutedQueues({ archiveHold = () => false, registry, queuedHistory, restoreOwnerTurns = null, keepOwnerTurns = false, own, pollIntervalMs = 1500, maxActive = 8, onStatus, onRun, onDispatch, decorateDispatch, providerAccessRecovery = false, providerAccessWindowSeconds, providerFailureDismissed, providerSignInReady = null, launchWaitMs, launchHold = null }) {
+export function createRoutedQueues({ archiveHold = () => false, recordArchive = () => null, registry, queuedHistory, restoreOwnerTurns = null, keepOwnerTurns = false, own, pollIntervalMs = 1500, maxActive = 8, onStatus, onRun, onDispatch, decorateDispatch, providerAccessRecovery = false, providerAccessWindowSeconds, providerFailureDismissed, providerSignInReady = null, launchWaitMs, launchHold = null }) {
   const entries = new Map()
   const get = async agent => {
     if (!entries.has(agent.id)) {
@@ -38,6 +38,7 @@ export function createRoutedQueues({ archiveHold = () => false, registry, queued
           const id = encodeURIComponent(sessionId)
           if ((await call(`/api/sessions/${id}`))?.session?.archived !== true) return
           await call(`/api/sessions/${id}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({archived:false})})
+          recordArchive({session:sessionId,archived:false,source:'run-return',by:'service',agent:agent.id})
         } catch { /* the reply is kept; Restore stays available */ }
       }
       const queue = new DurableRunQueue({keepOwnerTurns,providerAccessRecovery,providerAccessWindowSeconds,providerFailureDismissed,providerSignInReady,agentId:agent.id,statePath:join(registry.agentsDir,agent.id,'wizard-run-queue.sqlite3'),maxActive,pollIntervalMs,launchWaitMs,launchHold,
@@ -55,6 +56,7 @@ export function createRoutedQueues({ archiveHold = () => false, registry, queued
           onDispatch?.(agent.id, record.sessionId, input)
           if(record.continuation?.kind==='watch'&&record.continuation.preserve_archived===true) {
             await call(`/api/sessions/${encodeURIComponent(record.sessionId)}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({archived:true})})
+            recordArchive({session:record.sessionId,archived:true,source:'watch:preserve',by:'service',agent:agent.id})
           }
           // A launch that answers already finished (an idempotent replay, a slow admission) is never looked up again.
           if(ownerRunReturns(record,normalizeProviderPreflightFailure(payload),ownerApprovals,{hold:archiveHold()})) await unarchiveRouted(record.sessionId)

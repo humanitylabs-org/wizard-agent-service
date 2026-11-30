@@ -134,6 +134,7 @@ import { createAppBindings, appForToken } from './app-bindings.mjs'
 import { createShareAgentRouting } from './share-agents.mjs'
 import { DEFAULT_PRIVATE_ACCESS_SOCKET, createPhoneSetup } from './phone-setup.mjs'
 import { readArchivedSessions } from './archived-sessions.mjs'
+import { ARCHIVE_SOURCE_HEADER, archivePatch, createArchiveLog } from './archive-log.mjs'
 import { createHermesStateHealth } from './hermes-state-health.mjs'
 import { createMainProviderAttach } from './main-provider-attach.mjs'
 import { createPrivateFirst, PRIVATE_FIRST_SWITCH } from './private-first.mjs'
@@ -3661,7 +3662,10 @@ function buildWizardServer(options, lifetime) {
     ...(options.gracefulRestartLeaseMs !== undefined ? { leaseMs: Number(options.gracefulRestartLeaseMs) } : {}),
   }) : null
   const launchHold = restartGate ? () => restartGate.holding() : null
-  const routedQueues = agents && options.runQueueStatePath ? createRoutedQueues({ launchHold, archiveHold: () => archiveHoldOn(), registry: agents, queuedHistory: queuedOwnerHistory, restoreOwnerTurns: routedOwnerTurns, keepOwnerTurns: ownerTurnLedger, own: dispose => lifetime.own(dispose), ...providerRecoveryOptions, pollIntervalMs: options.runQueuePollIntervalMs ?? 1500, maxActive: Number(options.runQueueMaxActive ?? 8),
+  // Who archived a chat (issue 764): one log line per archive change, kept in archive-log.jsonl beside the thread state.
+  const archiveLog = options.archiveLog ?? createArchiveLog({ path: options.archiveLogPath ? resolve(String(options.archiveLogPath))
+    : options.threadTitleStatePath ? join(dirname(resolve(String(options.threadTitleStatePath))), 'archive-log.jsonl') : '' })
+  const routedQueues = agents && options.runQueueStatePath ? createRoutedQueues({ recordArchive: change => archiveLog.record(change), launchHold, archiveHold: () => archiveHoldOn(), registry: agents, queuedHistory: queuedOwnerHistory, restoreOwnerTurns: routedOwnerTurns, keepOwnerTurns: ownerTurnLedger, own: dispose => lifetime.own(dispose), ...providerRecoveryOptions, pollIntervalMs: options.runQueuePollIntervalMs ?? 1500, maxActive: Number(options.runQueueMaxActive ?? 8),
     ...(options.runQueueLaunchWaitMs !== undefined ? { launchWaitMs: Number(options.runQueueLaunchWaitMs) } : {}),
     decorateDispatch: (agentId, sessionId, body) => {
       // Mark done (wizard-ux issue 2166): the owner's done events as they stand at dispatch, not at admission.
@@ -3816,6 +3820,7 @@ function buildWizardServer(options, lifetime) {
   // Deletes clean the store even while Channels are off, so turning them on again never brings a deleted thread back.
   if (agentCtx) agentCtx.channelStoreOpened = () => openedChannelStore
   // Issue 702: the add-tag route for a routed agent's own chats. null while auto tags are off (Hermes answers as before).
+  if (agentCtx) agentCtx.archiveLog = archiveLog
   if (agentCtx) agentCtx.autoTagsPatch = (agent, thread, tags) => autoTagsOn() ? autoTagsAnswer(agent, thread, tags) : null
   // Issue 446: a routed agent's owner-turn restore (WIZARD_ROUTED_OWNER_TURNS), the one its view=wizard history uses.
   if (agentCtx) agentCtx.ownerTurnRestore = async agent => {
@@ -4812,7 +4817,7 @@ function buildWizardServer(options, lifetime) {
     readTurns: (id) => hermesJson(`/api/sessions/${encodeURIComponent(id)}/messages?order=latest&limit=12`),
     // The shell's Archive: Hermes archived (and the snooze cleared), then a saved background result dismissed.
     archiveChat: async (id) => {
-      await archiveHermesSession(id)
+      await archiveHermesSession(id, 'catch-up')
       canonicalSessionCache.expiresAt = 0
       try { await backgroundResults?.dismiss(id, '') } catch { /* nothing saved to dismiss */ }
     },
@@ -5143,7 +5148,7 @@ function buildWizardServer(options, lifetime) {
     return { source_thread_id: threadId, card_id: typeof card?.id === 'string' ? card.id : null }
   }
 
-  const archiveHermesSession = async (sessionId) => {
+  const archiveHermesSession = async (sessionId, source = 'unknown') => {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 5_000)
     let result
@@ -5162,6 +5167,7 @@ function buildWizardServer(options, lifetime) {
       clearTimeout(timer)
     }
     if (!result.ok) throw Object.assign(new Error('Hermes session archive failed after filing'), { status: 502 })
+    archiveLog.record({ session: sessionId, archived: true, source, by: 'service' })
     threadDispositionStore.clearSession(sessionId.startsWith(OPERATOR_SESSION_PREFIX) ? 'operator' : 'direct', sessionId)
   }
 
@@ -5206,7 +5212,7 @@ function buildWizardServer(options, lifetime) {
     const threadId = await helmThreadId(sessionId)
     const receipt = await filingReceipt(threadId)
     if (receipt) {
-      try { await archiveHermesSession(sessionId) }
+      try { await archiveHermesSession(sessionId, 'close-and-file') }
       catch { return { status: 202, receipt: { ...receipt, archive_pending: true } } }
       return { status: 200, receipt }
     }
@@ -5358,7 +5364,7 @@ function buildWizardServer(options, lifetime) {
     // Every owner-authored turn (typed or voice reply, share, follow-through) brings an archived
     // thread back: it shows in Working and its result lands in Ready. Quiet scheduler watchers are the exception;
     // they retain archive state until a terminal visible outcome.
-    const unarchiveForNewTurn = async (sessionId) => {
+    const unarchiveForNewTurn = async (sessionId, source = 'new-turn') => {
       try {
         if (!sessionId) return
         const archived = sessionArchivedReader
@@ -5378,14 +5384,14 @@ function buildWizardServer(options, lifetime) {
           await result.body?.cancel().catch(() => undefined)
           if (result.ok) {
             canonicalSessionCache.expiresAt = 0
-            console.log(`[threads] new turn re-opened archived thread ${sessionId}`)
+            archiveLog.record({ session: sessionId, archived: false, source, by: 'service' })
           }
         } finally {
           clearTimeout(timer)
         }
       } catch { /* the run proceeds; Restore stays available */ }
     }
-    const preserveWatcherArchive = async (sessionId) => {
+    const preserveWatcherArchive = async (sessionId, source = 'watch:preserve') => {
       if (!sessionId) return
       const result = await fetchImpl(`${upstreamOrigin}/api/sessions/${encodeURIComponent(sessionId)}`, {
         method: 'PATCH',
@@ -5396,6 +5402,7 @@ function buildWizardServer(options, lifetime) {
       })
       await result.body?.cancel().catch(() => undefined)
       if (!result.ok) throw Object.assign(new Error('watcher archive preservation failed'), { status: result.status })
+      archiveLog.record({ session: sessionId, archived: true, source, by: 'service' })
       canonicalSessionCache.expiresAt = 0
     }
     // Issue 675: a run the owner did not send (a scheduled wake or report, a script-gated check, a helper, heavy-job
@@ -5430,7 +5437,7 @@ function buildWizardServer(options, lifetime) {
       // wizard-ux issue 1997: a thread the owner archived while his own run worked comes back with its visible reply
       // (or its approval wait); [SILENT] keeps it archived (server/owner-run-return.mjs).
       if (!started) {
-        if (ownerRunReturns(record, payload, ownerApprovalReturned, { hold: archiveHoldOn() })) await unarchiveForNewTurn(record.sessionId)
+        if (ownerRunReturns(record, payload, ownerApprovalReturned, { hold: archiveHoldOn() })) await unarchiveForNewTurn(record.sessionId, 'run-return')
         return
       }
       let restore = false
@@ -5444,7 +5451,7 @@ function buildWizardServer(options, lifetime) {
         if (!output.trim() || isSilentResult(output)) return
         restore = parseStatus(output)?.state === 'needs_you' || started.visible
       }
-      if (restore) await unarchiveForNewTurn(record.sessionId)
+      if (restore) await unarchiveForNewTurn(record.sessionId, 'run-return')
     }
     // Replies into chats a messaging app owns (issue 427, on for everyone; WIZARD_MESSAGING_REPLIES=0 turns it off):
     // they go to the wizard-os plugin in the Hermes gateway (messaging-replies.mjs), never to /v1/runs.
@@ -5566,7 +5573,7 @@ function buildWizardServer(options, lifetime) {
         if (record.continuation.preserve_archived === true) await preserveWatcherArchive(record.sessionId)
       } else if (agentStarted) {
         // Issue 675: Done stays Done while the answer is unknown; settleAgentStartedRun decides at the end.
-        if (keepArchived) await preserveWatcherArchive(record.sessionId).catch(() => undefined)
+        if (keepArchived) await preserveWatcherArchive(record.sessionId, 'agent-run:keep').catch(() => undefined)
         if (['completed', 'waiting_for_approval'].includes(payload.status)) await settleAgentStartedRun(record, payload).catch(() => undefined)
       } else await unarchiveForNewTurn(record.sessionId)
       chatPhotos?.kick('accepted_user') // accepted user message; never upload completion
@@ -7084,7 +7091,7 @@ function buildWizardServer(options, lifetime) {
       const agent = job.agent === 'main' ? MAIN_AGENT_ID : job.agent
       threadDispositionStore.clearSession(job.thread.startsWith(OPERATOR_SESSION_PREFIX) ? 'operator' : 'direct', job.thread, agent)
       const query = agents ? `?agent=${encodeURIComponent(agent)}` : ''
-      const restored = await deliverySession(`${PROXY_PREFIX}/api/sessions/${encodeURIComponent(job.thread)}${query}`, 'PATCH', { archived: false })
+      const restored = await deliverySession(`${PROXY_PREFIX}/api/sessions/${encodeURIComponent(job.thread)}${query}`, 'PATCH', { archived: false }, { [ARCHIVE_SOURCE_HEADER]: 'watch:result' })
       if (!restored.ok) throw Object.assign(new Error('watcher thread restoration failed'), { status: restored.status })
     },
     deliver: deliverBackgroundOccurrence,
@@ -9699,6 +9706,19 @@ function buildWizardServer(options, lifetime) {
             body = Buffer.from(JSON.stringify(rest))
           }
         }
+        // Issue 764: who archived a chat. The client names it in `source` (or the X-Wizard-Archive-Source header); Hermes
+        // refuses unknown session fields, so `source` is taken off here and logged once Hermes made the change.
+        let archiveChange = null
+        const archivePatchId = request.method === 'PATCH' && body ? upstreamPath.match(/^\/api\/sessions\/([^/]+)$/u)?.[1] : undefined
+        if (archivePatchId) {
+          let requested = null
+          try { requested = JSON.parse(body.toString('utf8')) } catch { requested = null }
+          const change = archivePatch(requested, request.headers)
+          if (change) {
+            if (change.stripped) body = Buffer.from(JSON.stringify(change.body))
+            if (change.archived !== undefined) archiveChange = { session: decodeURIComponent(archivePatchId), archived: change.archived, source: change.source }
+          }
+        }
         if (mainProviderAttachOn() && !operator && body && request.method === 'POST'
           && (upstreamPath === '/v1/runs' || upstreamPath === '/api/sessions' || /^\/api\/sessions\/[^/]+\/model$/u.test(upstreamPath))) {
           let requested = null
@@ -10018,6 +10038,7 @@ function buildWizardServer(options, lifetime) {
             threadDispositionStore.clearSession(operator ? 'operator' : 'direct', parseJsonBody(body).session_id)
           }
         }
+        if (upstream.ok && archiveChange) archiveLog.record({ ...archiveChange, by: principal.kind, ...(operator ? { agent: 'operator' } : {}) })
         if (upstream.ok && titlePatch) {
           const after = readSessionTitle(titleDbPath(), titlePatch.sessionId)
           if (after?.title && titleKey(after.title) !== titleKey(titlePatch.from)) {

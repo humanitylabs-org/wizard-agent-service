@@ -11,6 +11,7 @@ import { Scheduler, notificationFromOutput, importHermesSchedules, isSilentResul
 import { DurableRunQueue, queueRequestHash } from '../server/run-queue.mjs'
 import { createWizardServer, listen, latestVisibleSessionMessages, projectWizardMessageHistory } from '../server/service.mjs'
 import { followUpTool } from '../server/follow-ups.mjs'
+import { createArchiveLog } from '../server/archive-log.mjs'
 import { projectStatusMarkers } from '../server/thread-status.mjs'
 import { readHermesSessionTruth, visibleAssistantReply, visibleUserRequest } from '../server/session-truth.mjs'
 
@@ -726,7 +727,8 @@ describe('authenticated schedule routes and ordinary thread delivery', () => {
     ['nothing changed [SILENT]', true, true],
     [plainReport('Dependency finished.'), false, false],
   ])('keeps Done and Defer quiet while pending, then resurfaces only a visible watcher result: %s', async (fixtureOutput, archived, deferred) => {
-    const f = await fixture({ fixtureOutput })
+    const archiveLines: string[] = []
+    const f = await fixture({ fixtureOutput, archiveLog: createArchiveLog({ log: line => archiveLines.push(line) }) })
     f.sessions.set('wizard_origin', { id: 'wizard_origin', title: 'Origin', archived: true })
     const headers = { 'X-Wizard-Owner-Proof': 'fixture-owner-proof-with-32-characters', 'Content-Type': 'application/json' }
     await fetch(`${f.origin}/wizard/hermes/api/sessions?view=wizard`, { headers })
@@ -741,6 +743,9 @@ describe('authenticated schedule routes and ordinary thread delivery', () => {
     disposition = await (await fetch(`${f.origin}/wizard/thread-dispositions`, { headers })).json()
     expect(f.server.scheduler.get(watch.id).enabled).toBe(isSilentResult(fixtureOutput))
     expect(Boolean(disposition.state['direct:wizard_origin']?.deferred)).toBe(deferred)
+    // Issue 764: the watcher's own archive writes name their source.
+    expect(archiveLines).toContain('[threads] archived wizard_origin source=watch:preserve by=service')
+    expect(archiveLines.includes('[threads] unarchived wizard_origin source=watch:result by=service')).toBe(!archived)
   })
 
   it('keeps an archived watcher quiet when capacity delays its durable queue dispatch', async () => {

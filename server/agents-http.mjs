@@ -14,6 +14,7 @@ import { searchHermesSessionTextAsync } from './session-text-search-worker.mjs'
 import { join } from 'node:path'
 import { existsSync } from 'node:fs'
 import { readArchivedSessions } from './archived-sessions.mjs'
+import { archivePatch } from './archive-log.mjs'
 import { listPayload } from './session-list-view.mjs'
 import { firstPostOfHistory, readHermesFirstPosts, readHermesFirstPostsAsync } from './first-post.mjs'
 import { fullRetryInput, ownerRetryRows, searchMessageText } from './session-detail.mjs'
@@ -807,6 +808,16 @@ export async function proxyToAgent(ctx, { agent, method, upstreamPath, searchPar
       value = rest
     }
   }
+  // Issue 764: who archived a chat. `source` never reaches the agent's Hermes (it refuses unknown session fields).
+  let archiveChange = null
+  const archivePatchId = method === 'PATCH' && value ? upstreamPath.match(/^\/api\/sessions\/([^/]+)$/u)?.[1] : undefined
+  if (archivePatchId) {
+    const change = archivePatch(value, request.headers)
+    if (change) {
+      value = change.body
+      if (change.archived !== undefined) archiveChange = { session: decodeURIComponent(archivePatchId), archived: change.archived, source: change.source }
+    }
+  }
   // The model picker shows only this agent's allowed models.
   if (method === 'GET' && upstreamPath === '/api/model/options') {
     sendJson(response, 200, {
@@ -897,6 +908,7 @@ export async function proxyToAgent(ctx, { agent, method, upstreamPath, searchPar
     throw new AgentError(503, 'agent_unavailable', 'agent.running')
   }
   if (upstream.ok && pinOnSuccess) registry.pin(pinOnSuccess, agent.id)
+  if (upstream.ok && archiveChange) ctx.archiveLog?.record({ ...archiveChange, by: principalOf(request).kind, agent: agent.id })
   if (upstream.ok && method === 'PATCH' && typeof value?.title === 'string') ctx.routedPresentation?.noteRename(agent, sessionIdFromPath(upstreamPath), value.title)
   const secrets = [key, ...ctx.mainSecrets].filter(Boolean)
   const contentType = upstream.headers.get('content-type') ?? 'application/octet-stream'
