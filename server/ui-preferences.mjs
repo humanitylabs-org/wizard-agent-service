@@ -76,7 +76,7 @@ const validators = {
   // chips, in order, the same on every device. No default here: a box that never stored one leaves the shell's defaults.
   replyShortcuts: v => validChips(v),
   // The installed app the selection menu's Save sends the exact words to (wizard-ux issue 2186); '' = none chosen.
-  saveTo: v => typeof v === 'string' && /^(?:[a-z0-9][a-z0-9-]{0,63})?$/u.test(v),
+  saveTo: v => typeof v === 'string' && /^(?:[a-z0-9][a-z0-9._-]{0,63})?$/u.test(v), // app-bindings APP_ID_RE's grammar
   // Pinned Chats threads, in pin order, shared by every device of the owner.
   savedWizards: validSavedWizards,
   pinnedChats: v => Array.isArray(v) && v.length <= 300 && v.every(s => typeof s === 'string' && /^[A-Za-z0-9._:-]{1,180}$/.test(s)) && new Set(v).size === v.length,

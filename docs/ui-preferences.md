@@ -24,7 +24,7 @@ arrays at the root, wrong types and invalid values are rejected (400). Send
   selection menu (wizard-ux#2186, switch `wizard/reply-shortcuts`). `id` is lowercase letters, digits and `-` (up to
   40), `label` 1-24 and `text` 1-500 characters without control characters, ids unique. When absent the shell shows its
   defaults; the first edit stores them (see `seed` below).
-- `saveTo`: optional installed app id or `''`: where the selection menu's Save sends the selected words
+- `saveTo`: optional installed app id (lowercase letters, digits, `.`, `_`, `-`) or `''`: where the selection menu's Save sends the selected words
   (wizard-ux#2186). When absent the shell uses the first installed app that answers `wizard.saved-text/1`.
 - `replySummary`: optional `{on,start?,length?}` for the shell's short-answer view. `on` is boolean;
   `start` is `collapsed` or `expanded`; `length` is `line`, `sentences` or `paragraph`. Unknown nested

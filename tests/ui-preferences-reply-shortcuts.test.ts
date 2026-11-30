@@ -26,7 +26,7 @@ describe('replyShortcuts and saveTo ui preferences', () => {
       [{ id: 'a', label: 'x'.repeat(25), text: 'x' }], [{ id: 'a', label: 'A', text: 'x'.repeat(501) }], [{ id: 'a', label: 'A', text: 'line\u0000' }],
       [{ id: 'a', label: 'A', text: 'x', more: 1 }], [DEFAULTS[0], DEFAULTS[0]], Array.from({ length: 31 }, (_, i) => ({ id: `c${i}`, label: 'C', text: 'x' }))])
       expect(() => validateUiPreferences({ replyShortcuts: v })).toThrow('invalid_preferences')
-    for (const v of ['', 'notes', 'mindfeed', 'wizard-notes']) expect(validateUiPreferences({ saveTo: v })).toEqual({ saveTo: v })
+    for (const v of ['', 'notes', 'mindfeed', 'wizard-notes', 'my_app.v2']) expect(validateUiPreferences({ saveTo: v })).toEqual({ saveTo: v })
     for (const v of [null, 'Notes', '../x', '-x', 'a'.repeat(65), 3]) expect(() => validateUiPreferences({ saveTo: v })).toThrow('invalid_preferences')
     expect(sanitizeUiPreferences({}).replyShortcuts).toBeUndefined()
     expect(sanitizeUiPreferences({}).saveTo).toBeUndefined()
