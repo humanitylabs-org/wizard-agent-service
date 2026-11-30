@@ -141,6 +141,7 @@ import { createPrivateMode, isPersonalDataApp } from './private-mode.mjs'
 import { createResultReader, readerFacts } from './result-reader.mjs'
 import { routingNames, nameRule, chooseAgent, privateLabelBlock } from './private-routing.mjs'
 import { FIRST_CHAT_NOTE } from './first-chat.mjs'
+import { OwnerDoneStore, openItems as ownerDoneOpenItems } from './owner-done.mjs'
 import { createPhoneReplyNotes, CHATS_APP, CHAT_REPLY_TAG } from './phone-reply-notes.mjs'
 import { privatePushes, contentFreePing } from './private-edges.mjs'
 export { readArchivedSessions }
@@ -3622,9 +3623,10 @@ function buildWizardServer(options, lifetime) {
     },
   })
   const heavyNotices = (agentId, sessionId) => heavyWork?.queue.noticeContext(agentId, sessionId) || ''
-  const acknowledgeHeavyNotices = (agentId, sessionId, body) => heavyWork?.queue.acknowledgeNotices(agentId, sessionId, body)
+  // A dispatched run also delivers the owner's Mark done events it carried (wizard-ux issue 2166).
+  const acknowledgeHeavyNotices = (agentId, sessionId, body) => { try { ownerDone.acknowledge(agentId, sessionId, body) } catch { /* optional */ } return heavyWork?.queue.acknowledgeNotices(agentId, sessionId, body) }
   const routedPresentation = agents ? createRoutedPresentation({ registry: agents, subjects: new SubjectCatalog(options.subjectsPath || ''), spaces: spaceFiling,
-    heavyStatus, heavyNotices, trackerNote: (agentId, id) => [trackerNote(agentId, id), dailyNote(agentId, id), capabilities.runNote(agentId), firstChatNote(), buttonsNote(), quickNote()].filter(Boolean).join('\n') }) : null
+    heavyStatus, heavyNotices, trackerNote: (agentId, id) => [trackerNote(agentId, id), ownerDone.noteContext(agentId, id), dailyNote(agentId, id), capabilities.runNote(agentId), firstChatNote(), buttonsNote(), quickNote()].filter(Boolean).join('\n') }) : null
   const dismissedFailureStore = new DismissedFailureStore(options.dismissedFailureStatePath ? resolve(String(options.dismissedFailureStatePath)) : '')
   const providerFailureDismissed = record => dismissedFailureStore.isDismissedAfter(record.sessionId, record.createdAt * 1000, record.agent_id)
     || dismissedFailureStore.isDismissed(record.sessionId, record.publicRunId, record.agent_id)
@@ -3720,6 +3722,7 @@ function buildWizardServer(options, lifetime) {
         background: threadBackground(truth), heavyPending: !!truth.heavyPending, live: liveWorker(truth) })
     },
     acknowledgeHeavyNotices,
+    ownerDone: (agentId, row) => ownerDone.project(agentId, row),
     fetchAgent: (agent, path, init) => routedQueues ? routedQueues.fetch(agent, path, init) : agents.fetchAgent(agent, path, init),
     // A graceful restart's held first sends stay listed (wizard-ux issue 1362): this agent's own queue, only while the
     // restart switch is on and the agent already has a queue (a list read never creates one).
@@ -4075,6 +4078,8 @@ function buildWizardServer(options, lifetime) {
     return never
   }
   const threadItems = new ThreadItemStore(options.threadItemsStatePath ? resolve(String(options.threadItemsStatePath)) : '', { statusNever: statusNeverFor })
+  // Mark done tells the agent (wizard-ux issue 2166): the owner's done events, per agent and thread.
+  const ownerDone = new OwnerDoneStore(options.ownerDoneStatePath ? resolve(String(options.ownerDoneStatePath)) : '')
   let trackerRead = { at: 0, on: false }
   const trackerOn = () => {
     if (typeof options.threadTracker === 'boolean') return options.threadTracker
@@ -5960,7 +5965,7 @@ function buildWizardServer(options, lifetime) {
   const runTitleNote = (sessionId) => {
     const appNote = [appProvenanceRunNote(appCatalog()), spaceFiling.runNote('hermes', typeof sessionId === 'string' ? sessionId : '')].filter(Boolean).join('\n')
     if (typeof sessionId !== 'string' || !sessionId) return [subjectCatalog.runNote(), appNote, trackerNote('hermes', ''), firstChatNote(), buttonsNote(), quickNote()].filter(Boolean).join('\n')
-    return [titleNote(sessionId), subjectCatalog.runNote(servedSubjects.get(sessionId) ?? ''), appNote, heavyNotices('hermes', sessionId), trackerNote('hermes', sessionId), dailyNote('hermes', sessionId), sweepRunNote(sessionId), catchUpRunNote(sessionId), dumpRunNote(sessionId), firstChatNote(), buttonsNote(), quickNote()].filter(Boolean).join('\n')
+    return [titleNote(sessionId), subjectCatalog.runNote(servedSubjects.get(sessionId) ?? ''), appNote, heavyNotices('hermes', sessionId), trackerNote('hermes', sessionId), ownerDone.noteContext('hermes', sessionId), dailyNote('hermes', sessionId), sweepRunNote(sessionId), catchUpRunNote(sessionId), dumpRunNote(sessionId), firstChatNote(), buttonsNote(), quickNote()].filter(Boolean).join('\n')
   }
   const patchHermesTitle = async (sessionId, title, { exact = false, datedAt = null } = {}) => {
     // A title another thread holds is dated, never numbered (James, 8 Nov: no #N). An exact patch never is.
@@ -6161,6 +6166,7 @@ function buildWizardServer(options, lifetime) {
     const heavyJobs = ledgerRows()
     for (const key of sessionListCollections(payload)) payload[key] = payload[key].map((session) => {
       if (!session || typeof session.id !== 'string') return session
+      session = ownerDone.project('hermes', session) // Mark done (wizard-ux issue 2166): his done asks leave the row
       const guarded = heavyStatus('hermes', session.id, session.wizard_attention, heavyJobs)
       if (guarded !== session.wizard_attention) session = { ...session, wizard_attention: guarded, status: 'running', wizard_waiting_on: 'heavy' }
       session = projectOwnedOpenWork(session, ownedOpenWork?.evidenceFor(session.id))
@@ -8106,6 +8112,35 @@ function buildWizardServer(options, lifetime) {
           sendJson(response, status, { error: status === 400 ? 'invalid_request' : status === 503 && !error?.code ? 'inbox_unavailable' : error.code || 'inbox_unavailable', ...(status === 400 ? { detail: String(error.message || '') } : {}) })
         }
         return
+      }
+      if (url.pathname === '/wizard/v1/thread-done') {
+        // Mark done tells the agent (wizard-ux issue 2166): the owner's quiet done event for one ask, or its Undo.
+        // Owner only, the same gates as the tracker's Seen write; it starts no run.
+        if (requireAccess && !await accessVerified(request, accessVerifier)) { sendJson(response, 403, { error: 'access_required' }); return }
+        if (!ownerLike(principalOf(request))) { sendJson(response, 403, { error: 'owner_only' }); return }
+        if (request.method !== 'POST') { sendJson(response, 405, { error: 'method_not_allowed' }, { Allow: 'POST' }); return }
+        if (request.headers['sec-fetch-site'] === 'cross-site') { sendJson(response, 403, { error: 'cross_site_write' }); return }
+        if (!/^application\/json(?:;|$)/iu.test(String(request.headers['content-type'] || ''))) { sendJson(response, 415, { error: 'json_required' }); return }
+        let input
+        try { input = JSON.parse((await readBoundedBody(request, 16 * 1024)).toString('utf8')) } catch { sendJson(response, 400, { error: 'invalid_request' }); return }
+        const thread = typeof input?.thread === 'string' ? input.thread : '', agent = (typeof input?.agent === 'string' && input.agent) || MAIN_AGENT_ID
+        if (!OwnerDoneStore.valid(agent, thread)) { sendJson(response, 400, { error: 'invalid_thread' }); return }
+        // The Thread tracker's ledger is the main agent's only; another agent's event is kept and told, no item moves.
+        const ledger = agent === MAIN_AGENT_ID
+        if (typeof input.undo === 'string') {
+          const gone = ownerDone.undo(agent, thread, input.undo)
+          if (gone?.item && gone.prev_state && ledger) threadItems.undoOwnerDone(agent, thread, gone.item, gone.prev_state)
+          sendJson(response, 200, { ok: true, undone: !!gone }, { 'Cache-Control': 'no-store' }); return
+        }
+        const ask = typeof input.ask === 'string' ? input.ask : ''
+        // The ask's tracker item: the one the shell named, else the open item whose words are this ask.
+        let item = typeof input.item === 'string' ? input.item : ''
+        if (!item && ledger) item = threadItems.list(agent, thread).find(i => i.state === 'needs_you' && [i.ask, i.title].some(t => t && t.replace(/\s+/gu, ' ').trim().toLowerCase() === ask.replace(/\s+/gu, ' ').trim().toLowerCase()))?.id || ''
+        const prevState = item && ledger ? threadItems.list(agent, thread).find(i => i.id === item)?.state || '' : ''
+        const event = ownerDone.record(agent, thread, { id: input.id, ask, item, message: input.message, approval: input.approval === true, prevState })
+        if (!event) { sendJson(response, 400, { error: 'invalid_request' }); return }
+        if (item && ledger && prevState && prevState !== 'done') threadItems.ownerDone(agent, thread, item)
+        sendJson(response, 200, { ok: true, event }, { 'Cache-Control': 'no-store' }); return
       }
       if (url.pathname === '/wizard/v1/thread-items' || url.pathname === '/wizard/v1/thread-items/counts' || url.pathname === '/wizard/v1/thread-items/seen') {
         // Thread tracker ledger: owner only, read by every device so phone and desktop agree.

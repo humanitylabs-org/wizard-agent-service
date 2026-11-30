@@ -2708,6 +2708,29 @@
       "policy_exemptions": []
     },
     {
+      "id": "chat-mark-done-finishes",
+      "description": "wizard-ux issue 2166 (shell switch wizard/mark-done-archives, off by default): Mark done on a Needs you ask posts one quiet owner event (POST /wizard/v1/thread-done {thread, agent?, id, message, item?, ask, approval?}; {undo: id} takes it back). The Service keeps it per agent and thread (server/owner-done.mjs), takes that ask off the row's Needs you on every device for main and routed lists (the next open needs_you item of that reply takes its place; a reply newer than the event that asks again wins), puts it into that thread's next run notes once (acknowledged on dispatch, like heavy-work notices; an approval's turn is the owner's own message, so it is never repeated), sets the main agent's tracker item done, and row attention carries its open needs_you items (id, title, ask) so the shell can tell the only ask from one of several. With the switch on the shell archives the thread when nothing else waits (Undo withdraws the event and restores both), keeps it with the next ask shown when another waits, and an approval also sends one owner message through the thread's own send path.",
+      "layer": "ux",
+      "how_to_test": "In this repo run npx vitest run tests/owner-done.test.ts: the store, the list projection, the tracker item and, for main, host-profile, container and restricted threads, the real route: one open ask leaves the row (full and view=list), two open asks leave the other on the row with its items, Undo brings it back, no run starts, and the thread's next upstream run carries the marked-done line once. In wizard-ux run node --test tests/mark-done-archives.test.mjs (the switch, the approval rule, the event and send for main and the three routed kinds) and the browser proof wizard-ux/tests/qa-mark-done-archives.cjs (phone and desktop, Nebula and Grove, main and routed threads; QA_EXPECT=broken records today's clear-only Mark done). Synthetic source-executing fixtures only.",
+      "source_refs": [
+        "wizard-ux/web/core/chats-done.js",
+        "wizard-ux/web/live.js",
+        "wizard-ux/web/live-seen.js",
+        "server/owner-done.mjs",
+        "server/thread-items.mjs",
+        "server/service.mjs",
+        "server/agents-http.mjs",
+        "server/session-list-view.mjs"
+      ],
+      "reference_tests": [
+        "wizard-ux/tests/mark-done-archives.test.mjs",
+        "wizard-ux/tests/qa-mark-done-archives.cjs",
+        "tests/owner-done.test.ts"
+      ],
+      "fixture": null,
+      "policy_exemptions": []
+    },
+    {
       "id": "chat-reply-actions",
       "description": "wizard-ux issue 1973 part 2 (switch wizard/reply-actions, off by default, on top of the reply buttons): a [WIZARD_BUTTONS_V1] button may declare \"action\":{\"app\",\"tool\",\"args\"}. A tap posts only {thread, message, group, button, agent} to POST /wizard/v1/reply-actions (owner only); the Service reads the action from that message in the thread's own history through its own proxy (main and routed agents alike, scoped to the thread's agent), calls the app's tool through the gateway (agent-bridge callAppTool) on that agent's app grant, starts no run and calls no model, and saves the outcome per thread (GET /wizard/v1/reply-actions?thread=): the picked button and one machine line from the app's answer, or the failure, shown inline with Retry. An unknown, not granted or not installed app is refused and saved as a failure. Buttons without an action keep the chat-reply-buttons behaviour. While wizard/reply-actions is on (reply buttons themselves are always on) every main and routed run carries the action-button note (server/reply-actions.mjs).",
       "layer": "ux",
