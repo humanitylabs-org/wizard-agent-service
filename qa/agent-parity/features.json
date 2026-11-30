@@ -2756,6 +2756,7 @@
       "reference_tests": [
         "wizard-ux/tests/mark-done-archives.test.mjs",
         "wizard-ux/tests/qa-mark-done-archives.cjs",
+        "wizard-ux/tests/vote-chip-row.test.mjs",
         "tests/owner-done.test.ts"
       ],
       "fixture": null,
@@ -2794,7 +2795,9 @@
       ],
       "reference_tests": [
         "wizard-ux/tests/attention-votes.test.mjs",
-        "wizard-ux/tests/qa-attention-votes.cjs"
+        "wizard-ux/tests/qa-attention-votes.cjs",
+        "wizard-ux/tests/vote-chip-row.test.mjs",
+        "wizard-ux/tests/qa-vote-chip-row.cjs"
       ],
       "fixture": null,
       "policy_exemptions": []
