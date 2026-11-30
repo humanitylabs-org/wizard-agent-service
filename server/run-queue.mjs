@@ -727,8 +727,27 @@ export class DurableRunQueue {
     }))
   }
 
+  // Issue 761: the queue file changed since the last call? Every write on this connection moves total_changes() and
+  // every commit by another connection moves PRAGMA data_version, so an unchanged pair means unchanged rows. Both are
+  // O(1); the reads below walk every row (a 20,000-row queue: ~300 ms per Chats list build, every 30 s per open window).
+  _changeMark() {
+    return `${this.database.prepare('SELECT total_changes() AS n').get().n}:${this.database.prepare('PRAGMA data_version').get().data_version}`
+  }
+
+  _memo(name, read) {
+    const mark = this._changeMark()
+    this.memos ??= new Map()
+    const held = this.memos.get(name)
+    if (held?.mark === mark) return held.value
+    const value = read()
+    this.memos.set(name, { mark, value })
+    return value
+  }
+
   /** Cheap revision of the queue's unfinished rows (covering index only): changes on every admission or status move. */
-  listRevision() {
+  listRevision() { return this._memo('listRevision', () => this._listRevision()) }
+
+  _listRevision() {
     const rows = this.database.prepare(`
       SELECT status, public_run_id FROM wizard_run_queue INDEXED BY wizard_run_queue_fifo
        WHERE status NOT IN ('completed','failed','cancelled','interrupted')
@@ -740,7 +759,9 @@ export class DurableRunQueue {
   // Per-thread fingerprint of every queue row (rowid/id/status/update), for the Chats list cache: a thread
   // whose rows were added, changed or pruned by retention must be re-projected. Reads status
   // from the index and session_id from the row head, never the body (~10 ms for ~1,800 rows).
-  sessionStamps() {
+  sessionStamps() { return new Map(this._memo('sessionStamps', () => this._sessionStamps())) }
+
+  _sessionStamps() {
     const rows = this.database.prepare(`
       SELECT rowid, session_id, public_run_id, status, updated_at FROM wizard_run_queue INDEXED BY wizard_run_queue_fifo
     `).all()
