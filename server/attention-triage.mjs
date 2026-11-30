@@ -279,7 +279,7 @@ export function createAttentionTriage(options = {}) {
     return { at: t, ...rankAttention(rows, { now: t, tz: zone, presence, smart: (() => { try { return smart() === true } catch { return false } })(), vote: id => vm.get(id) ?? null, dispositions: disp, archiveDays: days, hidden }) }
   }
 
-  async function list({ hidden = null, opened = true } = {}) {
+  async function list({ hidden = null, opened = false } = {}) {
     const ranked = await rank({ hidden })
     if (opened) markOpened(ranked.at)
     const items = ranked.items.map(itemView)
@@ -351,18 +351,23 @@ export function createAttentionTriage(options = {}) {
     const out = { ran: true, interrupts: 0, held: 0, batch: false }
     // Switch-on (or a restart): the existing pile is ranked, never an interrupt; anything newer than a few minutes is new.
     if (!wasOn) {
-      for (const item of ranked.items) if (item.reply_at < t - SEED_GRACE_MS) { state.handled[sig(item)] = t; state.handled[dueKey(item)] = t }
+      for (const item of ranked.items) if (item.reply_at < t - SEED_GRACE_MS) { state.handled[sig(item)] = t; if (item.tier === 3) state.handled[dueKey(item)] = t }
       state.seeded_at = t
       wasOn = true
     }
     for (const item of ranked.items) {
-      if (item.tier > URGENT_TIERS) { state.handled[sig(item)] ??= t; continue }
-      const key = item.tier === 3 ? dueKey(item) : sig(item)
+      const known = Boolean(state.handled[sig(item)])
+      if (item.tier > URGENT_TIERS) { if (!known) state.handled[sig(item)] = t; continue }
+      // A deadline that came close on an answer already seen at another tier has its own key; otherwise one answer is
+      // one chance to interrupt.
+      const key = item.tier === 3 && known ? dueKey(item) : sig(item)
       if (state.handled[key]) continue
       state.handled[key] = t
-      state.handled[sig(item)] ??= t
+      if (!known && item.tier === 3) state.handled[dueKey(item)] = t
+      // An older answer seen for the first time (switch-on, a restart, an unarchive): ranked, never an interrupt.
+      if (key === sig(item) && item.reply_at < t - SEED_GRACE_MS) continue
       // Already told by the phone's reply note for this answer: no second ping.
-      if (state.notified[item.thread] && state.notified[item.thread] >= item.reply_at - 120_000 && item.tier !== 3) continue
+      if (key === sig(item) && state.notified[item.thread] && state.notified[item.thread] >= item.reply_at - 120_000) continue
       if (!inOwnerDay(t, zone) || interruptsLeft(t) <= 0) { state.held += 1; out.held += 1; continue }
       const sent = await send({ title: item.title || 'Wizard', message: item.why, link: threadLink(shellUrl(), item.thread) })
       if (!sent) { delete state.handled[key]; continue }

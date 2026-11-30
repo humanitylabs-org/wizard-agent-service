@@ -65,9 +65,12 @@ export const dailyClock = { at: null }
 // The Sent log check's clock (issue 607): the agent inbox store reads it, so a task can be 6 h old at once.
 export const sentClock = { at: null }
 // Issue 771: the attention triage engine's fake clock and its notifications slot.
-export const attentionClock = { at: null }
-export const attentionSent = []
-export const attentionNotifier = { available: () => true, send: async note => { attentionSent.push({ at: attentionClock.at, ...note }); return { app: 'notifications' } } }
+// One clock and one slot per kind: the matrix runs kinds side by side.
+export const attentionClocks = {}
+export const attentionSents = {}
+export const attentionClockOf = kind => (attentionClocks[kind] ??= { at: null })
+export const attentionSentOf = kind => (attentionSents[kind] ??= [])
+export const attentionNotifier = kind => ({ available: () => true, send: async note => { attentionSentOf(kind).push({ at: attentionClockOf(kind).at, ...note }); return { app: 'notifications' } } })
 // Issue 532: the synthetic loopback capability of the main agent's schedule tool in the Daily scene.
 export const dailyScheduleToken = crypto.randomUUID() + crypto.randomUUID() // generated per run, never a fixed value
 export const serverChecks = {
@@ -1318,7 +1321,7 @@ export const serverChecks = {
     const get = async path => { const r = await s.raw(path); return { status: r.status, body: await r.json().catch(() => null) } }
     const archive = id => s.request(`/api/sessions/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ archived: true }) })
     const tick = () => s.server.attentionTriage.tick()
-    const clock = attentionClock, sent = attentionSent
+    const clock = attentionClockOf(s.kind), sent = attentionSentOf(s.kind)
     let msg = 7710
     const thread = async (id, { ask, state = 'done', at = clock.at }) => {
       assert.ok([200, 201].includes((await s.request('/api/sessions', post({ id, source: 'wizard-mobile' }))).status))
@@ -1326,6 +1329,15 @@ export const serverChecks = {
       m.push({ id: ++msg, role: 'user', timestamp: (at - 2 * 3600_000) / 1000, content: `Synthetic ask ${id}` })
       m.push({ id: ++msg, role: 'assistant', timestamp: at / 1000, content: line({ state, ask }) })
       await s.request(`/api/sessions/${id}/messages?order=latest&limit=5`) // the synthetic Hermes writes its state.db on a read
+    }
+    // Wait until the shared list snapshot shows the thread (a moment under load), so the next tick sees it as it lands.
+    const listed = async id => {
+      for (let n = 0; n < 100; n++) {
+        const l = (await get('/wizard/v1/attention')).body
+        if ([...l.top, ...l.waiting].some(i => i.thread === id)) return
+        await new Promise(r => setTimeout(r, 50))
+      }
+      assert.fail(`${id} never listed`)
     }
     sent.length = 0
     clock.at = Date.parse('2026-12-01T09:20:00Z')
@@ -1350,7 +1362,9 @@ export const serverChecks = {
         ['done', 'Synthetic report done'], ['needs_you', 'Synthetic two names. Pick A or B'], ['done', 'Synthetic list sorted'], ['fyi', 'Synthetic page updated'],
         ['done', 'Synthetic photos tagged'], ['needs_you', 'Synthetic flights compared. Pick one']]
       for (const [i, [state, ask]] of asks.entries()) await thread(`wizard_att_${String(i + 1).padStart(2, '0')}`, { state, ask, at: clock.at - 3600_000 + i * 60_000 })
-      const list = (await get('/wizard/v1/attention')).body
+      // The Chats list catches up with new threads within a moment (the shared list snapshot); read until it has them.
+      let list = null
+      for (let n = 0; n < 100 && list?.count !== 12; n++) { list = (await get('/wizard/v1/attention')).body; if (list.count !== 12) await new Promise(r => setTimeout(r, 50)) }
       assert.deepEqual([list.top.length, list.waiting.length, list.count], [3, 9, 12], 'top 3, waiting 9')
       assert.deepEqual(list.top.map(i => [i.thread, i.tier]), [['wizard_att_06', 3], ['wizard_att_04', 4], ['wizard_att_12', 5]], 'deadline, money today, then the newest needs_you')
       const tiers = [...list.top, ...list.waiting].map(i => i.tier)
@@ -1360,30 +1374,32 @@ export const serverChecks = {
       const fourth = list.waiting[0].thread
       const t0 = performance.now()
       assert.equal((await archive(list.top[0].thread)).status, 200)
-      assert.ok((await get('/wizard/v1/attention')).body.top.some(i => i.thread === fourth) && performance.now() - t0 < 1000, 'archiving a top item promotes #4 within 1 s')
-      assert.equal((await tick()).interrupts, 0, 'the existing pile never interrupts'); assert.equal(sent.length, 0)
+      let promoted = false
+      while (!promoted && performance.now() - t0 < 1000) promoted = (await get('/wizard/v1/attention')).body.top.some(i => i.thread === fourth)
+      assert.ok(promoted, 'archiving a top item promotes #4 within 1 s')
+      assert.equal((await tick()).interrupts, 0, `the existing pile never interrupts ${JSON.stringify(sent)}`); assert.equal(sent.length, 0)
       // A fresh pile: archive the rest; the first batch of the day goes out at 10:00 only if something waits.
       for (const i of [...(await get('/wizard/v1/attention')).body.top, ...(await get('/wizard/v1/attention')).body.waiting]) await archive(i.thread)
       clock.at = Date.parse('2026-12-01T10:15:00Z'); await tick()
-      for (let k = 0; k < 6; k++) { clock.at += 6 * 60_000; await thread(`wizard_att_n${k}`, { ask: `Synthetic quiet result ${k}`, state: 'done' }); await tick() }
+      for (let k = 0; k < 6; k++) { clock.at += 6 * 60_000; await thread(`wizard_att_n${k}`, { ask: `Synthetic quiet result ${k}`, state: 'done' }); await listed(`wizard_att_n${k}`); await tick() }
       assert.equal(sent.length, 0, '6 non-urgent results in 40 min: no notification')
       clock.at = Date.parse('2026-12-01T11:00:30Z'); await tick(); await tick()
       assert.deepEqual(sent.map(n => n.title), ['6 things need your attention'], 'then exactly one at the hour')
       sent.length = 0
-      await get('/wizard/v1/attention') // opened
+      await get('/wizard/v1/attention?seen=1') // he looked
       clock.at = Date.parse('2026-12-01T12:00:30Z'); await tick()
       assert.equal(sent.length, 0, 'an hour with no change: nothing')
       for (const [k, ask] of ['Synthetic card charge failed. Update the card', 'Synthetic pharmacy needs the prescription today', 'Synthetic bank saw a suspicious login. Check it'].entries()) {
         clock.at = Date.parse('2026-12-01T12:10:00Z') + k * 10 * 60_000
-        await thread(`wizard_att_u${k}`, { ask, state: 'needs_you' }); await tick()
+        await thread(`wizard_att_u${k}`, { ask, state: 'needs_you' }); await listed(`wizard_att_u${k}`); await tick()
       }
       assert.equal(sent.length, 2, '3 urgent items in one hour: 2 interrupts')
       sent.length = 0
       clock.at = Date.parse('2026-12-01T13:00:20Z'); await tick()
       assert.deepEqual(sent.map(n => n.title), ['9 things need your attention'], 'the 3rd waits for the batch')
       sent.length = 0
-      await get('/wizard/v1/attention')
-      clock.at = Date.parse('2026-12-02T03:10:00Z'); await thread('wizard_att_night', { ask: 'Synthetic fraud alert on the card. Call the bank', state: 'needs_you' }); await tick()
+      await get('/wizard/v1/attention?seen=1')
+      clock.at = Date.parse('2026-12-02T03:10:00Z'); await thread('wizard_att_night', { ask: 'Synthetic fraud alert on the card. Call the bank', state: 'needs_you' }); await listed('wizard_att_night'); await tick()
       for (const at of ['2026-12-02T04:00:10Z', '2026-12-02T08:00:10Z']) { clock.at = Date.parse(at); await tick() }
       assert.equal(sent.length, 0, '03:00-08:30 owner time: nothing')
       clock.at = Date.parse('2026-12-02T09:00:10Z'); await tick()

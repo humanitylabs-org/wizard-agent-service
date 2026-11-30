@@ -7929,7 +7929,8 @@ function buildWizardServer(options, lifetime) {
           } else if (attentionRoute[1] === 'feed') {
             sendJson(response, 200, await attentionTriage.feed({ hidden }), { 'Cache-Control': 'no-store' })
           } else {
-            sendJson(response, 200, await attentionTriage.list({ hidden }), { 'Cache-Control': 'no-store' })
+            // ?seen=1: the owner is looking at the list now (the shell's open Inbox), which opens the last batch ping.
+            sendJson(response, 200, await attentionTriage.list({ hidden, opened: url.searchParams.get('seen') === '1' }), { 'Cache-Control': 'no-store' })
           }
         } catch (error) {
           sendJson(response, Number.isInteger(error?.status) ? error.status : 503, { error: error?.code || 'attention_unavailable' })

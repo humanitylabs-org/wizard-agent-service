@@ -129,7 +129,10 @@ describe('engine', () => {
     clock.at = T('2026-12-01T10:30:00Z'); set([row('a', { at: T('2026-12-01T09:40:00Z') }), row('b', { at: clock.at })]); await triage.tick()
     clock.at = T('2026-12-01T11:00:20Z'); await triage.tick()
     expect(sent.length).toBe(1) // still unopened: held
-    await triage.list() // he looked
+    await triage.list() // a background read is not looking
+    clock.at = T('2026-12-01T11:00:40Z'); await triage.tick()
+    expect(sent.length).toBe(1)
+    await triage.list({ opened: true }) // he looked
     for (const m of [5, 20, 35, 50]) { clock.at = T('2026-12-01T11:00:00Z') + m * 60_000; triage.notePresence({ thread: '', typed_at: clock.at }) }
     clock.at = T('2026-12-01T12:00:20Z'); await triage.tick()
     expect(sent.length).toBe(2)
@@ -156,6 +159,22 @@ describe('engine', () => {
     set([row('n', { state: 'needs_you', ask: 'Fraud alert on the card', at: T('2026-12-02T03:30:00Z') }), row('r', { at: clock.at - 1000, userAgo: 60_000 })]); await triage.tick()
     expect(sent.length).toBe(1)
     expect(JSON.parse(readFileSync(join(dir, 'attention-triage.json'), 'utf8')).version).toBe(1)
+  })
+  it('an older answer seen for the first time never interrupts; a deadline that comes close does, once', async () => {
+    const { triage, sent, set, clock } = setup()
+    set([]); await triage.tick()
+    clock.at = T('2026-12-01T09:30:00Z')
+    // Unarchived (or listed late): money today, but answered an hour ago.
+    const old = row('o', { state: 'needs_you', ask: 'Rent payment failed', at: clock.at - 3600_000 })
+    const call = row('c', { state: 'needs_you', ask: 'The call is at 11:30. Confirm it', at: clock.at - 60_000 })
+    set([old, call]); await triage.tick()
+    expect(sent).toEqual([])
+    clock.at = T('2026-12-01T10:40:00Z'); await triage.tick() // next batch 11:00, the call is after it: not yet
+    expect(sent).toEqual([])
+    clock.at = T('2026-12-01T11:05:00Z'); await triage.tick() // 11:30 is before the 12:00 batch now
+    expect(sent.filter(n => n.message.startsWith('Due 11:30')).length).toBe(1)
+    clock.at = T('2026-12-01T11:10:00Z'); await triage.tick()
+    expect(sent.filter(n => n.message.startsWith('Due 11:30')).length).toBe(1)
   })
   it('the list shape and presence', async () => {
     const { triage, set, clock } = setup()
