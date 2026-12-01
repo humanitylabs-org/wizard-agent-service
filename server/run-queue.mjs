@@ -6,7 +6,7 @@ import { withSqliteMigration, qualifyContinuation } from './thread-reference.mjs
 import { DatabaseSync } from 'node:sqlite'
 import { normalizeProviderPreflightFailure } from './run-provider-failure.mjs'
 import { annotateProviderSignOut } from './provider-reconnect.mjs'
-import { classifyRunError } from './run-error.mjs'
+import { classifyRunError, failureReasonOf, unnamedFailureCopy } from './run-error.mjs'
 import { admissionFailure, retryDelaySeconds } from './hermes-compat.mjs'
 
 const TERMINAL = new Set(['completed', 'failed', 'cancelled', 'interrupted'])
@@ -90,12 +90,26 @@ const parseJson = (value, fallback) => {
 // Hermes names why it refused an accepted run as a bare code (`error: "permission_denied"`) or as `{ code }`.
 export const runErrorCode = (payload) => typeof payload?.error === 'string' ? payload.error
   : typeof payload?.error?.code === 'string' ? payload.error.code : ''
+// A send Wizard could not start keeps why (wizard-os issue 1195): Hermes' own error, else the thrown error's words and
+// code (the model-locked start fails inside Wizard), so a failed run can be named and investigated afterwards.
+export const NOT_STARTED_ERROR = 'Wizard could not start this queued work.'
+function startError(error) {
+  if (error?.upstreamError) return error.upstreamError
+  const message = typeof error?.message === 'string' ? error.message.slice(0, 500) : ''
+  const code = typeof error?.code === 'string' && error.code ? error.code : ''
+  return message || code ? { ...(message ? { message } : {}), ...(code ? { code } : {}) } : undefined
+}
 const failureProjection = (record) => {
   const payload = record.payload && typeof record.payload === 'object' ? record.payload : {}
   // 9 Nov 2026: a refusal Hermes reports on the run (not on the POST) carried no words, so the thread said only
   // "didn't finish, Retry" for a reply no retry can deliver. Read time, so stored failures get the words too.
-  const safeError = typeof payload.safe_error === 'string' ? payload.safe_error : admissionFailure({ code: runErrorCode(payload) }) || ''
+  let safeError = typeof payload.safe_error === 'string' ? payload.safe_error : admissionFailure({ code: runErrorCode(payload) }) || ''
   if (record.status !== 'failed') return { safeError }
+  // wizard-os issue 1195: no Wizard-named reason, but the run failed with words of its own: show those.
+  if (!safeError || safeError === NOT_STARTED_ERROR) {
+    const reason = failureReasonOf(payload)
+    if (reason) safeError = unnamedFailureCopy(reason)
+  }
   const body = parseJson(record.body, null)
   // Why it failed (run-error.mjs): wizard_last_run_error on the thread row.
   const runError = classifyRunError({ ...payload, status: 'failed' }, body)
@@ -1515,7 +1529,7 @@ export class DurableRunQueue {
       }
       return this._update(record.publicRunId, retry
         ? { status: 'queued', waitingReason: status === 429 || error?.retryAfter ? 'provider_busy' : 'admission_retry', retryAfter: nowSeconds() + delay }
-        : { status: 'failed', payload: { status: 'failed', error: error?.upstreamError, safe_error: failure || 'Wizard could not start this queued work.' }, terminalAt: nowSeconds() })
+        : { status: 'failed', payload: { status: 'failed', error: startError(error), safe_error: failure || NOT_STARTED_ERROR }, terminalAt: nowSeconds() })
     }
   }
 

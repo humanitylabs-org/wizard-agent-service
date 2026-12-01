@@ -98,6 +98,29 @@ export function classifyRunError(payload, body = null) {
   return null
 }
 
+// wizard-os issue 1195: a failed send Wizard has no named reason for used to say only "Wizard could not deliver this
+// message" / "didn't finish", while the box held the error it really failed with. Those words, cleaned like the
+// provider's message above, are the reason the owner sees. Wizard's own diagnosed failures (sign-in, preflight,
+// recovery) already carry their own words and are skipped.
+const OWN_DIAGNOSIS = /^(?:provider_recovery_failed|provider_preflight_failed|provider_sign_in_expired|wizard_[a-z_]+)$/
+const MEANINGLESS = /^(?:Hermes request failed|failed|error|unknown|internal(?: server)? error|null|undefined)$/i
+export const UNNAMED_FAILURE_PREFIX = 'Stopped with this error:'
+export function failureReasonOf(payload) {
+  if (!payload || typeof payload !== 'object') return ''
+  const error = payload.error
+  if (error && typeof error === 'object' && OWN_DIAGNOSIS.test(String(error.type || ''))) return ''
+  const said = [payload.output, payload.final_response].map((v) => /Provider said:\s*([^\n]+)/.exec(textOf(v))?.[1]).find(Boolean)
+  const own = typeof error === 'string' ? error
+    : error && typeof error === 'object' ? [error.message, error.detail].find((v) => typeof v === 'string' && v.trim()) || '' : ''
+  // The model-locked start wraps Hermes' own words in Wizard's (locked-run-bridge.mjs): the owner reads Hermes' words.
+  const raw = String(said || own || '').trim().replace(/^Selected model (?:failed before acknowledgement|was rejected before execution \(\d{3}\)):\s+(?=\S)/u, '')
+  if (!raw || MEANINGLESS.test(raw)) return ''
+  return messageOf({ error: raw }).replace(/[.\s]+$/u, '')
+}
+export function unnamedFailureCopy(reason) {
+  return `${UNNAMED_FAILURE_PREFIX} “${reason}”. Your message is saved: tap Retry, or choose another model.`
+}
+
 /** The projected field, validated (stored or routed payloads are data, never trusted shape). */
 export function runErrorOf(value) {
   if (!value || typeof value !== 'object' || !RUN_ERROR_CODES.includes(value.code)) return null
