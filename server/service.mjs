@@ -4832,8 +4832,8 @@ function buildWizardServer(options, lifetime) {
   // what it is now comes from there: that agent's state.db when the Service can read it (host profile, container),
   // else one session read through the agent's runtime (Hermes' session read names archived and hidden; a restricted
   // agent's home is sealed). State flags only, never content. Runtime reads are kept briefly so the shell's Sent poll
-  // asks each thread at most every ROUTED_STATE_MS. Map id → { archived, hidden } for the ids it could read.
-  const ROUTED_STATE_MS = 10_000, routedStateCache = new Map()
+  // asks each thread at most every ROUTED_STATE_MS, and one page waits at most ROUTED_PAGE_MS. Map id → { archived, hidden } for the ids it could read.
+  const ROUTED_STATE_MS = 10_000, ROUTED_PAGE_MS = Number(options.routedSentStatePageMs ?? 3000), routedStateCache = new Map()
   const routedSentThreadStates = async (agentId, ids) => {
     const out = new Map()
     if (!ids.length) return out
@@ -4863,13 +4863,19 @@ function buildWizardServer(options, lifetime) {
         } else await response.body?.cancel().catch(() => undefined)
         // A thread the runtime no longer has (404) is remembered as unknown; a failed read is asked again next time.
         if (response.ok || response.status === 404) routedStateCache.set(`${agentId}\u0000${id}`, { at: Date.now(), state })
-      } catch { state = null }
+      } catch { state = null; stalled = true }
       if (state) out.set(id, state)
     }
-    const queue = ask.slice(0, 100)
-    await Promise.all(Array.from({ length: Math.min(4, queue.length) }, async () => { while (queue.length) await readOne(queue.shift()) }))
-    while (routedStateCache.size > 2000) routedStateCache.delete(routedStateCache.keys().next().value)
-    return out
+    // Every thread of the page is asked (4 at a time), but the page waits at most ROUTED_PAGE_MS: what isn't read by
+    // then is left unmarked on this page and lands in the kept reads for the next one. A runtime that stops answering
+    // (a read times out or fails) is asked nothing more for this page.
+    let stalled = false, timer
+    const queue = [...ask]
+    const work = Promise.all(Array.from({ length: Math.min(4, queue.length) }, async () => { while (queue.length && !stalled) await readOne(queue.shift()) }))
+      .finally(() => { while (routedStateCache.size > 2000) routedStateCache.delete(routedStateCache.keys().next().value) })
+    await Promise.race([work, new Promise(resolve => { timer = setTimeout(resolve, ROUTED_PAGE_MS); timer.unref?.() })])
+    clearTimeout(timer)
+    return new Map(out)
   }
   const catchUpSentThreads = async () => {
     const listing = await readCanonicalSessionsHttp((path) => hermesJson(path), { limit: 2000, archived: archivedListReader, parents: canonicalSessionParents })

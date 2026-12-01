@@ -2,7 +2,8 @@
 // read from that agent's own runtime, so Sent leaves out a Philosopher or Private thread archived or hidden there.
 // Real Service over the agent-parity scene: host profile, container and restricted (sealed home, Unix ingress).
 import { afterEach, describe, expect, it } from 'vitest'
-import { writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { scene, post } from '../qa/agent-parity/fixture.mjs'
 
@@ -13,17 +14,20 @@ const at = Date.parse('2026-12-01T10:00:00Z')
 const row = (c: string, thread: string | null, extra: any = {}) => ({ id: sid(c), at: at - c.charCodeAt(0) * 1000, source: 'orb', text: `Synthetic ask ${c}`, route: 'agent', decided_by: 'owner_words', rules_matched: [], tags: [], urgent: false, thread_id: thread, record_id: null, ...extra })
 const routed = { agent_id: 'parity-agent', chosen_by: 'owner_words' }
 
-async function start(kind: string, extra: any = {}) {
-  const s: any = await scene(kind, ({ root }: any) => {
+const ROWS = () => [
+  row('a', 'wizard_r_archived', routed), row('b', 'wizard_r_hidden', routed), row('c', 'wizard_r_open', routed),
+  row('d', 'wizard_r_gone', routed), row('e', null, routed), row('f', 'wizard_r_archived'),
+]
+async function start(kind: string, extra: any = {}, { rows = ROWS(), create = ['wizard_r_archived', 'wizard_r_hidden', 'wizard_r_open'], port = 0 } = {}) {
+  const s: any = await scene(kind, ({ root, folder }: any) => {
     const path = join(root, 'sent-log.json')
-    writeFileSync(path, JSON.stringify({ schema: 1, check: null, rows: [
-      row('a', 'wizard_r_archived', routed), row('b', 'wizard_r_hidden', routed), row('c', 'wizard_r_open', routed),
-      row('d', 'wizard_r_gone', routed), row('e', null, routed), row('f', 'wizard_r_archived'),
-    ] }))
+    writeFileSync(path, JSON.stringify({ schema: 1, check: null, rows }))
+    // A runtime that accepts and never answers (the container's port moved to it).
+    if (port) { const a = JSON.parse(readFileSync(join(folder, 'agent.json'), 'utf8')); a.runtime.port = port; writeFileSync(join(folder, 'agent.json'), JSON.stringify(a)) }
     return { agentInbox: true, sentLogPath: path, ...extra }
   })
   open.push(s)
-  for (const id of ['wizard_r_archived', 'wizard_r_hidden', 'wizard_r_open']) expect([200, 201]).toContain((await s.request('/api/sessions', post({ id, title: `Synthetic ${id}`, source: 'wizard-mobile' }))).status)
+  for (const id of create) expect([200, 201]).toContain((await s.request('/api/sessions', post({ id, title: `Synthetic ${id}`, source: 'wizard-mobile' }))).status)
   return s
 }
 const patch = (s: any, id: string, body: any) => s.request(`/api/sessions/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
@@ -51,6 +55,32 @@ describe('Sent rows of a routed agent carry their thread state (wizard-ux issue 
       expect((await marks(s)).a.keys).toEqual([])
     })
   }
+
+  it('a page of more than 100 routed threads marks every one of them', async () => {
+    const ids = Array.from({ length: 130 }, (_, i) => `wizard_r_many_${i}`)
+    const rows = ids.map((id, i) => ({ ...row('a', id, routed), id: 'sent_' + i.toString(16).padStart(24, '0'), at: at - i * 1000 }))
+    const s = await start('restricted', { routedSentStatePageMs: 30000 }, { rows, create: ids })
+    for (const id of ids) expect((await patch(s, id, { archived: true })).status).toBe(200)
+    const page = (await (await fetch(`${s.origin()}/wizard/v1/sent?limit=200`, { headers: s.ownerHeaders })).json()).rows
+    expect(page).toHaveLength(130)
+    expect(page.filter((r: any) => r.thread_archived === true)).toHaveLength(130)
+  }, 60000)
+
+  it('a runtime that never answers delays the page by at most the page deadline, rows unmarked', async () => {
+    const hang = createServer(() => {}), sockets: any[] = []
+    hang.on('connection', c => sockets.push(c))
+    await new Promise<void>(r => hang.listen(0, '127.0.0.1', () => r()))
+    try {
+      const s = await start('container', { routedSentStatePageMs: 400 }, { create: [], port: (hang.address() as any).port })
+      const t0 = Date.now()
+      const r = await fetch(`${s.origin()}/wizard/v1/sent?limit=100`, { headers: s.ownerHeaders })
+      expect(r.status).toBe(200)
+      expect(Date.now() - t0).toBeLessThan(2000)
+      const { rows } = await r.json()
+      expect(rows).toHaveLength(6)
+      expect(rows.some((x: any) => 'thread_archived' in x || 'thread_hidden' in x)).toBe(false)
+    } finally { sockets.forEach(c => c.destroy()); await new Promise(r => hang.close(r)) }
+  })
 
   it('a reader that fails leaves the routed rows unmarked, never failing the page', async () => {
     const s = await start('restricted', { routedSentThreadStateReader: () => { throw new Error('synthetic read failure') } })
