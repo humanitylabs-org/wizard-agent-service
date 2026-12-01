@@ -14,9 +14,11 @@ Every 5 minutes, `ops/wizard-agent-service-follow-main.py` runs these steps:
    `RELEASE_SHA` and `SERVER_TREE`. It is built beside the other releases and renamed into place only when complete.
 4. Deploy it with the box's own helper: `~/.local/bin/wizard-agent-service-deploy` if installed, otherwise the
    release's copy. The helper skips the drain while `wizard-run-keeper.service` is up, refuses rewinds and rolls
-   back a release that fails its health check. While any heavy job is queued or running the helper refuses to
-   restart, so the pass does not call it: it writes `waiting` / `heavy-busy` (naming the oldest active job) and tries
-   again on the next pass (issue 644). The wait is no failure and tells nobody.
+   back a release that fails its health check. It waits up to `WIZARD_DEPLOY_HEALTH_TIMEOUT` s (default 150) for
+   `/wizard/health`, because a busy box's cold start can take most of a minute (issue 783), and stops waiting
+   early when the Service crashes. The receipt records `health_wait_s`, how long the Service took to answer.
+   While any heavy job is queued or running the helper refuses to restart, so the pass does not call it: it writes
+   `waiting` / `heavy-busy` (naming the oldest active job) and tries again on the next pass (issue 644). The wait is no failure and tells nobody.
 5. Write `follow-main.json` beside the releases with `state`, `live`, `main`, `behind_by`, `behind_since` and `reason`.
 
 If a prepare or deploy of the same commit fails, it is retried after 30 min (`WIZARD_FOLLOW_MAIN_RETRY_S`).
