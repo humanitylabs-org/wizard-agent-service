@@ -228,8 +228,9 @@ function scheduleBaseInput(job) {
 // Chats channels phase 3 (issue 441): the first occurrence of a job that shows its own chat is the one that files it
 // (into the job's channel, else the default), so an owner's later move or unfile of that chat stands. A notification
 // occurrence keeps the chat hidden, so the first thread-visible one (a fallback included) opens it.
+// A given-up occurrence (issue 795) may never have opened the chat, so it does not count as the first open.
 const opening = (db, job, deliver) => ({ ...(job.channel ? { channel: job.channel } : {}),
-  ...(deliver === 'notification' || db.prepare("SELECT 1 FROM schedule_occurrences WHERE job_id=? AND COALESCE(json_extract(data,'$.deliver'),'')<>'notification' LIMIT 1").get(job.id) ? {} : { opensThread: true }) })
+  ...(deliver === 'notification' || db.prepare("SELECT 1 FROM schedule_occurrences WHERE job_id=? AND COALESCE(json_extract(data,'$.deliver'),'')<>'notification' AND COALESCE(error,'')<>? LIMIT 1").get(job.id, UNDELIVERED) ? {} : { opensThread: true }) })
 // A chat a `createThread` job of this agent opened (main answers to both of its names). One Map lookup per chat
 // row, never a parse of the whole schedules table (issue 584).
 export function scheduledThreadOf(scheduler, agent, thread, mainId = 'hermes') {
@@ -764,15 +765,17 @@ export class Scheduler {
   }
   async giveUp(key, occurrence, attempts) {
     const now = this.now(), at = iso(now)
-    this.db.prepare(`UPDATE schedule_occurrences SET admitted=1, receipt='{}', error=?, outcome='failed', attempts=?, started_at=?,
+    const ended = this.db.prepare(`UPDATE schedule_occurrences SET admitted=1, receipt='{}', error=?, outcome='failed', attempts=?, started_at=?,
       finished_at=?, admitted_at=coalesce(admitted_at, ?), run_done_at=? WHERE key=? AND admitted=0`).run(UNDELIVERED, attempts, at, at, now, now, key)
+    // Deleted (or cancelled) while the last try was in flight: nothing to tell.
+    if (!ended.changes) return
     console.error('[scheduler] occurrence refused; gave up')
     try {
       const agent = this.agentId(occurrence.agent)
       if (!this.notifier?.available(agent)) return
       const name = String(occurrence.title || 'A scheduled job').replace(/^Schedules · /u, '')
       await this.notifier.send({ title: occurrence.kind === 'remind' ? 'Reminder not delivered' : 'Schedule not delivered',
-        message: `“${name}” could not be delivered: Wizard could not open its chat. Set it again if you still need it.`, key: `${key}:undelivered`, agent })
+        message: `“${name}” could not be delivered: Wizard kept being refused when it tried. Set it again if you still need it.`, key: `${key}:undelivered`, agent })
     } catch { /* The failed state in the schedule list still shows it. */ }
   }
   inflightCount() {

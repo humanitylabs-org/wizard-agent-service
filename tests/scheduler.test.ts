@@ -294,6 +294,19 @@ describe('schedule last/next run projections', () => {
     expect(s.inflightCount()).toBe(0)
   })
 
+  it('issue 795: a schedule deleted while its last refused try was in flight sends no note', async () => {
+    const notes: any[] = []
+    let s: any
+    let calls = 0
+    s = scheduler(async (o: any) => { calls++; if (calls === 3) s.delete(o.jobId); throw Object.assign(Error('refused'), { status: 404 }) },
+      { notifier: { available: () => true, send: async (note: any) => { notes.push(note) } } })
+    s.create({ name: 'Reminder · Synthetic gone', kind: 'remind', prompt: 'Synthetic.', when: { once: new Date(clock + 60_000).toISOString() } })
+    clock += 60_000
+    for (let i = 0; i < 4; i++) await s.tick()
+    expect(calls).toBe(3)
+    expect(notes).toEqual([])
+  })
+
   it('issue 795: reads stock Hermes and fixture title refusals as a title clash, nothing else', () => {
     expect(titleClash({ error: { message: "Title 'Reminder · X' is already in use by session wizard_schedule_a", type: 'invalid_request_error', param: null, code: 'invalid_title' } })).toBe(true)
     expect(titleClash({ error: 'invalid_title' })).toBe(true)
