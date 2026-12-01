@@ -261,6 +261,9 @@ export class Scheduler {
     // no longer in-flight work, even while its report rewrite, notification or thread restoration is still pending.
     if (!columns.has('run_done_at')) this.db.exec('ALTER TABLE schedule_occurrences ADD COLUMN run_done_at INTEGER')
     this.db.exec('CREATE INDEX IF NOT EXISTS schedule_latest ON schedule_occurrences(job_id, instant DESC)')
+    // Issue 761: refreshRuns (every Schedules read and every tick) asks for the admitted occurrences that have not
+    // finished. Every occurrence ever run is kept, so without this it read the whole history each time.
+    this.db.exec('CREATE INDEX IF NOT EXISTS schedule_unfinished ON schedule_occurrences(admitted) WHERE finished_at IS NULL')
     this.lookup = lookup
     // (occurrence, receipt) => the run queue's own status for receipt.run_id, or null. Read when the run lookup
     // fails, so a finished run whose result can't be fetched still stops counting as in flight.
@@ -298,6 +301,39 @@ export class Scheduler {
     try { const result = fn(); this.db.exec('COMMIT'); return result } catch (error) { this.db.exec('ROLLBACK'); throw error }
   }
   list() { return this.db.prepare('SELECT data FROM schedules ORDER BY id').all().map(row => JSON.parse(row.data)) }
+  // Issue 761: moves on every write to this file, ours (total_changes()) or another connection's commit (PRAGMA
+  // data_version). Both are O(1); an unchanged mark means unchanged schedules and occurrences.
+  changeMark() {
+    return `${this.db.prepare('SELECT total_changes() AS n').get().n}:${this.db.prepare('PRAGMA data_version').get().data_version}`
+  }
+  // A read kept until the file changes. The value is shared: callers never change it.
+  memoized(name, read) {
+    const mark = this.changeMark()
+    this.memos ??= new Map()
+    const held = this.memos.get(name)
+    if (held?.mark === mark) return held.value
+    const value = read()
+    this.memos.set(name, { mark, value })
+    return value
+  }
+  // The active follow-ups of one agent's chats, Map thread -> { count, names, nextRun }. Every Chats list (main and
+  // each routed agent) asks for it, and it used to parse and project every schedule each time (issue 761).
+  followUpIndex(agent) {
+    return this.memoized(`follow-ups\n${agent}`, () => {
+      const byThread = new Map()
+      for (const job of this.list()) {
+        if (job.kind !== 'watch' || !job.enabled || !job.thread || job.agent !== agent) continue
+        const list = byThread.get(job.thread) || []
+        list.push(this.project(job)); byThread.set(job.thread, list)
+      }
+      const out = new Map()
+      for (const [thread, jobs] of byThread) {
+        const next = jobs.map(job => job.nextRun).filter(Boolean).sort()[0] || null
+        out.set(thread, { active: true, count: jobs.length, names: jobs.map(job => job.name).slice(0, 3), ...(next ? { nextRun: next } : {}) })
+      }
+      return out
+    })
+  }
   // One kind's jobs (issue 761): the phone's Snooze reads its return jobs every 15 s, and parsing every job on a busy
   // box (MBs of schedules) for that kept the Service busy. SQLite picks the kind out; only those jobs are parsed.
   listKind(kind) {
@@ -769,6 +805,14 @@ export function projectFollowUpsPayload(payload, scheduler, { agent = '' } = {})
   if (!scheduler || !/^[a-z][a-z0-9-]{0,30}$/.test(agent)) return false
   const rows = ['data', 'sessions', 'items'].map(key => payload?.[key]).find(Array.isArray)
   if (!rows) return false
+  if (typeof scheduler.followUpIndex === 'function') {
+    const index = scheduler.followUpIndex(agent)
+    for (const row of rows) {
+      const followUp = index.get(row?.id || row?.session_id)
+      if (followUp) row.wizard_follow_up = { ...followUp, names: followUp.names.slice() }
+    }
+    return true
+  }
   const byThread = new Map()
   for (const job of scheduler.list()) {
     if (job.kind !== 'watch' || !job.enabled || !job.thread || job.agent !== agent) continue
@@ -933,9 +977,13 @@ export async function handleSchedulesApi(request, response, url, { scheduler, re
     // with its run history (5.4 MB on a busy box, twice per resume). An unchanged list answers 304 to its ETag.
     const kind = url.searchParams.get('kind')
     if (kind !== null && !KINDS.includes(kind)) throw fail(`kind must be ${KINDS.join(', ')}`)
-    const jobs = kind === null ? scheduler.list() : typeof scheduler.listKind === 'function' ? scheduler.listKind(kind) : scheduler.list()
-    const value = { schedules: jobs.filter(job => kind === null || (job.kind ?? 'run') === kind).map(job => scheduler.project(job)) }
-    const etag = `"${createHash('sha256').update(JSON.stringify(value)).digest('base64url').slice(0, 27)}"`
+    // Issue 761: kept until the schedules file changes; an unchanged poll no longer parses and projects every job.
+    const read = () => {
+      const jobs = kind === null ? scheduler.list() : typeof scheduler.listKind === 'function' ? scheduler.listKind(kind) : scheduler.list()
+      const value = { schedules: jobs.filter(job => kind === null || (job.kind ?? 'run') === kind).map(job => scheduler.project(job)) }
+      return { value, etag: `"${createHash('sha256').update(JSON.stringify(value)).digest('base64url').slice(0, 27)}"` }
+    }
+    const { value, etag } = typeof scheduler.memoized === 'function' ? scheduler.memoized(`schedules\n${kind ?? ''}`, read) : read()
     const asked = String(request.headers['if-none-match'] ?? '').split(',').map(tag => tag.trim().replace(/^W\//, ''))
     if (asked.includes(etag)) { response.writeHead(304, { ETag: etag, 'Cache-Control': 'no-store' }); response.end() }
     else sendJson(response, 200, value, { ETag: etag })

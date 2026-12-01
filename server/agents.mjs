@@ -578,7 +578,8 @@ export function createAgentRegistry(options = {}) {
   }
   // Resolved for every thread in a Chats list: rebuild only when .main-agent.json or apps.json changes.
   let mainMemo = { key: null, value: null }
-  const fileStamp = (path) => { try { const st = statSync(path); return `${st.ino}:${st.size}:${st.mtimeMs}` } catch { return '-' } }
+  // Issue 761: asked several times per request; a missing file is the normal case, so stat without throwing.
+  const fileStamp = (path) => { try { const st = statSync(path, { throwIfNoEntry: false }); return st ? `${st.ino}:${st.size}:${st.mtimeMs}` : '-' } catch { return '-' } }
   // What the owner calls his agent (settings.json agent.name, "Oscar"), else the deployment's label (default Hermes).
   // "Wizard" is the settings default ("until the owner names it"), not a name he chose.
   const ownerName = () => {

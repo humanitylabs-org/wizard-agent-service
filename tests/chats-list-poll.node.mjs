@@ -30,7 +30,8 @@ test('stable window selections reuse normalization without caching across scope,
   at += 1000
   const aged = await call()
   assert.equal(aged.archive_total, 1, 'recompute at the exact age boundary, without a stale TTL')
-  assert(reads > initial)
+  // Issue 761: the selection is recomputed, but the same immutable row is not normalized or serialized again.
+  assert.equal(reads, initial)
   const disposition = { [`direct:${row.id}`]: { deferred: true, updatedAt: new Date(at).toISOString() } }
   assert.equal((await call({ dispositions: disposition })).archive_total, 0)
   assert.equal((await call({ scope: 'another-account' })).archive_total, 1)

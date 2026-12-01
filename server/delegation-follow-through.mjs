@@ -48,11 +48,57 @@ function newestFollowThroughRows(database, sessionPrefixes, cutoffSeconds) {
     for (const { id } of distinct.all(prefix, upper, upper)) sessionIds.add(String(id))
   }
   const rows = []
+  followThroughReadStats.walks++
   for (const id of sessionIds) {
-    const row = newest.get(id)
-    if (row?.role === 'user' && Number(row.at) >= cutoffSeconds && typeof row.content === 'string'
-      && row.content.slice(0, FOLLOW_THROUGH_PREFIX.length) === FOLLOW_THROUGH_PREFIX) rows.push(row)
+    followThroughReadStats.seeks++
+    const row = completionRow(newest.get(id), cutoffSeconds)
+    if (row) rows.push(row)
   }
+  return rows
+}
+const completionRow = (row, cutoffSeconds) => row?.role === 'user' && Number(row.at) >= cutoffSeconds && typeof row.content === 'string'
+  && row.content.slice(0, FOLLOW_THROUGH_PREFIX.length) === FOLLOW_THROUGH_PREFIX ? row : null
+
+// Issue 761: the watcher ticks every 5 s and the walk above seeks every Wizard thread's newest message, so a box with
+// thousands of threads spent seconds a minute on it while nothing happened. A thread's newest message only changes
+// when a message is written to it, so after one full walk only threads with messages past the last seen rowid are
+// read again, plus the few threads already waiting. A full walk still runs every 15 minutes (and whenever the
+// database looks replaced), so a row made active again or another out-of-order change is never missed for long.
+const FULL_WALK_MS = 15 * 60_000
+const followThroughMemo = new Map()
+/** Read counters (tests): full walks and per-thread newest-message seeks. */
+export const followThroughReadStats = { walks: 0, seeks: 0 }
+function newestFollowThroughRowsIncremental(database, path, sessionPrefixes, cutoffSeconds, nowMs) {
+  const prefixes = [...new Set(sessionPrefixes.filter((prefix) => typeof prefix === 'string' && prefix))]
+  // The age window is part of the key: a wider window must walk once to find the older rows it admits.
+  const key = `${path}\u0000${Math.round(nowMs / 1000 - cutoffSeconds)}\u0000${prefixes.join('\u0000')}`
+  const maxRow = Number(database.prepare('SELECT MAX(rowid) AS id FROM messages').get()?.id ?? 0)
+  const memo = followThroughMemo.get(key)
+  if (!memo || nowMs - memo.walkedAt >= FULL_WALK_MS || nowMs < memo.walkedAt || maxRow < memo.maxRow) {
+    const rows = newestFollowThroughRows(database, prefixes, cutoffSeconds)
+    followThroughMemo.set(key, { walkedAt: nowMs, maxRow, waiting: new Set(rows.map(row => String(row.session_id))) })
+    return rows
+  }
+  const newest = database.prepare(`
+    SELECT session_id, id AS message_id, role, timestamp AS at, content
+      FROM messages
+     WHERE session_id = ? AND COALESCE(active, 1) = 1
+     ORDER BY id DESC LIMIT 1
+  `)
+  const check = new Set(memo.waiting)
+  if (maxRow > memo.maxRow) {
+    // No DISTINCT: SQLite then walks a whole session index instead of seeking past the rowid.
+    for (const { session_id: id } of database.prepare('SELECT session_id FROM messages WHERE rowid > ?').all(memo.maxRow)) {
+      if (typeof id === 'string' && prefixes.some(prefix => id.startsWith(prefix))) check.add(id)
+    }
+  }
+  const rows = [], waiting = new Set()
+  for (const id of check) {
+    followThroughReadStats.seeks++
+    const row = completionRow(newest.get(id), cutoffSeconds)
+    if (row) { rows.push(row); waiting.add(id) }
+  }
+  followThroughMemo.set(key, { walkedAt: memo.walkedAt, maxRow, waiting })
   return rows
 }
 
@@ -62,7 +108,7 @@ export function findPendingFollowThroughs(sessionDbPath, { now = Date.now(), max
   const database = new DatabaseSync(sessionDbPath, { readOnly: true })
   try {
     const nowSeconds = now / 1000
-    const rows = newestFollowThroughRows(database, sessionPrefixes, nowSeconds - maxAgeSeconds)
+    const rows = newestFollowThroughRowsIncremental(database, sessionDbPath, sessionPrefixes, nowSeconds - maxAgeSeconds, now)
     let leased = new Set()
     try {
       leased = new Set(database.prepare('SELECT conversation_id FROM session_turn_leases WHERE expires_at > ?').all(nowSeconds).map((row) => String(row.conversation_id)))
