@@ -532,6 +532,24 @@
       "policy_exemptions": []
     },
     {
+      "id": "failed-send-names-error",
+      "description": "A failed send with no Wizard-named reason says the error it failed with on the thread's Not sent line (wizard_safe_error: Stopped with this error: \u201c<reason>\u201d. Your message is saved: tap Retry, or choose another model.), one line, at most 200 characters, keys redacted, instead of only 'Wizard could not deliver this message' / 'didn't finish' (wizard-os issue 1195). A send Wizard could not start keeps its error in the run queue; a model lock Hermes cannot route fails at once with plain words instead of retrying for ever. Named failures (sign-in, preflight, Telegram refusal, no route) keep their own words.",
+      "layer": "server",
+      "fixture": "failed-send-names-error",
+      "how_to_test": "On main, host-profile, container and restricted: admit a send, fail its synthetic Hermes run with an error text, read the run and then the full Chats list until the thread is failed: its wizard_safe_error starts with Stopped with this error and quotes that text. tests/failed-send-reason.test.ts covers the queue (Hermes refusal, model-locked start, a run failing after it started, no words, named failures, redaction) and the locked-run bridge (Hermes' words kept, permanent refusals fail, a busy session still retries). Synthetic HTTP fixture evidence, not live box proof.",
+      "source_refs": [
+        "server/run-error.mjs",
+        "server/run-queue.mjs",
+        "server/locked-run-bridge.mjs",
+        "server/agents-http.mjs"
+      ],
+      "reference_tests": [
+        "tests/failed-send-reason.test.ts",
+        "qa/agent-parity/server-checks.mjs"
+      ],
+      "policy_exemptions": []
+    },
+    {
       "id": "claude-model-limit-saved-turn",
       "description": "A send Hermes refuses before any request because a Claude model is on a usage cooldown (issue 505) fails as a saved turn that says the usage limit was reached and that Retry works after the reset or once extra usage is on and funded; it never claims an expired sign-in.",
       "layer": "server",

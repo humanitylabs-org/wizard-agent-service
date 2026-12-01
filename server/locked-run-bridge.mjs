@@ -21,6 +21,12 @@ export function hermesRefusal(raw) {
   const said = typeof error === 'string' ? error : typeof error?.message === 'string' ? error.message : typeof value?.message === 'string' ? value.message : ''
   return said.replace(/\s+/g, ' ').trim().slice(0, 300)
 }
+export function hermesRefusalCode(raw) {
+  try { const code = JSON.parse(String(raw))?.error?.code; return typeof code === 'string' ? code : '' } catch { return '' }
+}
+// Hermes api_server _runtime_lock_error: the requested model lock has no route on this Hermes (409). Retrying the same
+// send can never route it; picking another model can.
+const PERMANENT_REFUSALS = new Set(['model_lock_unavailable', 'missing_model'])
 
 // A stale client can keep sending its old Opus default after the thread was locked elsewhere.
 // Deliberate picker changes persist the new lock first, so a stored Opus selection still wins.
@@ -208,8 +214,14 @@ export class LockedRunBridge {
         if (key) this.entries.delete(key)
         this.save()
         // Hermes says why it refused the turn (wizard-os issue 1195): keep its words, so the failure can be named.
-        const why = hermesRefusal(await upstream.text().catch(() => ''))
-        throw fail('Selected model was rejected before execution (' + upstream.status + ')' + (why ? ': ' + why : ''), upstream.status >= 500 ? 503 : 409)
+        // A refusal no retry can change (a bad request, a model lock Hermes cannot route) fails at once with them,
+        // instead of retrying the same refused send for ever; a busy session or a restarting Hermes still retries.
+        const raw = await upstream.text().catch(() => '')
+        const why = hermesRefusal(raw)
+        const permanent = upstream.status === 400 || upstream.status === 422 || PERMANENT_REFUSALS.has(hermesRefusalCode(raw))
+        const refusal = fail('Selected model was rejected before execution (' + upstream.status + ')' + (why ? ': ' + why : ''), upstream.status >= 500 ? 503 : permanent ? 422 : 409)
+        if (permanent && hermesRefusalCode(raw)) refusal.code = hermesRefusalCode(raw)
+        throw refusal
       }
       if (!upstream.body || !upstream.headers.get('content-type')?.includes('text/event-stream'))
         throw fail('Selected model could not start (' + upstream.status + ')', upstream.status >= 500 ? 503 : 409)

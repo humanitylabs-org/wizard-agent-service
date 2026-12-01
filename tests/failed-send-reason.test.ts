@@ -96,4 +96,22 @@ describe('the model-locked start keeps Hermes\' words', () => {
       body: JSON.stringify({ session_id: 'wizard_1195', input: 'hi', model: 'gpt-6.1-terra', provider: 'openai-codex', require_model_lock: true }) })
     await expect(send).rejects.toThrow(`Selected model was rejected before execution (400): ${REFUSAL}`)
   })
+
+  it('a refusal no retry can change fails the send; a busy session still retries', async () => {
+    const refused = (status: number, error: any) => new LockedRunBridge({ origin: 'http://hermes.invalid', log: () => {},
+      fetchImpl: async () => new Response(JSON.stringify({ error }), { status, headers: { 'Content-Type': 'application/json' } }) })
+      .fetch('http://hermes.invalid/v1/runs', { method: 'POST', headers: { 'Idempotency-Key': 'k' },
+        body: JSON.stringify({ session_id: 'wizard_1195', input: 'hi', model: 'gpt-6.1-terra', provider: 'openai-codex', require_model_lock: true }) })
+      .then(() => null, (e: any) => e)
+    const unroutable = await refused(409, { message: 'Requested Browser model lock cannot be routed; refusing silent global fallback', code: 'model_lock_unavailable' })
+    expect(unroutable.status).toBe(422)
+    expect((await refused(400, { message: REFUSAL })).status).toBe(422)
+    expect((await refused(409, 'session_busy')).status).toBe(409)
+    expect((await refused(503, { message: 'restarting' })).status).toBe(503)
+    // In the queue: the unroutable lock ends as a failed send that says why, not a send retried for ever.
+    const { record, projection } = await failedFirstSend(async () => { throw unroutable })
+    expect(record.status).toBe('failed')
+    expect(projection.safeError).toBe('This chat’s model isn’t available on this Wizard right now · tap the model name, pick another, then Retry')
+    expect(record.payload.error).toEqual({ message: unroutable.message, code: 'model_lock_unavailable' })
+  })
 })

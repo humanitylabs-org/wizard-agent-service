@@ -917,6 +917,25 @@ export const serverChecks = {
     assert.equal(failed.safe_error, CLAUDE_MODEL_LIMIT_SAFE_ERROR, `${s.kind}: says limit + Retry`)
     assert.equal(failed.wizard_reconnect, undefined, `${s.kind}: never a sign-in diagnosis`)
   },
+  // wizard-os issue 1195: a failed send names the error it failed with instead of only "could not deliver".
+  'failed-send-names-error': async s => {
+    const first = await admit(s, { input: 'Synthetic owner words for a run that fails.', model: 'fixture-model', provider: 'anthropic' })
+    s.sessions.get('wizard_parity').hidden = false
+    const upstream = [...s.runs.values()].at(-1)
+    Object.assign(upstream, { status: 'failed', error: 'Synthetic provider stream ended before the answer (timeout after 600s)' })
+    const failed = await (await s.request('/v1/runs/' + first.run_id)).json()
+    assert.equal(failed.status, 'failed', `${s.kind}: the run failed`)
+    for (let i = 0; i < 40; i++) {
+      const listing = await (await s.request('/api/sessions')).json()
+      const row = (listing.data || listing.sessions || []).find(r => r.id === 'wizard_parity')
+      if (row?.status === 'failed' && row.wizard_safe_error) {
+        assert.match(row.wizard_safe_error, /^Stopped with this error: “Synthetic provider stream ended before the answer \(timeout after 600s\)”\. Your message is saved/u, `${s.kind}: the row says the error`)
+        return
+      }
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    assert.fail(`${s.kind}: the failed send lists with its error`)
+  },
   'supervisor-reporter': async s => {
     const tools = JSON.parse(readFileSync(join(s.agentHome, 'plugins/wizard-supervisor-tools/tools.json'), 'utf8'))
     assert.equal(tools.length, 6)
