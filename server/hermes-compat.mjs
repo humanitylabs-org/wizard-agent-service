@@ -28,6 +28,9 @@ export function admissionFailure(error) {
     // wizard-ux issue 1973: a reply sent on the thread's saved route (the phone could not name one) into a thread that has
     // none. Picking a model saves one, so Retry then works.
     no_model_route: 'Couldn’t tell which AI runs this chat · tap the model name, pick one, then Retry',
+    // wizard-os issue 1195: the chat's model lock has no route on this Hermes (api_server _runtime_lock_error). The same
+    // send can never go through on it; another model can.
+    model_lock_unavailable: 'This chat’s model isn’t available on this Wizard right now · tap the model name, pick another, then Retry',
   }
   return messages[code] || null
 }
