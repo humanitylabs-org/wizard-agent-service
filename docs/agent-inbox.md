@@ -256,10 +256,12 @@ Routes (owner only; WIZARD_AGENT_INBOX=0 -> 404):
   reminder), `decided_by` (owner_words | model | correction | fallback), `rules_matched[]`, `model`, `confidence?`,
   `would_route?` (typed only, with `would_decided_by`, `would_rules`), `tags[]`, `urgent`, `correction_id`,
   `thread_id`, `record_id`, and `state` read live: from the inbox record (running, needs_you, failed, done) or from the
-  thread's queue rows (running, done, failed). A list row whose main-agent thread is archived carries
+  thread's queue rows (running, done, failed). A list row whose thread is archived carries
   `thread_archived: true`, and one whose thread is hidden (a helper's worker) `thread_hidden: true` (wizard-ux issue
-  2187), read per page from the read-only state.db, any age (the cached listing without it); an open thread, a
-  privately routed row and a failed read carry neither key. The shell's Sent leaves those threads out.
+  2187), read per page from the read-only state.db, any age (the cached listing without it); an open thread and a
+  failed read carry neither key. A privately routed row's thread (`agent_id`, wizard-ux issue 2254) is read from that
+  agent: its own state.db when the Service can read it, else one session read through its runtime (state flags only,
+  kept 10 s, dropped when the owner changes that thread). The shell's Sent leaves those threads out.
 - `GET /wizard/v1/sent/<id>` -> `{ row }`.
 - `POST /wizard/v1/sent/<id>/correct {should_reply: true|false}`: "Should have replied" on a background row is Open,
   "Didn't need a reply" on a visible row is Send to inbox (same refusals: pinned, Daily, Alerts, main only). Each is
