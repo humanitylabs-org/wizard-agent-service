@@ -2668,6 +2668,16 @@ function setupWriteRefusal(request, tailnetIngress) {
   return 0
 }
 
+// Issue 795: how many lineage titles ("<title> #2" … "#9") a schedule chat create tries before it opens untitled.
+const SCHEDULE_TITLE_TRIES = 9
+// Stock Hermes answers a title another session holds with 400 {error: {code: 'invalid_title', message: "Title '…' is
+// already in use by session …"}}; older fixtures say {error: 'invalid_title'}.
+export function titleClash(payload) {
+  const error = payload?.error
+  const code = typeof error === 'string' ? error : String(error?.code || payload?.code || '')
+  return code === 'invalid_title' || /already in use/iu.test(String(error?.message || payload?.message || ''))
+}
+
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]'])
 // The notifications slot for scheduled jobs with `deliver: notification`: the slot's default app from apps.json
 // (else the only running provider), called through the agent bridge's ordinary app tool route (`notify`).
@@ -7168,7 +7178,15 @@ function buildWizardServer(options, lifetime) {
         wasArchived = session?.archived === true
       }
       if (occurrence.createThread) {
-        const created = await deliveryCall(`${PROXY_PREFIX}/api/sessions${query}`, { id: occurrence.thread, title: occurrence.title, ...(occurrence.body.model ? { model: occurrence.body.model } : {}) })
+        const create = title => deliveryCall(`${PROXY_PREFIX}/api/sessions${query}`, { id: occurrence.thread, ...(title ? { title } : {}), ...(occurrence.body.model ? { model: occurrence.body.model } : {}) })
+        let created = await create(occurrence.title)
+        // Issue 795: stock Hermes refuses a title another chat holds (400 invalid_title), e.g. last week's reminder
+        // with the same name. Take the next free title in Hermes's own lineage style, then no title, so it opens.
+        if (created.status === 400 && occurrence.title) {
+          const clash = titleClash(created.payload)
+          for (let n = 2; clash && created.status === 400 && n <= SCHEDULE_TITLE_TRIES; n += 1) created = await create(`${occurrence.title} #${n}`)
+          if (created.status === 400) created = await create('')
+        }
         if (!created.ok && created.status !== 409) throw Object.assign(new Error('schedule thread creation failed'), { status: created.status })
         // Filed once, by the occurrence that first opens the chat: an owner's later move or unfile stands.
         // A notification job's thread is hidden history, not a chat, so it is not filed.

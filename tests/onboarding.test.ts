@@ -89,6 +89,19 @@ describe('wizard_remind / wizard_tips tools', () => {
     expect(s.list().map((j: any) => j.agent)).toEqual(['private-1'])
   })
 
+  it('issue 795: a reminder that could not be delivered is named in list for a week', async () => {
+    const s = scheduler(async () => { throw Object.assign(Error('refused'), { status: 400 }) })
+    const t = tools(s)
+    const set = parse(await t.call('wizard_remind', { text: 'review feedback', when: new Date(clock + 60_000).toISOString(), name: 'Feedback review' }, 'hermes'))
+    clock += 60_000
+    for (let i = 0; i < 3; i++) await s.tick()
+    const list = parse(await t.call('wizard_remind', { action: 'list' }, 'hermes'))
+    expect(list.reminders).toEqual([])
+    expect(list.undelivered).toEqual([expect.objectContaining({ id: set.id, name: 'Reminder · Feedback review', error: 'Could not be delivered', text: 'review feedback' })])
+    clock += 8 * 86400_000
+    expect(parse(await t.call('wizard_remind', { action: 'list' }, 'hermes')).undelivered).toBeUndefined()
+  })
+
   it('tips never show up as reminders, and bad input is a tool error, not a throw', async () => {
     const s = scheduler()
     const t = tools(s)
