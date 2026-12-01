@@ -298,6 +298,11 @@ export class Scheduler {
     try { const result = fn(); this.db.exec('COMMIT'); return result } catch (error) { this.db.exec('ROLLBACK'); throw error }
   }
   list() { return this.db.prepare('SELECT data FROM schedules ORDER BY id').all().map(row => JSON.parse(row.data)) }
+  // One kind's jobs (issue 761): the phone's Snooze reads its return jobs every 15 s, and parsing every job on a busy
+  // box (MBs of schedules) for that kept the Service busy. SQLite picks the kind out; only those jobs are parsed.
+  listKind(kind) {
+    return this.db.prepare("SELECT data FROM schedules WHERE coalesce(json_extract(data, '$.kind'), 'run') = ? ORDER BY id").all(String(kind)).map(row => JSON.parse(row.data))
+  }
   // Who owns each chat a `createThread` job opened: Map thread -> Set of job agents. List builds ask this once per
   // chat row (issue 584), so it is built once and kept until a schedule write (ours, or another connection's commit
   // seen through PRAGMA data_version); it never re-parses the whole table per row.
@@ -928,7 +933,8 @@ export async function handleSchedulesApi(request, response, url, { scheduler, re
     // with its run history (5.4 MB on a busy box, twice per resume). An unchanged list answers 304 to its ETag.
     const kind = url.searchParams.get('kind')
     if (kind !== null && !KINDS.includes(kind)) throw fail(`kind must be ${KINDS.join(', ')}`)
-    const value = { schedules: scheduler.list().filter(job => kind === null || (job.kind ?? 'run') === kind).map(job => scheduler.project(job)) }
+    const jobs = kind === null ? scheduler.list() : typeof scheduler.listKind === 'function' ? scheduler.listKind(kind) : scheduler.list()
+    const value = { schedules: jobs.filter(job => kind === null || (job.kind ?? 'run') === kind).map(job => scheduler.project(job)) }
     const etag = `"${createHash('sha256').update(JSON.stringify(value)).digest('base64url').slice(0, 27)}"`
     const asked = String(request.headers['if-none-match'] ?? '').split(',').map(tag => tag.trim().replace(/^W\//, ''))
     if (asked.includes(etag)) { response.writeHead(304, { ETag: etag, 'Cache-Control': 'no-store' }); response.end() }

@@ -158,6 +158,13 @@ export function queueRequestHash(runtime, body) {
   return createHash('sha256').update(`${runtime}\0${body}`).digest('hex')
 }
 
+// Issue 761: what a thread's history reads (admittedForSession(s)) take from each row: everything but the saved
+// dispatch requests. Those carry the run's whole instructions (tens of KB per row) and only the launch path reads them
+// (through get()), so history records have dispatchBody/workerDispatchBody null.
+const HISTORY_COLUMNS = `public_run_id, runtime, session_id, agent_id, recovery_authorized, idempotency_key, request_hash, body,
+  dispatch_attempted, continuation_json, trusted_paths_json, status, upstream_run_id, worker_run_id, payload_json, retry_source_id,
+  retry_order_at, provider_wait_deadline, provider_recovery_attempted, waiting_reason, retry_after, created_at, updated_at, terminal_at`
+
 export class DurableRunQueue {
   constructor({
     statePath,
@@ -357,6 +364,11 @@ export class DurableRunQueue {
     if (!this.database.prepare('PRAGMA table_info(wizard_run_queue)').all().some(row => row.name === 'worker_dispatch_body')) {
       this.database.exec("ALTER TABLE wizard_run_queue ADD COLUMN worker_dispatch_body TEXT")
     }
+    // Issue 761: a thread's turn states (Sent, inbox, run polls, message reads) come from this index alone. Without it
+    // every such read loaded each of the thread's rows with its saved request bodies, and a scheduled thread keeps
+    // every run (retention spares schedule rows), so one Sent refresh read hundreds of MB on a box used for months.
+    this.database.exec(`CREATE INDEX IF NOT EXISTS wizard_run_queue_session_turns ON wizard_run_queue(session_id, runtime, created_at,
+      public_run_id, status, terminal_at, upstream_run_id, retry_source_id, idempotency_key)`)
     })
     if (this.database.prepare('SELECT 1 FROM wizard_run_queue WHERE agent_id <> ? LIMIT 1').get(this.agentId)) throw new Error('Wizard run queue belongs to another agent')
     this.database.exec('CREATE TABLE IF NOT EXISTS wizard_provider_signin_seen (public_run_id TEXT PRIMARY KEY REFERENCES wizard_run_queue(public_run_id) ON DELETE CASCADE);')
@@ -486,7 +498,11 @@ export class DurableRunQueue {
 
   admittedForSession(runtime, sessionId) {
     if (!['direct', 'operator'].includes(runtime) || typeof sessionId !== 'string' || !sessionId || sessionId.length > 512) return []
-    const live = this.database.prepare(`SELECT * FROM wizard_run_queue
+    return this._threadMemo('admitted', runtime, sessionId, () => this._admittedForSession(runtime, sessionId))
+  }
+
+  _admittedForSession(runtime, sessionId) {
+    const live = this.database.prepare(`SELECT ${HISTORY_COLUMNS} FROM wizard_run_queue
       WHERE runtime = ? AND session_id = ? AND upstream_run_id <> ''
       ORDER BY created_at, public_run_id`).all(runtime, sessionId).map((row) => this._record(row))
     if (!this.keepOwnerTurns) return live
@@ -511,7 +527,7 @@ export class DurableRunQueue {
     for (const id of ids) out.set(id, [])
     for (let start = 0; start < ids.length; start += 200) {
       const chunk = ids.slice(start, start + 200), marks = chunk.map(() => '?').join(',')
-      const live = this.database.prepare(`SELECT * FROM wizard_run_queue INDEXED BY wizard_run_queue_session_latest
+      const live = this.database.prepare(`SELECT ${HISTORY_COLUMNS} FROM wizard_run_queue INDEXED BY wizard_run_queue_session_latest
         WHERE session_id IN (${marks}) AND runtime = ? AND upstream_run_id <> ''
         ORDER BY created_at, public_run_id`).all(...chunk, runtime)
       for (const row of live) out.get(row.session_id)?.push(this._record(row))
@@ -585,6 +601,32 @@ export class DurableRunQueue {
     return this.database.prepare(`SELECT * FROM wizard_run_queue
       WHERE runtime = ? AND session_id = ?
       ORDER BY created_at, public_run_id`).all(runtime, sessionId).map((row) => this._record(row))
+  }
+
+  /** queuedForSession without the saved requests (issue 761): the same rows in the same order, each with only
+   *  publicRunId, sessionId, status, terminalAt, upstreamRunId, retrySourceId, idempotencyKey and createdAt. Read
+   *  from the session turns index alone, so its cost does not grow with the size of the bodies. */
+  sessionTurns(runtime, sessionId) {
+    if (!['direct', 'operator'].includes(runtime) || typeof sessionId !== 'string' || !sessionId || sessionId.length > 512) return []
+    return this._threadMemo('turns', runtime, sessionId, () => this.database.prepare(`SELECT public_run_id, session_id, status, terminal_at, upstream_run_id, retry_source_id, idempotency_key, created_at
+      FROM wizard_run_queue INDEXED BY wizard_run_queue_session_turns
+      WHERE session_id = ? AND runtime = ?
+      ORDER BY created_at, public_run_id`).all(sessionId, runtime).map((row) => ({
+      publicRunId: row.public_run_id, sessionId: row.session_id, status: row.status,
+      terminalAt: row.terminal_at === null ? null : Number(row.terminal_at), upstreamRunId: row.upstream_run_id,
+      retrySourceId: row.retry_source_id || '', idempotencyKey: row.idempotency_key, createdAt: Number(row.created_at),
+    })))
+  }
+
+  /** Full records for the given public run ids, in the order asked (missing ids are left out). */
+  recordsByIds(ids) {
+    const wanted = [...new Set((Array.isArray(ids) ? ids : []).filter((id) => typeof id === 'string' && id))]
+    const found = new Map()
+    for (let start = 0; start < wanted.length; start += 200) {
+      const chunk = wanted.slice(start, start + 200)
+      for (const row of this.database.prepare(`SELECT * FROM wizard_run_queue WHERE public_run_id IN (${chunk.map(() => '?').join(',')})`).all(...chunk)) found.set(row.public_run_id, this._record(row))
+    }
+    return wanted.map((id) => found.get(id)).filter(Boolean)
   }
 
   _existing(runtime, idempotencyKey) {
@@ -732,6 +774,25 @@ export class DurableRunQueue {
   // O(1); the reads below walk every row (a 20,000-row queue: ~300 ms per Chats list build, every 30 s per open window).
   _changeMark() {
     return `${this.database.prepare('SELECT total_changes() AS n').get().n}:${this.database.prepare('PRAGMA data_version').get().data_version}`
+  }
+
+  // Per-thread reads (issue 761): an open thread is read every few seconds and Sent asks the same threads again on
+  // every refresh. Answers are kept until the queue changes, for the 64 threads asked last. Callers get their own
+  // array; the records in it are shared and read-only.
+  _threadMemo(name, runtime, sessionId, read) {
+    const mark = this._changeMark()
+    this.threadMemos ??= new Map()
+    const key = `${name}\n${runtime}\n${sessionId}`
+    const held = this.threadMemos.get(key)
+    if (held?.mark === mark) {
+      this.threadMemos.delete(key); this.threadMemos.set(key, held)
+      return held.value.slice()
+    }
+    const value = read()
+    this.threadMemos.delete(key)
+    this.threadMemos.set(key, { mark, value })
+    while (this.threadMemos.size > 64) this.threadMemos.delete(this.threadMemos.keys().next().value)
+    return value.slice()
   }
 
   _memo(name, read) {

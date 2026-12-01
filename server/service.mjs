@@ -1137,11 +1137,22 @@ export function restoreOwnerTurns(result, runQueue, sessionId, rowMeta = null, {
 // A brand-new thread's first message waits in the run queue until a slot frees, so Hermes has no session yet and
 // answers 404 to its history. The thread is real (the list shows it Working): serve the owner's queued turns as
 // normal user messages instead. A session with no queue rows at all is genuinely unknown and keeps its 404.
+// A thread's queue rows without their saved requests (issue 761): status, ids, times. A queue without the light read
+// (a test double) answers with its full rows, which carry the same fields.
+export function sessionTurnsOf(runQueue, sessionId) {
+  if (!runQueue || typeof sessionId !== 'string' || !sessionId) return []
+  const turns = typeof runQueue.sessionTurns === 'function' ? runQueue.sessionTurns('direct', sessionId)
+    : typeof runQueue.queuedForSession === 'function' ? runQueue.queuedForSession('direct', sessionId) : []
+  return Array.isArray(turns) ? turns : []
+}
+
 export function queuedOwnerHistory(runQueue, sessionId) {
   if (!runQueue || typeof sessionId !== 'string' || !sessionId) return null
   let records
-  try { records = typeof runQueue.queuedForSession === 'function' ? runQueue.queuedForSession('direct', sessionId) : [] } catch { return null }
   // Only a thread with a send still waiting is "not yet"; a session whose rows are all finished was removed from Hermes.
+  // The light read decides that, so a finished thread never loads its saved requests (issue 761).
+  try { if (!sessionTurnsOf(runQueue, sessionId).some((record) => !TERMINAL_STATUSES.has(String(record?.status ?? '')))) return null } catch { return null }
+  try { records = typeof runQueue.queuedForSession === 'function' ? runQueue.queuedForSession('direct', sessionId) : [] } catch { return null }
   if (!Array.isArray(records) || !records.some((record) => !TERMINAL_STATUSES.has(String(record?.status ?? '')))) return null
   const retried = new Set(records.map((record) => record?.retrySourceId).filter(Boolean))
   const data = []
@@ -1173,16 +1184,27 @@ const sameInFlightText = (left, right) => Boolean(left) && Boolean(right)
 export function projectInFlightOwnerTurns(result, runQueue, sessionId) {
   if (!runQueue || typeof sessionId !== 'string' || !sessionId || typeof runQueue.queuedForSession !== 'function') return result
   let records
-  try { records = runQueue.queuedForSession('direct', sessionId) } catch { return result }
+  const light = typeof runQueue.sessionTurns === 'function' && typeof runQueue.recordsByIds === 'function'
+  try { records = light ? runQueue.sessionTurns('direct', sessionId) : runQueue.queuedForSession('direct', sessionId) } catch { return result }
   if (!Array.isArray(records)) return result
   const retried = new Set(records.map((record) => record?.retrySourceId).filter(Boolean))
   const newest = new Map()
   for (const record of records) newest.set(record?.retrySourceId || record?.publicRunId, record) // admission order
-  const turns = []
+  const shownTurns = []
   for (const record of records) {
     const status = String(record?.status ?? '')
     const unsent = UNSENT_STATUSES.has(status) && newest.get(record?.retrySourceId || record?.publicRunId) === record
     if (!status || (TERMINAL_STATUSES.has(status) && !unsent) || (retried.has(record?.publicRunId) && !unsent)) continue
+    shownTurns.push({ record, status, unsent })
+  }
+  // Only the turns that can show load their saved request (issue 761): a long thread's finished runs stay unread.
+  if (light && shownTurns.length) {
+    let full
+    try { full = new Map(runQueue.recordsByIds(shownTurns.map(({ record }) => record.publicRunId)).map((record) => [record.publicRunId, record])) } catch { return result }
+    for (const turn of shownTurns) turn.record = full.get(turn.record.publicRunId) || turn.record
+  }
+  const turns = []
+  for (const { record, status, unsent } of shownTurns) {
     let body = null
     try { body = JSON.parse(String(record?.body ?? '{}')) } catch { /* unreadable body */ }
     const input = visibleInputText(body?.input).trim()
@@ -4152,7 +4174,7 @@ function buildWizardServer(options, lifetime) {
     examples: readerExamples, fetchImpl: options.resultReaderFetch ?? fetch, timeoutMs: options.resultReaderTimeoutMs,
   })
   const inboxContinues = (id, sessionId, runId) => heavyStatus(id, sessionId, { state: 'done', ask: 'probe' })?.state !== 'done'
-    || Boolean(inboxQueue(id)?.queuedForSession('direct', sessionId).some(record => record.terminalAt == null && record.publicRunId !== runId && record.upstreamRunId !== runId))
+    || sessionTurnsOf(inboxQueue(id), sessionId).some(record => record.terminalAt == null && record.publicRunId !== runId && record.upstreamRunId !== runId)
   // A finished run on a linked record goes to the reader once (polls of the same run share its read); filed when it
   // answers, failed reads included. false: no private router, so the caller files it as before.
   const readerNoteRun = (id, sessionId, run, runId) => {
@@ -4163,7 +4185,7 @@ function buildWizardServer(options, lifetime) {
     const key = `${id}\n${sessionId}\n${pending.sig}`
     if (resultReader.busy(key)) return true
     let turn = null
-    try { turn = (inboxQueue(id)?.queuedForSession('direct', sessionId) || []).find(r => r.publicRunId === runId || r.upstreamRunId === runId) || null } catch { turn = null }
+    try { turn = sessionTurnsOf(inboxQueue(id), sessionId).find(r => r.publicRunId === runId || r.upstreamRunId === runId) || null } catch { turn = null }
     const durationMs = turn && Number.isFinite(turn.createdAt) && Number.isFinite(turn.terminalAt) ? (turn.terminalAt - turn.createdAt) * 1000 : null
     let agentKind = id === MAIN_AGENT_ID ? 'main' : 'standard'
     try { if (agents?.read(id)?.privacy === 'private') agentKind = 'private' } catch { /* unknown agent: standard */ }
@@ -4301,7 +4323,7 @@ function buildWizardServer(options, lifetime) {
       const fixed = fixedChannelKind(resolve(bridgeOsHome || wizardOsHome(), 'channels.sqlite'), agent, thread)
       if (fixed === 'unreadable') throw inboxError(503, 'channels_unavailable')
       if (fixed) throw inboxError(409, `${fixed}_thread`)
-      const running = Boolean(inboxQueue(agent)?.queuedForSession('direct', thread).some(record => record.terminalAt == null))
+      const running = sessionTurnsOf(inboxQueue(agent), thread).some(record => record.terminalAt == null)
       await setHidden(true)
       const record = agentInbox.sendToInbox(agent, thread, { title: typeof input.title === 'string' ? input.title : String(row?.title || ''), ask: said, running })
       const example = agentInbox.addRouteExample({ utterance: said || record.ask || record.title, chosen: 'agent', wanted: 'dump' })
@@ -4341,7 +4363,7 @@ function buildWizardServer(options, lifetime) {
       // Smart inbox (issue 667): a check is a confirm ask waiting in the agent inbox, not something he must do now.
       if (end) return end === 'failed' ? 'failed' : end === 'needs_you' || (end === 'check' && !smartInboxOn()) ? 'needs_you' : 'done'
       let turn = null
-      try { turn = (inboxQueue(row.agent)?.queuedForSession('direct', row.thread_id) || []).find(t => (row.run_id && t.publicRunId === row.run_id) || (row.run_key && t.idempotencyKey === row.run_key)) || null } catch { turn = null }
+      try { turn = sessionTurnsOf(inboxQueue(row.agent), row.thread_id).find(t => (row.run_id && t.publicRunId === row.run_id) || (row.run_key && t.idempotencyKey === row.run_key)) || null } catch { turn = null }
       if (!turn) return row.final_state || 'unknown'
       if (turn.terminalAt == null) return 'running'
       return turn.status === 'completed' ? 'done' : 'failed'
@@ -4356,7 +4378,7 @@ function buildWizardServer(options, lifetime) {
     }
     if (row.thread_id) {
       let turns = []
-      try { turns = inboxQueue(row.agent)?.queuedForSession('direct', row.thread_id) || [] } catch { turns = [] }
+      try { turns = sessionTurnsOf(inboxQueue(row.agent), row.thread_id) } catch { turns = [] }
       if (!turns.length) return row.final_state || (row.route === 'command' ? 'done' : 'unknown')
       if (turns.some(turn => turn.terminalAt == null)) return 'running'
       return turns.at(-1).status === 'completed' ? 'done' : 'failed'
@@ -4550,7 +4572,7 @@ function buildWizardServer(options, lifetime) {
   const sentNoteRun = (agent, sessionId, run, runId) => {
     if ((agent || MAIN_AGENT_ID) !== MAIN_AGENT_ID || !agentInboxOn() || !run || !TERMINAL_RUN_STATUSES.has(String(run.status ?? ''))) return
     try {
-      const record = (runQueue?.queuedForSession('direct', sessionId) || []).find(r => r.publicRunId === runId || r.upstreamRunId === runId)
+      const record = sessionTurnsOf(runQueue, sessionId).find(r => r.publicRunId === runId || r.upstreamRunId === runId)
       const publicId = record?.publicRunId || runId, key = record?.idempotencyKey || ''
       if (!publicId && !key) return
       const output = typeof run.output === 'string' ? run.output : ''
@@ -4808,7 +4830,7 @@ function buildWizardServer(options, lifetime) {
     const listing = await readCanonicalSessionsHttp((path) => hermesJson(path), { limit: 2000, archived: archivedListReader, parents: canonicalSessionParents })
     const listed = new Map(listing.map(row => [String(row.id), row]))
     const queue = inboxQueue(MAIN_AGENT_ID)
-    const running = id => { try { return (queue?.queuedForSession('direct', id) || []).some(turn => turn.terminalAt == null) } catch { return false } }
+    const running = id => { try { return sessionTurnsOf(queue, id).some(turn => turn.terminalAt == null) } catch { return false } }
     const fromSent = new Map()
     for (const row of sentLog.all()) {
       if ((row.agent || MAIN_AGENT_ID) !== MAIN_AGENT_ID || typeof row.thread_id !== 'string' || !row.thread_id) continue
@@ -9947,7 +9969,7 @@ function buildWizardServer(options, lifetime) {
           // Issue 607: the owner's first turn in a new thread (no queue rows, no Hermes title yet) is a Sent row.
           let firstOwnerTurn = false
           if (queuedAdmission.runtime === 'direct' && principal.kind === 'owner' && !queuedAdmission.continuation && agentInboxOn()) {
-            try { firstOwnerTurn = runQueue.queuedForSession('direct', queuedAdmission.sessionId).length === 0 && !readSessionTitle(titleDbPath(), queuedAdmission.sessionId)?.title } catch { firstOwnerTurn = false }
+            try { firstOwnerTurn = sessionTurnsOf(runQueue, queuedAdmission.sessionId).length === 0 && !readSessionTitle(titleDbPath(), queuedAdmission.sessionId)?.title } catch { firstOwnerTurn = false }
           }
           if (queuedAdmission.runtime === 'direct' && !quietWatcherAdmission && !queuedAdmission.continuation) noteProvisionalTitle(queuedAdmission.sessionId, body.toString('utf8'))
           // A "signal sweep" turn: the card is posted first (the queue may dispatch at once), then its run note says so.
