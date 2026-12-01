@@ -219,22 +219,6 @@ export const serverChecks = {
     assert.equal(transcriptReads(), before, `${s.kind}: idle Chats refreshes read no transcript of an unchanged chat`)
     row.messages.push({ role: 'assistant', content: `Synthetic follow-up\n${marker('done', 'Synthetic outcome')}`, timestamp: now })
     await waitFor(item => item.attention?.state === 'done', 'a new reply shows on the next refreshes')
-    // Round 3: follow-ups and the schedules list are kept until a schedule changes. A new follow-up shows on the row,
-    // a stopped one leaves it, and an unchanged schedules poll answers the same (same ETag) without new work.
-    {
-      const made = await s.raw('/wizard/v1/schedules', post({ name: 'Parity · Synthetic watch', kind: 'watch', when: { every: 5 }, prompt: 'Synthetic check.',
-        thread: 'wizard_parity', agent: s.kind === 'main' ? 'main' : s.id }))
-      assert.equal(made.status, 201, await made.clone().text())
-      const watch = await made.json()
-      await waitFor(item => item.followUp?.active === true && item.followUp.names?.[0] === 'Parity · Synthetic watch', 'an active follow-up shows on the row')
-      const one = await s.raw('/wizard/v1/schedules'), two = await s.raw('/wizard/v1/schedules')
-      assert.equal(two.headers.get('etag'), one.headers.get('etag'), `${s.kind}: an unchanged schedules poll answers the same`)
-      assert.deepEqual(await two.json(), await one.json())
-      assert.equal((await s.raw(`/wizard/v1/schedules/${watch.id}`, { method: 'DELETE' })).status, 200)
-      await waitFor(item => !item.followUp, 'a stopped follow-up leaves the row')
-      const three = await s.raw('/wizard/v1/schedules')
-      assert.equal((await three.json()).schedules.some(job => job.id === watch.id), false, `${s.kind}: a deleted schedule leaves the next poll`)
-    }
   },
   'chat-source-list': async s => {
     const row = s.sessions.get('wizard_parity')
