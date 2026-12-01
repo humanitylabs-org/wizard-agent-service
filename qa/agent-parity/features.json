@@ -2855,6 +2855,24 @@
       "policy_exemptions": []
     },
     {
+      "id": "chat-alert-cards",
+      "description": "Alerts as equal cards (wizard-ux issue 2214, switch wizard/alert-cards, off by default): with the switch on, a Chats alert group's Inbox row reads 'N alerts from <source>' with the newest title as its line, the other titles as chips and card edges under it, and an opened alert (one or many) is a stable newest-first deck of the same numbered cards, exactly one open with its words and its own buttons (Have <agent> handle it, Open <App>, Later, Done); Done or Later moves to the next card and the thread closes with the last one; a card swiped right is Done; Have <agent> handle all sends one chat quoting every alert and finishes them all once sent. Alerts are Notifications items shown in the main agent's Chats only (a routed agent's window never opens one: notifOf refuses a pinned agent), so host-profile, container and restricted lists are unchanged; no Service route is added or read.",
+      "layer": "ux",
+      "how_to_test": "In wizard-ux run node --test tests/alert-cards.test.mjs (the real chats-drafts.js deck, buttons and notifAct, chats-inboxrows.js group row and unified-inbox.js resolve-all, switch on and off; per kind: the real notifOf opens the deck in a main-agent window and refuses it in host-profile, container and restricted windows) and the browser proof wizard-ux/tests/qa-alert-cards.cjs (phone 412x915, Classic and AI apps desktop, synthetic box: every numbered ask incl. a touch swipe and the handle-all send; QA_SWITCH=off shows today's rows and thread). Synthetic evidence, not live box proof.",
+      "source_refs": [
+        "wizard-ux/web/core/chats-drafts.js",
+        "wizard-ux/web/core/chats-inboxrows.js",
+        "wizard-ux/web/core/chats-threadpaint.js",
+        "wizard-ux/web/core/unified-inbox.js"
+      ],
+      "reference_tests": [
+        "wizard-ux/tests/alert-cards.test.mjs",
+        "wizard-ux/tests/qa-alert-cards.cjs"
+      ],
+      "fixture": null,
+      "policy_exemptions": []
+    },
+    {
       "id": "new-chat-quick-links",
       "description": "wizard-ux issue 1965 (on for everyone; switch wizard/new-chat-chips removed): a new, empty chat on the main agent shows quick-link chips right above the message box (Catch me up, What's waiting on me, Plan my day; data list QUICK_LINKS in wizard-ux core/chats-status.js). One tap sends the chip's prompt as the owner's message through the thread's own send path (sendChat), no draft and no confirm; the chips go once the chat has a message and step aside while the box has words. They are drawn only on the main agent's new chat because \"catch me up\" runs the built catch-up only there (catch-me-up); a routed agent's new chat shows none. Every main and routed run carries one note on how to answer \"What's waiting on me?\" and \"Plan my day\" (server/quick-links.mjs), so a typed ask gets the same answer on every kind wizard-ux issue 2082 (switch wizard/tg-list-header, off by default): the main agent's Chats list header also carries a Catch me up button (Inbox, like TG style); one tap opens a new main-agent chat and sends \"catch me up\" through the same sendChat path, so the built catch-up runs; a routed agent's list (host-profile, container, restricted) has no title bar and so no button. wizard-ux issue 2150: each quick link and the header's Catch me up look pressed on the press itself, the tapped chip stays marked as the one sent (aria-busy), and the new thread draws the live Working row under the owner's bubble from the same frame, before the box has its transcript (core/chats-threadpaint.js pendWorkHtml); the same on every kind, since it is shell paint.",
       "layer": "ux",
