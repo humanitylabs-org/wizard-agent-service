@@ -261,8 +261,11 @@ def deploy(ref: str, allow_rewind: bool = False) -> dict:
                 run("systemctl", "--user", "restart", SERVICE)
                 receipt["rollback_health_wait_s"] = healthy()
         except Exception as rollback_failure:  # noqa: BLE001
-            # Never leave the receipt at "activating": say the restored release did not answer either.
+            # Never leave the receipt at "activating": say the restored release did not answer either, and tell
+            # the caller (follow-main reads only this helper's error line) that both are down.
             receipt["rollback_error"] = str(rollback_failure)[-500:]
+            path.write_text(json.dumps(receipt, indent=2) + "\n")
+            raise RuntimeError(f"{failure}; the restored release failed too: {rollback_failure}") from failure
         path.write_text(json.dumps(receipt, indent=2) + "\n")
         raise
     receipt["status"] = "verified"
