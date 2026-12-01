@@ -110,6 +110,10 @@ const id = value => typeof value === 'string' && /^[A-Za-z0-9._:-]{1,160}$/.test
 export const KINDS = ['run', 'remind', 'watch', 'return']
 export const RETURN_RUN_PREFIX = 'wzb_'
 const TERMINAL_RUN = ['completed', 'failed', 'cancelled', 'interrupted']
+// Issue 795: answers that a retry of the same request can never change (Hermes refusing the request itself).
+const FINAL_REFUSALS = new Set([400, 404, 410, 422])
+const ADMISSION_TRIES = 3
+export const UNDELIVERED = 'Could not be delivered'
 // How long a finished run's report rewrite or unreadable result may hold its occurrence open (issue 564).
 export const RUN_DONE_GRACE_MS = 15 * 60_000
 function normalizeTarget(target) {
@@ -260,6 +264,8 @@ export class Scheduler {
     // Epoch ms when the occurrence's run was first seen terminal in the run queue (issue 564). From then on it is
     // no longer in-flight work, even while its report rewrite, notification or thread restoration is still pending.
     if (!columns.has('run_done_at')) this.db.exec('ALTER TABLE schedule_occurrences ADD COLUMN run_done_at INTEGER')
+    // Issue 795: failed admission tries of a pending occurrence (a refusal that can't change stops after a few).
+    if (!columns.has('attempts')) this.db.exec('ALTER TABLE schedule_occurrences ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0')
     this.db.exec('CREATE INDEX IF NOT EXISTS schedule_latest ON schedule_occurrences(job_id, instant DESC)')
     // Issue 761: refreshRuns (every Schedules read and every tick) asks for the admitted occurrences that have not
     // finished. Every occurrence ever run is kept, so without this it read the whole history each time.
@@ -723,7 +729,7 @@ export class Scheduler {
         this.save(job)
       }
     })
-    for (const row of this.db.prepare('SELECT key,data FROM schedule_occurrences WHERE admitted=0 ORDER BY instant').all()) {
+    for (const row of this.db.prepare('SELECT key,data,attempts FROM schedule_occurrences WHERE admitted=0 ORDER BY instant').all()) {
       if (this.stopped) break
       const occurrence = JSON.parse(row.data)
       // Re-checked per row: the owner may stop a watcher while an earlier row is awaiting delivery.
@@ -747,10 +753,27 @@ export class Scheduler {
         } else this.db.prepare("UPDATE schedule_occurrences SET admitted=1, receipt=?, error=NULL, outcome='running', finished_at=NULL, admitted_at=coalesce(admitted_at, ?) WHERE key=?").run(JSON.stringify(receipt ?? {}), this.now(), row.key)
       } catch (error) {
         // No arbitrary exception/body strings in state/API responses (they may contain credentials).
-        this.db.prepare("UPDATE schedule_occurrences SET error=?, outcome='failed' WHERE key=?").run('Admission failed; will retry', row.key)
+        const attempts = Number(row.attempts || 0) + 1
+        // Issue 795: Hermes refusing the request itself (bad title, gone agent or thread) answers the same on every
+        // tick. After a few tries the occurrence ends as failed and the owner is told, instead of a silent loop.
+        if (FINAL_REFUSALS.has(Number(error?.status)) && attempts >= ADMISSION_TRIES) await this.giveUp(row.key, occurrence, attempts)
+        else this.db.prepare("UPDATE schedule_occurrences SET error=?, outcome='failed', attempts=? WHERE key=?").run('Admission failed; will retry', attempts, row.key)
       }
     }
     await this.refreshRuns()
+  }
+  async giveUp(key, occurrence, attempts) {
+    const now = this.now(), at = iso(now)
+    this.db.prepare(`UPDATE schedule_occurrences SET admitted=1, receipt='{}', error=?, outcome='failed', attempts=?, started_at=?,
+      finished_at=?, admitted_at=coalesce(admitted_at, ?), run_done_at=? WHERE key=? AND admitted=0`).run(UNDELIVERED, attempts, at, at, now, now, key)
+    console.error('[scheduler] occurrence refused; gave up')
+    try {
+      const agent = this.agentId(occurrence.agent)
+      if (!this.notifier?.available(agent)) return
+      const name = String(occurrence.title || 'A scheduled job').replace(/^Schedules · /u, '')
+      await this.notifier.send({ title: occurrence.kind === 'remind' ? 'Reminder not delivered' : 'Schedule not delivered',
+        message: `“${name}” could not be delivered: Wizard could not open its chat. Set it again if you still need it.`, key: `${key}:undelivered`, agent })
+    } catch { /* The failed state in the schedule list still shows it. */ }
   }
   inflightCount() {
     // Unfinished scheduled agent work. A run never observed finishing stops counting after 6 h; a run the queue

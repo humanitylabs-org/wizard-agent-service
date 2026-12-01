@@ -2689,6 +2689,22 @@
       "policy_exemptions": []
     },
     {
+      "id": "scheduler-title-clash",
+      "description": "A reminder named like an earlier one still opens its own chat",
+      "layer": "server",
+      "how_to_test": "On each agent kind, with stock Hermes's unique-title rule, create three reminders with the same name and run each now: every one is admitted into its own chat, titled 'Reminder · X', 'Reminder · X #2', 'Reminder · X #3', even when the first chat is archived (issue 795).",
+      "source_refs": [
+        "server/scheduler.mjs",
+        "server/service.mjs"
+      ],
+      "reference_tests": [
+        "tests/scheduler.test.ts",
+        "qa/agent-parity/server-checks.mjs"
+      ],
+      "fixture": "scheduler-title-clash",
+      "policy_exemptions": []
+    },
+    {
       "id": "reminders-and-tips",
       "description": "Set a reminder and opt in to the five-day tips from a chat",
       "layer": "runtime",

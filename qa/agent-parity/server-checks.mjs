@@ -335,6 +335,26 @@ export const serverChecks = {
   // through each runtime's real Service routes and scheduler.
   // Issue 564: a scheduled run the agent's queue reports finished stops counting toward the scheduler's in-flight
   // cap, even when its result can't be read, so stuck rows never hold back other threads' watches.
+  // Issue 795: a reminder named like an earlier one (whose chat still holds the title, even archived) opens its own
+  // chat under the next free title, on every runtime, instead of failing the create forever.
+  'scheduler-title-clash': async s => {
+    const scheduler = s.server.scheduler
+    const titles = []
+    for (let i = 0; i < 3; i++) {
+      const made = await s.raw('/wizard/v1/schedules', post({ name: 'Reminder · Synthetic repeat', kind: 'remind', prompt: 'Synthetic reminder.', agent: s.id, enabled: false, when: { every: 3600 } }))
+      assert.equal(made.status, 201, await made.clone().text())
+      const job = await made.json()
+      assert.equal((await s.raw(`/wizard/v1/schedules/${job.id}/run`, post({}))).status, 202)
+      await scheduler.tick(false)
+      const row = scheduler.latest(job.id)
+      assert.equal(row.admitted, 1, `${s.kind}: reminder ${i + 1} is admitted (${row.error})`)
+      const thread = JSON.parse(row.data).thread
+      assert.ok(s.sessions.has(thread), `${s.kind}: reminder ${i + 1} opened its chat`)
+      titles.push(s.sessions.get(thread).title)
+      if (i === 0) s.sessions.get(thread).archived = true
+    }
+    assert.deepEqual(titles, ['Reminder · Synthetic repeat', 'Reminder · Synthetic repeat #2', 'Reminder · Synthetic repeat #3'])
+  },
   'scheduler-finished-runs': async s => {
     const scheduler = s.server.scheduler
     const made = await s.raw('/wizard/v1/schedules', post({ name: 'Parity · Synthetic work', prompt: 'Synthetic work.', agent: s.id, enabled: false, when: { every: 3600 } }))

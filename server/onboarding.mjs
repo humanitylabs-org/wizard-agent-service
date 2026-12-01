@@ -7,7 +7,7 @@
 // Both write ordinary scheduler jobs; nothing here runs a model or posts by itself. A tip is a `remind`
 // occurrence, so it arrives through the ordinary run queue in one "Wizard · Tips" thread.
 import { randomUUID } from 'node:crypto'
-import { resolveWindow } from './scheduler.mjs'
+import { resolveWindow, UNDELIVERED } from './scheduler.mjs'
 import { normalizePick, personalTips } from './first-chat.mjs'
 
 export const TIPS_GROUP = 'wizard-tips'
@@ -124,7 +124,14 @@ export function onboardingTools({ scheduler, running = () => false, timezone = (
         }
         const action = String(args.action || 'set')
         const mine = () => scheduler.list().filter((job) => job.agent === agent && job.kind === 'remind' && job.group !== TIPS_GROUP && pending(scheduler, job))
-        if (action === 'list') return ok({ reminders: mine().map((job) => brief(scheduler, job)), timezone: tz })
+        if (action === 'list') {
+          // Issue 795: a reminder that could not be delivered in the last week is named, so the owner can hear it.
+          const undelivered = scheduler.list().filter((job) => job.agent === agent && job.kind === 'remind' && job.group !== TIPS_GROUP)
+            .map((job) => ({ job, last: scheduler.project(job).lastRun }))
+            .filter(({ last }) => last?.error === UNDELIVERED && now() - Date.parse(last.finishedAt) < 7 * 86400_000)
+            .map(({ job, last }) => ({ id: job.id, name: job.name, due: last.scheduledFor, error: last.error, text: job.prompt.slice(0, 200) }))
+          return ok({ reminders: mine().map((job) => brief(scheduler, job)), ...(undelivered.length ? { undelivered } : {}), timezone: tz })
+        }
         if (action === 'cancel') {
           const job = mine().find((j) => j.id === String(args.id || ''))
           if (!job) return bad('No pending reminder with that id; call wizard_remind with action list.')

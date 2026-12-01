@@ -9,7 +9,7 @@ import { pipeline } from 'node:stream/promises'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Scheduler, notificationFromOutput, importHermesSchedules, isSilentResult, isScheduleInput, projectFollowUps, resolveWindow, SCHEDULE_INPUT, scheduledRunEvents } from '../server/scheduler.mjs'
 import { DurableRunQueue, queueRequestHash } from '../server/run-queue.mjs'
-import { createWizardServer, listen, latestVisibleSessionMessages, projectWizardMessageHistory } from '../server/service.mjs'
+import { createWizardServer, listen, latestVisibleSessionMessages, projectWizardMessageHistory, titleClash } from '../server/service.mjs'
 import { followUpTool } from '../server/follow-ups.mjs'
 import { createArchiveLog } from '../server/archive-log.mjs'
 import { projectStatusMarkers } from '../server/thread-status.mjs'
@@ -274,6 +274,42 @@ describe('schedule last/next run projections', () => {
     clock += 1000; s.runNow(j.id); await s.tick(false)
     expect(s.project(s.get(j.id)).lastRun.scheduledFor).toBe('2026-10-21T00:05:01.000Z')
     expect(s.project(s.get(j.id)).nextRun).toBe('2026-10-21T00:10:00.000Z')
+  })
+
+  it('issue 795: a refusal that can never change ends as failed after 3 tries and tells the owner once', async () => {
+    let calls = 0
+    const notes: any[] = []
+    const s = scheduler(async () => { calls++; throw Object.assign(Error('schedule thread creation failed'), { status: 400 }) },
+      { notifier: { available: () => true, send: async (note: any) => { notes.push(note) } } })
+    const j = s.create({ name: 'Reminder · Synthetic review', kind: 'remind', prompt: 'Synthetic.', when: { once: new Date(clock + 60_000).toISOString() } })
+    clock += 60_000; await s.tick()
+    expect(s.project(s.get(j.id)).lastRun).toMatchObject({ outcome: 'failed', error: 'Admission failed; will retry', finishedAt: null })
+    await s.tick(); await s.tick(); await s.tick(); await s.tick()
+    expect(calls).toBe(3)
+    expect(s.project(s.get(j.id)).lastRun).toMatchObject({ outcome: 'failed', error: 'Could not be delivered' })
+    expect(s.project(s.get(j.id)).lastRun.finishedAt).toBeTruthy()
+    expect(notes).toHaveLength(1)
+    expect(notes[0]).toMatchObject({ title: 'Reminder not delivered' })
+    expect(notes[0].message).toContain('Reminder · Synthetic review')
+    expect(s.inflightCount()).toBe(0)
+  })
+
+  it('issue 795: reads stock Hermes and fixture title refusals as a title clash, nothing else', () => {
+    expect(titleClash({ error: { message: "Title 'Reminder · X' is already in use by session wizard_schedule_a", type: 'invalid_request_error', param: null, code: 'invalid_title' } })).toBe(true)
+    expect(titleClash({ error: 'invalid_title' })).toBe(true)
+    expect(titleClash({ error: { message: 'Invalid session ID', code: 'invalid_session_id' } })).toBe(false)
+    expect(titleClash({})).toBe(false)
+  })
+
+  it('issue 795: an outage (5xx, no status) keeps retrying', async () => {
+    let calls = 0, fail = true
+    const s = scheduler(async () => { calls++; if (fail) throw Object.assign(Error('down'), { status: calls % 2 ? 503 : undefined }); return { run_id: 'fixture' } })
+    const j = s.create(job()); clock += 5 * 60_000
+    await s.tick(); for (let i = 0; i < 5; i++) await s.tick(false)
+    expect(calls).toBe(6)
+    expect(s.project(s.get(j.id)).lastRun).toMatchObject({ outcome: 'failed', error: 'Admission failed; will retry', finishedAt: null })
+    fail = false; await s.tick(false)
+    expect(s.project(s.get(j.id)).lastRun).toMatchObject({ outcome: 'running', error: null })
   })
 })
 
