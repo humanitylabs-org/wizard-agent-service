@@ -918,6 +918,8 @@ export async function proxyToAgent(ctx, { agent, method, upstreamPath, searchPar
   }
   if (upstream.ok && pinOnSuccess) registry.pin(pinOnSuccess, agent.id)
   if (upstream.ok && archiveChange) ctx.archiveLog?.record({ ...archiveChange, by: principalOf(request).kind, agent: agent.id })
+  // wizard-ux issue 2254: the Sent log's state read of this thread (archived, hidden) is stale now.
+  if (upstream.ok && method === 'PATCH' && /^\/api\/sessions\/[^/]+$/u.test(upstreamPath)) ctx.sentThreadChanged?.(agent.id, sessionIdFromPath(upstreamPath))
   if (upstream.ok && method === 'PATCH' && typeof value?.title === 'string') ctx.routedPresentation?.noteRename(agent, sessionIdFromPath(upstreamPath), value.title)
   const secrets = [key, ...ctx.mainSecrets].filter(Boolean)
   const contentType = upstream.headers.get('content-type') ?? 'application/octet-stream'

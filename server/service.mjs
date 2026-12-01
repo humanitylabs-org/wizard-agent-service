@@ -3736,6 +3736,8 @@ function buildWizardServer(options, lifetime) {
     smartInbox: () => smartInboxOn(),
     agentStatePath: agent => { const home=routedAgentMedia(agent)?.home; return home ? join(home,'state.db') : '' },
     routedPresentation,
+    // wizard-ux issue 2254: an owner's archive, restore or hide of a routed thread is read fresh by the next Sent page.
+    sentThreadChanged: (agentId, sessionId) => { routedStateCache.delete(`${agentId}\u0000${sessionId}`) },
     // An owner-dismissed failure of this agent's thread stops showing until a newer run (wizard-ux issue 1488).
     failureDismissed: (agentId, sessionId, runId) => dismissedFailureStore.isDismissed(sessionId, runId, agentId),
     // One read of the agent's state.db per 100 listed threads, not three opens per row:
@@ -4824,6 +4826,49 @@ function buildWizardServer(options, lifetime) {
       const id = String(row?.id ?? '')
       if (want.has(id)) out.set(id, { archived: row.archived === true, hidden: row.hidden === true })
     }
+    return out
+  }
+  // wizard-ux issue 2254: a privately routed row's thread lives in its own agent's runtime (Philosopher, Private), so
+  // what it is now comes from there: that agent's state.db when the Service can read it (host profile, container),
+  // else one session read through the agent's runtime (Hermes' session read names archived and hidden; a restricted
+  // agent's home is sealed). State flags only, never content. Runtime reads are kept briefly so the shell's Sent poll
+  // asks each thread at most every ROUTED_STATE_MS. Map id → { archived, hidden } for the ids it could read.
+  const ROUTED_STATE_MS = 10_000, routedStateCache = new Map()
+  const routedSentThreadStates = async (agentId, ids) => {
+    const out = new Map()
+    if (!ids.length) return out
+    if (options.routedSentThreadStateReader) {
+      try { return await options.routedSentThreadStateReader(agentId, ids) ?? out } catch { return out }
+    }
+    let agent = null
+    try { agent = agents?.read(agentId) ?? null } catch { agent = null }
+    if (!agent) return out
+    const home = routedAgentMedia(agent)?.home
+    try { if (home) for (const [id, state] of readSessionStates(join(home, 'state.db'), ids)) out.set(id, state) } catch { /* sealed or unreadable: ask the runtime */ }
+    const now = Date.now(), ask = []
+    for (const id of new Set(ids)) {
+      if (out.has(id)) continue
+      const hit = routedStateCache.get(`${agentId}\u0000${id}`)
+      if (hit && now - hit.at < ROUTED_STATE_MS) { if (hit.state) out.set(id, hit.state) } else ask.push(id)
+    }
+    let key = ''
+    try { key = agents.apiKey(agentId) || '' } catch { key = '' }
+    const readOne = async (id) => {
+      let state = null
+      try {
+        const response = await agents.fetchAgent(agent, `/api/sessions/${encodeURIComponent(id)}`, { headers: key ? { Authorization: `Bearer ${key}` } : {}, redirect: 'error', signal: AbortSignal.timeout(2500) })
+        if (response.ok) {
+          const value = await response.json(), row = value?.session ?? value
+          if (row && typeof row === 'object') state = { archived: row.archived === true || row.archived === 1, hidden: row.hidden === true || row.hidden === 1 }
+        } else await response.body?.cancel().catch(() => undefined)
+        // A thread the runtime no longer has (404) is remembered as unknown; a failed read is asked again next time.
+        if (response.ok || response.status === 404) routedStateCache.set(`${agentId}\u0000${id}`, { at: Date.now(), state })
+      } catch { state = null }
+      if (state) out.set(id, state)
+    }
+    const queue = ask.slice(0, 100)
+    await Promise.all(Array.from({ length: Math.min(4, queue.length) }, async () => { while (queue.length) await readOne(queue.shift()) }))
+    while (routedStateCache.size > 2000) routedStateCache.delete(routedStateCache.keys().next().value)
     return out
   }
   const catchUpSentThreads = async () => {
@@ -8104,11 +8149,16 @@ function buildWizardServer(options, lifetime) {
             const kept = page.rows.filter(row => !(row.thread_id && Object.hasOwn(gone, row.thread_id) && (Number(row.at) || 0) <= gone[row.thread_id].at && !back(row.thread_id)))
             // wizard-ux issue 2187: what each row's thread is now. The shell lists only the newest 50 archived threads and
             // never a hidden one, so without this an older archived thread (or a finished helper's hidden worker) stayed in
-            // Sent › Processed. Main-agent threads only; a privately routed row's thread lives in its own runtime.
-            const states = sentThreadStates(kept.filter(row => row.thread_id && (!row.agent_id || row.agent_id === MAIN_AGENT_ID)).map(row => row.thread_id))
+            // Sent › Processed. A main-agent thread is read from main's store; a privately routed row's thread from its own
+            // agent (wizard-ux issue 2254: Philosopher and Private threads archived there stayed in Sent for good).
+            const isMain = row => !row.agent_id || row.agent_id === MAIN_AGENT_ID
+            const states = sentThreadStates(kept.filter(row => row.thread_id && isMain(row)).map(row => row.thread_id))
+            const routedIds = new Map()
+            for (const row of kept) if (row.thread_id && !isMain(row)) { if (!routedIds.has(row.agent_id)) routedIds.set(row.agent_id, []); routedIds.get(row.agent_id).push(row.thread_id) }
+            const routed = new Map(await Promise.all([...routedIds].map(async ([agentId, ids]) => [agentId, await routedSentThreadStates(agentId, ids).catch(() => new Map())])))
             const rows = kept.map(row => {
               const view = sentView(row), judged = typed.verdicts.get(row.id)
-              const state = row.thread_id && (!row.agent_id || row.agent_id === MAIN_AGENT_ID) ? states.get(row.thread_id) : null
+              const state = !row.thread_id ? null : isMain(row) ? states.get(row.thread_id) : routed.get(row.agent_id)?.get(row.thread_id)
               if (state?.archived) view.thread_archived = true
               if (state?.hidden) view.thread_hidden = true
               return judged ? { ...view, typed_guess: judged.guess, typed_verdict: judged.verdict } : view
