@@ -38,9 +38,19 @@ export function clientOverrides(raw) {
   }
   return out;
 }
-export function selectWindow(rows, {dispositions={}, overrides={}, now=Date.now(), q='', archiveDays=7, onAgeBoundary}={}) {
+// Issue 761: list snapshot rows are shared and read-only, and most are the same objects from one build to the next, so
+// with `reuseNormalized` (the immutable snapshot only) each keeps its normalized form; every selection gets its own
+// shallow copy to apply dispositions and overrides to. Callers whose rows can change in place leave it off.
+const normalized=new WeakMap();
+const normalizedOf=raw=>{
+  if(!raw || typeof raw!=='object') return normalizeFull(raw);
+  let s=normalized.get(raw);
+  if(s===undefined) { s=normalizeFull(raw); normalized.set(raw,s); }
+  return s && {...s};
+};
+export function selectWindow(rows, {dispositions={}, overrides={}, now=Date.now(), q='', archiveDays=7, onAgeBoundary, reuseNormalized=false}={}) {
   const days=archiveDaysOf(archiveDays);
-  const entries=rows.map(raw=>({raw,s:normalizeFull(raw)})).filter(x=>x.s && !x.s.hidden);
+  const entries=rows.map(raw=>({raw,s:reuseNormalized ? normalizedOf(raw) : normalizeFull(raw)})).filter(x=>x.s && !x.s.hidden);
   for(const {s} of entries) {
     const d=dispositions[`direct:${s.id}`];
     if(d) { if(d.deferred) s.deferred=true; else s.restoredAt=d.updatedAt; }
@@ -111,7 +121,7 @@ export function createListWindows({ now=Date.now, ttl=30000, archiveDays=() => 7
       // fresh; skip re-normalizing/sorting/hashing every off-window row on a poll.
       if (!selection || selection.source!==source || at<selection.at || at>=selection.until) {
         let until=at+ttl;
-        const selected=selectWindow(source,{dispositions,overrides:clientOverrides(params.get('overrides')),now:at,q:params.get('q')||'',archiveDays:days,
+        const selected=selectWindow(source,{dispositions,overrides:clientOverrides(params.get('overrides')),now:at,q:params.get('q')||'',archiveDays:days,reuseNormalized:reuseSelections,
           onAgeBoundary: boundary => { until=Math.min(until,boundary) }});
         const build=createHash('sha256').update(JSON.stringify(selected)).digest('hex').slice(0,24);
         if(slim) { selected.rows=selected.rows.map(slimRow); selected.archiveRows=selected.archiveRows?.map(slimRow) }
