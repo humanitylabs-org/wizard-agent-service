@@ -3370,6 +3370,26 @@
       ],
       "fixture": null,
       "policy_exemptions": []
+    },
+    {
+      "id": "app-chats",
+      "description": "humanitylabs-org/wizard-ux issue 2273 (switch wizard/app-chats, off by default): orb in every app on the phone. A tap on the orb in front of an app records a new chat for the main agent tagged with that app (never offered as a background task); the app's chats, newest first, open in a panel over the app from a header button or a right-edge swipe, with a badge for an unread reply; AI chats still lists every chat. A long press in front of an app offers AI chats and every other agent (host-profile, container and restricted alike): sliding onto one records a new chat with that agent through the existing explicit agent pick (startVoice general with that agent), on that agent's own route, never tagged to the app. An app opened from its own home-screen icon gets the orb bottom right. Which app a chat belongs to is kept on the device; no Service, route or message change.",
+      "layer": "ux",
+      "how_to_test": "In wizard-ux run node --test tests/app-chats.test.mjs (the real core/app-chats.js in node:vm: tags, per-app lists newest first, unread by AI chats' rule, nothing tagged with the switch off, the long-press targets list AI chats then the other agents) and the browser proof tests/qa-app-orb-chats.cjs (phone 390x844, Nebula and Grove with the one app header, synthetic transport with a main agent plus a host-profile, container and restricted agent: a tap in Calendar and in Notes makes each app's own chat, the panel by swipe and by button, the badge, a long press onto AI chats makes a main-agent chat and onto each routed agent a new chat with that agent (POST ?agent=host|container|restricted), none tagged to the app, AI chats lists them, the home-screen orb sends Calendar's chat; switch off as before). Synthetic evidence, not live box proof.",
+      "source_refs": [
+        "wizard-ux/web/core/app-chats.js",
+        "wizard-ux/web/app-orbswipe.js",
+        "wizard-ux/web/app-agentorb.js",
+        "wizard-ux/web/app-routing.js",
+        "wizard-ux/web/app.js",
+        "wizard-ux/web/core/single-app-session.js"
+      ],
+      "reference_tests": [
+        "wizard-ux/tests/app-chats.test.mjs",
+        "wizard-ux/tests/qa-app-orb-chats.cjs"
+      ],
+      "fixture": null,
+      "policy_exemptions": []
     }
   ]
 }
