@@ -69,7 +69,9 @@ export function selectWindow(rows, {dispositions={}, overrides={}, now=Date.now(
     const boundary=latestArchiveActivity(s)+days*DAY;
     if (Number.isFinite(boundary) && boundary>now) onAgeBoundary(boundary);
   }
-  entries.sort((a,b)=>newestFirst(a.s,b.s));
+  // Same order as newestFirst, with each row's time parsed once instead of in every comparison (issue 761).
+  for(const x of entries) x.t=time(cardTime(x.s));
+  entries.sort((a,b)=>Number.isFinite(a.t) !== Number.isFinite(b.t) ? Number.isFinite(a.t) ? -1 : 1 : (Number.isFinite(a.t) ? b.t-a.t : 0) || a.s.title.localeCompare(b.s.title));
   const archived=entries.filter(x=>archiveCandidate(x.s,now,days));
   if(q) {
     const words=q.toLowerCase().trim().split(/\s+/).filter(Boolean);
@@ -100,6 +102,26 @@ export function selectChannel(rows, members) {
   entries.sort((a,b)=>Number.isFinite(a.t)!==Number.isFinite(b.t) ? (Number.isFinite(a.t)?-1:1) : (Number.isFinite(a.t)?a.t-b.t:0) || a.s.id.localeCompare(b.s.id));
   return {rows:entries.map(x=>x.raw), archive_total:0, archive_returned:0, archive_cursor:null};
 }
+// The selection's version for immutable snapshot rows (issue 761): every row's JSON is kept with the row, so a poll
+// hashes the strings again instead of serialising thousands of unchanged rows. Any change to a row or to the
+// selection's order, membership or counts still changes it.
+const rowJson=new WeakMap();
+const jsonOf=row=>{
+  if(!row || typeof row!=='object') return JSON.stringify(row);
+  let text=rowJson.get(row);
+  if(text===undefined) { text=JSON.stringify(row); rowJson.set(row,text); }
+  return text;
+};
+function selectionBuild(selected) {
+  const hash=createHash('sha256');
+  const {rows,archiveRows,...meta}=selected;
+  hash.update(JSON.stringify(meta));
+  for(const [name,list] of [['rows',rows],['archiveRows',archiveRows]]) {
+    hash.update(`\u0000${name}:${Array.isArray(list) ? list.length : -1}`);
+    for(const row of list ?? []) { hash.update('\u0001'); hash.update(jsonOf(row)); }
+  }
+  return hash.digest('hex').slice(0,24);
+}
 export function createListWindows({ now=Date.now, ttl=30000, archiveDays=() => 7, reuseSelections=false }={}) {
   const snapshots=new Map(), selections=new Map();
   return async function page({params, scope, load, dispositions={}, members=null}) {
@@ -123,7 +145,7 @@ export function createListWindows({ now=Date.now, ttl=30000, archiveDays=() => 7
         let until=at+ttl;
         const selected=selectWindow(source,{dispositions,overrides:clientOverrides(params.get('overrides')),now:at,q:params.get('q')||'',archiveDays:days,reuseNormalized:reuseSelections,
           onAgeBoundary: boundary => { until=Math.min(until,boundary) }});
-        const build=createHash('sha256').update(JSON.stringify(selected)).digest('hex').slice(0,24);
+        const build=reuseSelections ? selectionBuild(selected) : createHash('sha256').update(JSON.stringify(selected)).digest('hex').slice(0,24);
         if(slim) { selected.rows=selected.rows.map(slimRow); selected.archiveRows=selected.archiveRows?.map(slimRow) }
         selection={source,at,until,selected,build};
         if (reuseSelections) {
