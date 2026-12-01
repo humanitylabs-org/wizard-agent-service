@@ -16,7 +16,8 @@ from `live` (kept pointing at the serving sha in the source checkout).
 
 Uses a remotely prepared/tested immutable release under
 ~/.local/share/wizard-mobile-server/releases/was-<sha>, switches `current`, restarts wizard-mobile.service
-(its unit name is kept for compatibility) and verifies /wizard/health. On failure the prior
+(its unit name is kept for compatibility) and verifies /wizard/health, waiting out a slow cold start for up to
+WIZARD_DEPLOY_HEALTH_TIMEOUT s (default 150; it stops early when the Service crashes). On failure the prior
 release is restored. Legacy Wizard Mobile UI releases no longer touch the backend. After a verified switch
 (and after a rollback) the host Hermes' plain copies of the release's own plugins are refreshed and the gateway
 reloads them (ops/sync-hermes-plugins.py; owner-edited, linked or Hermes-installed plugins are left alone).
@@ -72,20 +73,64 @@ def switch(target: Path) -> None:
 NO_DRAIN = False
 
 
-def healthy(timeout: float = 30) -> None:
-    deadline = time.monotonic() + timeout
+# How long a restarted Service may take to answer /wizard/health before the release counts as broken (issue 783).
+# A fixed 30 s rolled back good releases on a busy box whose cold start measured 24-50 s; 150 s is about three
+# times the slowest start seen. WIZARD_DEPLOY_HEALTH_TIMEOUT (seconds) overrides it.
+HEALTH_TIMEOUT_DEFAULT = 150.0
+
+
+def health_timeout() -> float:
+    raw = os.environ.get("WIZARD_DEPLOY_HEALTH_TIMEOUT", "").strip()
+    try:
+        value = float(raw) if raw else HEALTH_TIMEOUT_DEFAULT
+    except ValueError:
+        return HEALTH_TIMEOUT_DEFAULT
+    return value if value > 0 else HEALTH_TIMEOUT_DEFAULT
+
+
+def unit_state() -> str:
+    return subprocess.run(["systemctl", "--user", "is-active", SERVICE], env=ENV, text=True,
+                          capture_output=True).stdout.strip()
+
+
+def unit_restarts() -> int | None:
+    try:
+        return int(run("systemctl", "--user", "show", SERVICE, "-p", "NRestarts", "--value"))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def healthy(timeout: float | None = None) -> float:
+    """Wait until the Service answers /wizard/health with 200 and return the seconds it took.
+
+    A slow cold start is waited out (up to health_timeout()); a release that crashes is not: once the unit has
+    failed or systemd restarted its process, the wait ends at once so the rollback is not delayed."""
+    timeout = health_timeout() if timeout is None else timeout
+    started = time.monotonic()
+    deadline = started + timeout
+    restarts = unit_restarts()
     last = "not ready"
     while time.monotonic() < deadline:
         try:
-            if run("systemctl", "--user", "is-active", SERVICE) == "active":
+            state = unit_state()
+            if state == "failed":
+                raise RuntimeError(f"{SERVICE} failed while starting: {last}")
+            now_restarts = unit_restarts()
+            if restarts is not None and now_restarts is not None and now_restarts > restarts:
+                raise RuntimeError(f"{SERVICE} crashed and was restarted while starting: {last}")
+            if state == "active":
                 with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/wizard/health", timeout=3) as r:
                     if r.status == 200:
-                        return
+                        return round(time.monotonic() - started, 1)
                     last = f"health {r.status}"
+            else:
+                last = f"unit {state or 'unknown'}"
+        except RuntimeError:
+            raise
         except Exception as exc:  # noqa: BLE001
             last = str(exc)
         time.sleep(0.5)
-    raise RuntimeError(f"{SERVICE} not healthy: {last}")
+    raise RuntimeError(f"{SERVICE} not healthy after {timeout:g} s: {last}")
 
 
 def receipts() -> Path:
@@ -205,14 +250,22 @@ def deploy(ref: str, allow_rewind: bool = False) -> dict:
     try:
         activate_bridge(release, release)
         run("systemctl", "--user", "restart", SERVICE)
-        healthy()
-    except Exception:
-        if prior:
-            switch(prior)
-            activate_bridge(prior, release)
-            run("systemctl", "--user", "restart", SERVICE)
-            healthy()
+        receipt["health_wait_s"] = healthy()
+    except Exception as failure:
         receipt["status"] = "rolled_back"
+        receipt["failure"] = str(failure)[-500:]
+        try:
+            if prior:
+                switch(prior)
+                activate_bridge(prior, release)
+                run("systemctl", "--user", "restart", SERVICE)
+                receipt["rollback_health_wait_s"] = healthy()
+        except Exception as rollback_failure:  # noqa: BLE001
+            # Never leave the receipt at "activating": say the restored release did not answer either, and tell
+            # the caller (follow-main reads only this helper's error line) that both are down.
+            receipt["rollback_error"] = str(rollback_failure)[-500:]
+            path.write_text(json.dumps(receipt, indent=2) + "\n")
+            raise RuntimeError(f"{failure}; the restored release failed too: {rollback_failure}") from failure
         path.write_text(json.dumps(receipt, indent=2) + "\n")
         raise
     receipt["status"] = "verified"
