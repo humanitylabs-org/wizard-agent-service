@@ -238,6 +238,8 @@ describe('schedule last/next run projections', () => {
     let s = scheduler(); const j = s.create(job()); clock += 5 * 60_000; await s.tick()
     await s.close(); schedulers.splice(schedulers.indexOf(s), 1)
     const db = new DatabaseSync(join(root, 'scheduler.sqlite3'))
+    // A legacy ledger predates the unfinished-runs index (issue 761) as well as these columns.
+    db.exec('DROP INDEX IF EXISTS schedule_unfinished')
     for (const column of ['started_at', 'finished_at', 'outcome']) db.exec(`ALTER TABLE schedule_occurrences DROP COLUMN ${column}`)
     const before = db.prepare('SELECT key, data, receipt FROM schedule_occurrences').all(); db.close()
     s = scheduler(undefined, { lookup: async (occurrence: any, receipt: any) => {

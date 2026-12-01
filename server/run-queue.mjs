@@ -175,6 +175,11 @@ export function queueRequestHash(runtime, body) {
 // Issue 761: what a thread's history reads (admittedForSession(s)) take from each row: everything but the saved
 // dispatch requests. Those carry the run's whole instructions (tens of KB per row) and only the launch path reads them
 // (through get()), so history records have dispatchBody/workerDispatchBody null.
+// Issue 761: `status NOT IN (...)` cannot seek an index, so the 1.5 s tick scanned every status entry of a queue that
+// keeps every finished run. The same rows as NOT IN ('cancelled','completed','failed','interrupted','queued'), written
+// as the ranges between those values (sorted), which the (status, ...) index answers with seeks.
+export const NOT_QUEUED_OR_FINISHED = `(status < 'cancelled' OR (status > 'cancelled' AND status < 'completed') OR (status > 'completed' AND status < 'failed')
+  OR (status > 'failed' AND status < 'interrupted') OR (status > 'interrupted' AND status < 'queued') OR status > 'queued')`
 const HISTORY_COLUMNS = `public_run_id, runtime, session_id, agent_id, recovery_authorized, idempotency_key, request_hash, body,
   dispatch_attempted, continuation_json, trusted_paths_json, status, upstream_run_id, worker_run_id, payload_json, retry_source_id,
   retry_order_at, provider_wait_deadline, provider_recovery_attempted, waiting_reason, retry_after, created_at, updated_at, terminal_at`
@@ -537,8 +542,15 @@ export class DurableRunQueue {
   admittedForSessions(runtime, sessionIds) {
     const out = new Map()
     if (!['direct', 'operator'].includes(runtime)) return out
-    const ids = [...new Set((Array.isArray(sessionIds) ? sessionIds : []).filter((id) => typeof id === 'string' && id && id.length <= 512))]
-    for (const id of ids) out.set(id, [])
+    const all = [...new Set((Array.isArray(sessionIds) ? sessionIds : []).filter((id) => typeof id === 'string' && id && id.length <= 512))]
+    // Issue 761: threads whose records the per-thread memo holds for the current queue are answered from it; a
+    // scheduled thread keeps thousands of runs, and every list page re-read them all for each new reply in it.
+    const mark = this._changeMark(), memos = this.threadMemos?.get('admitted'), ids = []
+    for (const id of all) {
+      const held = memos?.get(`${runtime}\n${id}`)
+      out.set(id, held?.mark === mark ? held.value.slice() : [])
+      if (held?.mark !== mark) ids.push(id)
+    }
     for (let start = 0; start < ids.length; start += 200) {
       const chunk = ids.slice(start, start + 200), marks = chunk.map(() => '?').join(',')
       const live = this.database.prepare(`SELECT ${HISTORY_COLUMNS} FROM wizard_run_queue INDEXED BY wizard_run_queue_session_latest
@@ -562,6 +574,7 @@ export class DurableRunQueue {
         out.set(id, [...records, ...out.get(id)].sort((a, b) => a.createdAt - b.createdAt || (a.publicRunId < b.publicRunId ? -1 : a.publicRunId > b.publicRunId ? 1 : 0)))
       }
     }
+    for (const id of ids) this._threadMemoPut('admitted', runtime, id, mark, out.get(id).slice())
     return out
   }
 
@@ -791,22 +804,33 @@ export class DurableRunQueue {
   }
 
   // Per-thread reads (issue 761): an open thread is read every few seconds and Sent asks the same threads again on
-  // every refresh. Answers are kept until the queue changes, for the 64 threads asked last. Callers get their own
-  // array; the records in it are shared and read-only.
+  // every refresh. Answers are kept until the queue changes, per kind for the threads asked last: 2,048 for the light
+  // turn rows (a Sent page alone asks a hundred threads, so 64 thrashed and every refresh read them all again) and
+  // 128 for full records. Callers get their own array; the records in it are shared and read-only.
   _threadMemo(name, runtime, sessionId, read) {
     const mark = this._changeMark()
     this.threadMemos ??= new Map()
-    const key = `${name}\n${runtime}\n${sessionId}`
-    const held = this.threadMemos.get(key)
+    if (!this.threadMemos.has(name)) this.threadMemos.set(name, new Map())
+    const memos = this.threadMemos.get(name)
+    const key = `${runtime}\n${sessionId}`
+    const held = memos.get(key)
     if (held?.mark === mark) {
-      this.threadMemos.delete(key); this.threadMemos.set(key, held)
+      memos.delete(key); memos.set(key, held)
       return held.value.slice()
     }
     const value = read()
-    this.threadMemos.delete(key)
-    this.threadMemos.set(key, { mark, value })
-    while (this.threadMemos.size > 64) this.threadMemos.delete(this.threadMemos.keys().next().value)
+    this._threadMemoPut(name, runtime, sessionId, mark, value)
     return value.slice()
+  }
+
+  _threadMemoPut(name, runtime, sessionId, mark, value) {
+    this.threadMemos ??= new Map()
+    if (!this.threadMemos.has(name)) this.threadMemos.set(name, new Map())
+    const memos = this.threadMemos.get(name), key = `${runtime}\n${sessionId}`
+    memos.delete(key)
+    memos.set(key, { mark, value })
+    const cap = name === 'turns' ? 2048 : 128
+    while (memos.size > cap) memos.delete(memos.keys().next().value)
   }
 
   _memo(name, read) {
@@ -1794,7 +1818,7 @@ export class DurableRunQueue {
     // The status is stored after the request body, so a plain scan follows every saved body's
     // overflow pages each 1.5 s. Select the identities through the (status, …) index instead.
     const launchDeadline = performance.now() + this.launchWaitMs
-    let activeRows = this._rows("public_run_id IN (SELECT public_run_id FROM wizard_run_queue INDEXED BY wizard_run_queue_fifo WHERE status NOT IN ('queued','completed','failed','cancelled','interrupted'))")
+    let activeRows = this._rows(`public_run_id IN (SELECT public_run_id FROM wizard_run_queue INDEXED BY wizard_run_queue_fifo WHERE ${NOT_QUEUED_OR_FINISHED})`)
     for (const record of activeRows) {
       if (record.status === 'launching' && !record.upstreamRunId) await this._launchWithin(record, launchDeadline)
       else await this._refresh(record, force)

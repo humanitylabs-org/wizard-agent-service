@@ -6521,21 +6521,58 @@ function buildWizardServer(options, lifetime) {
   // per row (each lookup stats the agent and app files), and gives the event loop back between slices of rows. Each
   // row still gets its own copy of the agent object. A failing step leaves its slice as it found it, as before.
   const DECORATE_SLICE = 250
-  const decorateSessionRows = async (rows) => {
-    const out = []
+  // Issue 761: a busy box rebuilds the snapshot every few seconds (any new message anywhere moves its gate), and each
+  // build copied and decorated every chat again. A row the projector hands back unchanged (the same object) keeps its
+  // decoration while nothing the owner did since (`epoch`: the list's owner revision) and the main agent are the same,
+  // for 30-60 s; then it is decorated again, so title, subject and filing changes made outside a row still show.
+  const decoratedRows = new WeakMap()
+  const decorateMaxAge = id => {
+    let hash = 2166136261
+    for (const char of String(id)) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619)
+    return 30_000 * (1 + (hash >>> 0) / 0x100000000)
+  }
+  const decorateSessionRows = async (rows, epoch = null) => {
+    const out = new Array(rows.length)
     let main = null
     try { main = agents ? agents.threadAgent(MAIN_AGENT_ID) : null } catch { /* rows keep no agent, as before */ }
-    for (let index = 0; index < rows.length; index += DECORATE_SLICE) {
-      if (index) await new Promise(resolveSlice => setImmediate(resolveSlice))
+    const context = epoch === null ? null : `${epoch}\n${JSON.stringify(main)}`
+    const at = Date.now()
+    const need = []
+    for (let index = 0; index < rows.length; index++) {
+      const row = rows[index]
+      const held = context !== null && row && typeof row === 'object' ? decoratedRows.get(row) : null
+      if (held && held.context === context && at - held.at < decorateMaxAge(row.id)) out[index] = held.row
+      else need.push(index)
+    }
+    for (let start = 0; start < need.length; start += DECORATE_SLICE) {
+      if (start) await new Promise(resolveSlice => setImmediate(resolveSlice))
       const sliceStarted = performance.now()
-      const payload = JSON.parse(JSON.stringify({ data: rows.slice(index, index + DECORATE_SLICE) }))
+      const slice = need.slice(start, start + DECORATE_SLICE)
+      const payload = JSON.parse(JSON.stringify({ data: slice.map(index => rows[index]) }))
       try { decorateSessionTitlesPayload(payload) } catch { /* titles and subjects are optional decoration */ }
       if (agents) try { decorateThreadAgentPayload(payload, () => structuredClone(main)) } catch { /* as decorateThreadAgent */ }
-      out.push(...payload.data)
+      slice.forEach((index, position) => {
+        const row = payload.data[position]
+        out[index] = row
+        if (context !== null && rows[index] && typeof rows[index] === 'object') decoratedRows.set(rows[index], { context, at, row })
+      })
       recordProjectionSlice(sliceStarted)
     }
     const sliceStarted = performance.now()
-    try { projectFollowUpsPayload({ data: out }, scheduler, { agent: 'main' }) } catch { /* follow-ups are optional decoration */ }
+    // Follow-ups are set on a copy, so a decorated row kept above never carries one that has since ended.
+    try {
+      const index = typeof scheduler?.followUpIndex === 'function' ? scheduler.followUpIndex('main') : null
+      if (index) {
+        for (let at = 0; at < out.length; at++) {
+          const row = out[at], followUp = row && typeof row === 'object' ? index.get(row.id || row.session_id) : null
+          if (followUp) out[at] = { ...row, wizard_follow_up: { ...followUp, names: followUp.names.slice() } }
+        }
+      } else if (scheduler) {
+        const copies = out.map(row => row && typeof row === 'object' ? { ...row } : row)
+        projectFollowUpsPayload({ data: copies }, scheduler, { agent: 'main' })
+        copies.forEach((row, at) => { out[at] = row })
+      }
+    } catch { /* follow-ups are optional decoration */ }
     if (agents) agents.observeSessions(MAIN_AGENT_ID, out.filter(row => row && typeof row === 'object').map(row => row.id))
     recordProjectionSlice(sliceStarted)
     return out
@@ -6699,10 +6736,10 @@ function buildWizardServer(options, lifetime) {
           if(snapshot.age()>20000) setImmediate(()=>{ void listCache.served().catch(()=>undefined) })
           return cached
         }
-        return snapshot.get({ gate: await gate(), local: localRevision, build: async () => await decorate((await buildHybrid()).rows) })
+        return snapshot.get({ gate: await gate(), local: localRevision, build: async () => { const local = localRevision; return await decorate((await buildHybrid()).rows, local) } })
       },
       served: async (shared = false) => {
-        const rows = await snapshot.get({ gate: await gate(), local: localRevision, build: async () => await decorate((await buildHybrid()).rows) })
+        const rows = await snapshot.get({ gate: await gate(), local: localRevision, build: async () => { const local = localRevision; return await decorate((await buildHybrid()).rows, local) } })
         return shared ? rows : rows.map((row) => ({ ...row }))
       },
       fellBack: (error) => {
