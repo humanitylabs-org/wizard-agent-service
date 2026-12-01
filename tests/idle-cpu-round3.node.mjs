@@ -71,6 +71,12 @@ test('the follow-through watcher reads only threads with new messages after its 
     const late = { ...followThroughReadStats }
     findPendingFollowThroughs(path, { now: now + 16 * 60_000 })
     assert.equal(followThroughReadStats.walks - late.walks, 1)
+
+    // A wider age window than the last one walks once, so the older rows it admits are found at once.
+    db.prepare('INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, ?, ?, ?)').run('wizard_t9', 'user', `${FOLLOW_THROUGH_PREFIX}] older findings`, now / 1000 - 3 * 3600)
+    const later = now + 17 * 60_000
+    assert.deepEqual(findPendingFollowThroughs(path, { now: later, maxAgeSeconds: 60 }), [])
+    assert.deepEqual(findPendingFollowThroughs(path, { now: later, maxAgeSeconds: 6 * 3600 }).map(row => row.sessionId), ['wizard_t9'])
     db.close()
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })

@@ -70,7 +70,8 @@ const followThroughMemo = new Map()
 export const followThroughReadStats = { walks: 0, seeks: 0 }
 function newestFollowThroughRowsIncremental(database, path, sessionPrefixes, cutoffSeconds, nowMs) {
   const prefixes = [...new Set(sessionPrefixes.filter((prefix) => typeof prefix === 'string' && prefix))]
-  const key = `${path}\u0000${prefixes.join('\u0000')}`
+  // The age window is part of the key: a wider window must walk once to find the older rows it admits.
+  const key = `${path}\u0000${Math.round(nowMs / 1000 - cutoffSeconds)}\u0000${prefixes.join('\u0000')}`
   const maxRow = Number(database.prepare('SELECT MAX(rowid) AS id FROM messages').get()?.id ?? 0)
   const memo = followThroughMemo.get(key)
   if (!memo || nowMs - memo.walkedAt >= FULL_WALK_MS || nowMs < memo.walkedAt || maxRow < memo.maxRow) {
