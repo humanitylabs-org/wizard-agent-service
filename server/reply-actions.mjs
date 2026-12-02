@@ -1,5 +1,5 @@
-// Reply buttons that act on an app directly, with no agent turn (wizard-ux issue 1973, part 2; switch
-// wizard/reply-actions in the owner's Look file, off by default, on top of the reply buttons, wizard-ux issue 1889).
+// Reply buttons that act on an app directly, with no agent turn (wizard-ux issue 1973, part 2; on for everyone, the
+// Look-file switch wizard/reply-actions was removed; on top of the reply buttons, wizard-ux issue 1889).
 //
 // A button in a [WIZARD_BUTTONS_V1] line may declare an app action:
 //   {"id":"done","label":"Done","action":{"app":"<installed app id>","tool":"<tool name>","args":{...}}}
@@ -13,18 +13,17 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { atomicStoreWrite } from './store-migration.mjs'
 
-export const REPLY_ACTIONS_SWITCH = 'wizard/reply-actions'
 export const REPLY_ACTIONS_SCHEMA = 'wizard.reply-actions/1'
 
 export const REPLY_ACTIONS_INSTRUCTIONS = [
-  'Action buttons are on for this owner. A button can also act on an installed app directly when tapped, with no turn for you: add "action":{"app":"<installed app id>","tool":"<that app\'s tool name>","args":{...}} to the button, for example',
+  'Action buttons: a button can also act on an installed app directly when tapped, with no turn for you: add "action":{"app":"<installed app id>","tool":"<that app\'s tool name>","args":{...}} to the button, for example',
   '[WIZARD_BUTTONS_V1]{"group":"Workout","buttons":[{"id":"done","label":"Done","action":{"app":"<app id>","tool":"<tool>","args":{"step":"workout"}}}]}[/WIZARD_BUTTONS_V1]',
   'Use it for taps that only need logging or ticking in an app (a checklist step, a habit), where you have nothing to add. The app\'s answer shows as a small line under your post and you are not asked to reply; the owner sees a failure inline with Retry. Use only apps and tools you can call yourself (wizard_apps lists them) with the exact arguments that tool takes. Leave "action" out when you want to hear about the tap: those taps still come to you as before.',
 ].join('\n')
 
-/** The run note while both switches are on, else ''. */
-export function replyActionsNote(on) {
-  try { return on?.() === true ? REPLY_ACTIONS_INSTRUCTIONS : '' } catch { return '' }
+/** The run note every main and routed run carries, with the reply buttons note. */
+export function replyActionsNote() {
+  return REPLY_ACTIONS_INSTRUCTIONS
 }
 
 // The same reading of a [WIZARD_BUTTONS_V1] line as the shell's (wizard-ux core/chat-kit.js buttonGroup), so a group

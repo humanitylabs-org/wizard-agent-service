@@ -4,10 +4,10 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { scene, post, kinds } from '../qa/agent-parity/fixture.mjs'
 import { listen } from '../server/service.mjs'
-import { REPLY_ACTIONS_SWITCH, REPLY_ACTIONS_INSTRUCTIONS, actionGroups, machineLine, createReplyActions } from '../server/reply-actions.mjs'
+import { REPLY_ACTIONS_INSTRUCTIONS, replyActionsNote, actionGroups, machineLine, createReplyActions } from '../server/reply-actions.mjs'
 
-// Reply buttons that act on an app directly, with no agent turn (wizard-ux issue 1973, part 2; switch
-// wizard/reply-actions, off by default). The button's action is read from the thread's own history, the app is called
+// Reply buttons that act on an app directly, with no agent turn (wizard-ux issue 1973, part 2; on for everyone, the
+// Look-file switch wizard/reply-actions was removed). The button's action is read from the thread's own history, the app is called
 // through the gateway on the thread's agent's grant, no run is started, and the outcome is saved per thread.
 const GROUP = (group: string, buttons: any[]) => `[WIZARD_BUTTONS_V1]${JSON.stringify({ group, buttons })}[/WIZARD_BUTTONS_V1]`
 const ACTION = { app: 'checklist-qa', tool: 'tick', args: { step: 'workout' } }
@@ -37,6 +37,8 @@ async function fakeApp() {
   return { state, url: `http://127.0.0.1:${port}/mcp`, close: () => new Promise(r => { server.closeAllConnections(); server.close(r) }) }
 }
 
+// An older shell may still have saved the removed switch in the Look file: it changes nothing now.
+const REPLY_ACTIONS_SWITCH = 'wizard/reply-actions'
 const look = (root: string, tweaks: Record<string, boolean>) => {
   const dir = join(root, 'Pages', 'wizard-look'); mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, 'look.json'), JSON.stringify({ version: 1, skin: null, tweaks: Object.fromEntries(Object.entries(tweaks).map(([k, on]) => [k, { on, at: Date.now() }])) }))
@@ -64,7 +66,7 @@ describe('reply actions: parsing', () => {
     expect(machineLine({ content: [{ type: 'text', text: '\n  Ticked · 1 of 4\nmore' }] })).toBe('Ticked · 1 of 4')
     expect(machineLine({ content: [{ type: 'text', text: '{"line":"Logged"}' }] })).toBe('Logged')
     expect(machineLine({ content: [] }, 'Done · Workout')).toBe('Done · Workout')
-    expect(REPLY_ACTIONS_SWITCH).toBe('wizard/reply-actions')
+    expect(replyActionsNote()).toBe(REPLY_ACTIONS_INSTRUCTIONS)
     for (const part of ['"action":{"app":', '"tool":', '"args":', 'no turn for you', 'wizard_apps', 'Retry']) expect(REPLY_ACTIONS_INSTRUCTIONS).toContain(part)
   })
   it('a pick that worked is not run twice; a failure runs again on Retry; outcomes survive a restart', async () => {
@@ -91,7 +93,7 @@ describe('reply actions: main and routed threads, no agent run', () => {
     const app = await fakeApp()
     const s: any = await scene(kind, ({ root, folder }: any) => {
       install(root, folder, kind, app.url)
-      return { pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false, replyActionsTtlMs: 0,
+      return { pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false,
         agentBridge: true, bridgeWriteSkills: false, mcpToken: gatewayKey, replyActionsStatePath: join(root, 'reply-actions.json') }
     })
     try {
@@ -101,11 +103,8 @@ describe('reply actions: main and routed threads, no agent run', () => {
       s.sessions.get(id).messages.push({ id: 501, role: 'assistant', content: POSTED, timestamp: Date.now() / 1000 - 60 })
       const tap = (body: any) => s.raw('/wizard/v1/reply-actions', post({ thread: id, message: '501', ...(agent ? { agent } : {}), ...body }))
       const listed = async () => (await (await s.raw(`/wizard/v1/reply-actions?thread=${id}${agent ? `&agent=${agent}` : ''}`)).json()).actions
-      // Switch off (no Look file / off): nothing new answers.
-      expect((await tap({ group: 'Workout', button: 'done' })).status).toBe(404)
+      // No switch: an old saved off in the Look file changes nothing.
       look(s.root, { [REPLY_ACTIONS_SWITCH]: false })
-      expect((await tap({ group: 'Workout', button: 'done' })).status).toBe(404)
-      look(s.root, { [REPLY_ACTIONS_SWITCH]: true })
       const before = runs(s).length
       const r = await tap({ group: 'Workout', button: 'done' })
       expect(r.status).toBe(200)
@@ -149,8 +148,7 @@ describe('reply actions: main and routed threads, no agent run', () => {
     const app = await fakeApp()
     const s: any = await scene(kind, ({ root, folder }: any) => {
       install(root, folder, kind, app.url)
-      look(root, { [REPLY_ACTIONS_SWITCH]: true })
-      return { pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false, replyActionsTtlMs: 0,
+      return { pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false,
         agentBridge: true, bridgeWriteSkills: false, mcpToken: gatewayKey, replyActionsStatePath: join(root, 'reply-actions.json') }
     })
     try {
@@ -171,8 +169,9 @@ describe('reply actions: main and routed threads, no agent run', () => {
     } finally { await s.close(); await app.close() }
   }, 60_000)
 
-  for (const kind of kinds) it(`the run note names action buttons only while their switch is on / ${kind}`, async () => {
-    const s: any = await scene(kind, ({ root }: any) => ({ pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false, replyActionsTtlMs: 0 }))
+  for (const kind of kinds) it(`every run carries the action buttons note, whatever an older Look file says / ${kind}`, async () => {
+    const s: any = await scene(kind, ({ root }: any) => ({ pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false,
+      agentBridge: true, bridgeWriteSkills: false, mcpToken: gatewayKey }))
     try {
       let n = 0
       const send = async (input: string) => {
@@ -181,13 +180,23 @@ describe('reply actions: main and routed threads, no agent run', () => {
         expect((await s.request('/v1/runs', post({ session_id: id, input }))).status).toBe(202)
         return String(runs(s).at(-1).body.instructions || '')
       }
+      expect(await send('no Look file')).toContain(REPLY_ACTIONS_INSTRUCTIONS)
       look(s.root, {})
-      expect(await send('buttons only')).not.toContain('Action buttons are on')
-      look(s.root, { [REPLY_ACTIONS_SWITCH]: true })
-      expect(await send('both')).toContain(REPLY_ACTIONS_INSTRUCTIONS)
-      // Reply buttons are on for everyone (switch wizard/reply-buttons removed): the action switch alone decides.
+      expect(await send('Look file without it')).toContain(REPLY_ACTIONS_INSTRUCTIONS)
       look(s.root, { [REPLY_ACTIONS_SWITCH]: false })
-      expect(await send('actions off again')).not.toContain('Action buttons are on')
+      expect(await send('an old saved off')).toContain(REPLY_ACTIONS_INSTRUCTIONS)
+    } finally { await s.close() }
+  }, 30_000)
+
+  it('with the agent bridge off (WIZARD_AGENT_BRIDGE=off) there is no action route, so no agent is told about it', async () => {
+    const s: any = await scene('main', ({ root }: any) => ({ pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false, agentBridge: false }))
+    try {
+      expect((await s.request('/api/sessions', post({ id: 'wizard_actions_nobridge', source: 'wizard-mobile', hidden: true }))).status).toBe(201)
+      expect((await s.request('/v1/runs', post({ session_id: 'wizard_actions_nobridge', input: 'hi' }))).status).toBe(202)
+      const instructions = String(runs(s).at(-1).body.instructions || '')
+      expect(instructions).not.toContain(REPLY_ACTIONS_INSTRUCTIONS)
+      expect(instructions).toContain('[WIZARD_BUTTONS_V1]')
+      expect((await s.raw('/wizard/v1/reply-actions?thread=wizard_actions_nobridge')).status).toBe(404)
     } finally { await s.close() }
   }, 30_000)
 })
