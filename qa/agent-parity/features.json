@@ -3410,6 +3410,27 @@
       ],
       "fixture": null,
       "policy_exemptions": []
+    },
+    {
+      "id": "composer-mic-with-attachment",
+      "description": "humanitylabs-org/wizard-ux issue 2295 (a bug fix, on for everyone): a photo or file staged in a chat composer (a thread's box or a channel's box) with no typed words shows both the mic and Send. Send sends the photos now; the mic records a voice note that goes out in the same send as the staged photos. Typed words still swap the mic for Send, and clearing them brings the mic back while the photo stays. The composer's .has-text (anything to send) is unchanged; a new .has-words (typed words only) is the only thing that hides the mic. The AI apps layout keeps its composer mic hidden (the orb), as before.",
+      "layer": "ux",
+      "how_to_test": "In wizard-ux run node --test tests/compose-mic-with-attachment.test.mjs (the real core/chats-attach.js syncSend in node:vm: empty, photo only, uploading photo, words, words plus photo, words cleared) and the browser proof tests/qa-compose-mic-with-attachment.cjs (classic shell, phone 412 and desktop 1440, synthetic transport, fake microphone): for the main agent's thread and a channel's box, an empty box shows the mic only, a photo picked with the paper clip shows mic and Send, a typed word shows Send only, clearing it shows both again, the mic's take sends once with wizard_file_ids naming the photo and the recording, and Send with a second photo sends that photo; for host-profile, container and restricted agents' threads (routed rows listed in the main Chats, sessions?agent=<id>) the same mic and Send states hold on phone and desktop and Send carries the staged photo on POST /wizard/hermes/v1/runs?agent=<id>. QA_WEB=<main web> QA_EXPECT=broken shows the baseline hides the mic with a photo staged. qa/scripts/qa-composer-attachment-send.cjs, qa-composer-paste.cjs and qa-chat-declutter.cjs assert mic and Send for an attachment-only draft.",
+      "source_refs": [
+        "wizard-ux/web/core/chats-attach.js",
+        "wizard-ux/web/core/chats-threadpaint.js",
+        "wizard-ux/web/core/chats-chanbox.js",
+        "wizard-ux/web/core/chat-power.css"
+      ],
+      "reference_tests": [
+        "wizard-ux/tests/compose-mic-with-attachment.test.mjs",
+        "wizard-ux/tests/qa-compose-mic-with-attachment.cjs",
+        "wizard-ux/qa/scripts/qa-composer-attachment-send.cjs",
+        "wizard-ux/qa/scripts/qa-composer-paste.cjs",
+        "wizard-ux/qa/scripts/qa-chat-declutter.cjs"
+      ],
+      "fixture": null,
+      "policy_exemptions": []
     }
   ]
 }
