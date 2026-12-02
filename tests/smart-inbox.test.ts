@@ -135,9 +135,9 @@ describe('issue 667: Smart inbox on the box (switch wizard/smart-inbox)', { time
     await settled(base, 'And the video playback too')
     const open = (await until(() => inbox(base), r => r.length === 2)).filter(r => r.state === 'new')
     expect(open).toHaveLength(1)
-    // The contract every agent got said needs_you is a blocker only.
-    expect(control.instructions.at(-1)).toContain('a blocker only')
-    expect(control.instructions.at(-1)).toContain('confirm ask that can wait')
+    // The contract every agent got: needs_you is the one state that asks the owner; finished work is done (issue 802).
+    expect(control.instructions.at(-1)).toContain('needs_you (a blocker only')
+    expect(control.instructions.at(-1)).toContain('check (do not use it')
   })
 
   it('"let me know when it is ready": the finished result is not quiet (once), and no record is filed for it', async () => {
@@ -220,7 +220,7 @@ describe('issue 667: Smart inbox on the box (switch wizard/smart-inbox)', { time
     const rows = await sent(base)
     expect(rows.find(r => r.text.startsWith('Fix the Signal'))).toMatchObject({ outcome: 'check', state: 'needs_you' })
     expect(rows.some(r => r.notify_when_done)).toBe(false)
-    expect(control.instructions.every(text => !text.includes('a blocker only') && text.includes('own judgment is the missing piece'))).toBe(true)
+    expect(control.instructions.every(text => !text.includes('needs_you (a blocker only') && text.includes('own judgment is the missing piece:'))).toBe(true)
   })
 
   it('the Look switch is read live: turning it on needs no restart', async () => {
@@ -239,10 +239,31 @@ describe('issue 667: the contract and the stores', () => {
       expect(withSmartInbox(text, false)).toBe(text)
       const on = withSmartInbox(text, true)
       expect(on).toContain('needs_you (a blocker only')
-      expect(on).toContain('check (a confirm ask that can wait')
-      expect(on).not.toContain('own judgment is the missing piece')
+      expect(on).toContain('check (do not use it')
+      expect(on).not.toContain('own judgment is the missing piece:')
+      expect(on).toContain('never bounce it back')
       expect(on).toContain('[WIZARD_STATUS_V1]')
     }
+  })
+  // Issue 802 (James, 2 Dec 2026): no Your call on finished work that needs no answer. With Smart inbox on, the contract
+  // no longer offers check as the home for try / QA / "feels right" asks: finished verified work is done, and an answer
+  // the agent needs (a choice, taste, a real-device behaviour it could not check) is needs_you, which the list marks.
+  it('issue 802: Smart inbox on, finished work maps to done and an answer the agent needs maps to needs_you', () => {
+    for (const text of [STATUS_INSTRUCTIONS, STATUS_PROTOCOL_INSTRUCTIONS]) {
+      const on = withSmartInbox(text, true)
+      for (const gone of ['QA this', 'feels right', 'feel right', 'went through the builder, check it', 'a confirm ask that can wait', 'Use check for a live change to try', 'For check, say what changed', 'never needs_you, use check'])
+        expect(on, gone).not.toContain(gone)
+      expect(on).toContain('finished work you verified that is live is done, with no ask to try, test or confirm it')
+      expect(on).toContain('when you need the user\'s answer, use needs_you')
+      expect(on).toContain('until you hear their judgment where it is the missing piece: a choice between options, taste only they can judge (look, feel, wording), or a real-device behaviour you could not verify yourself')
+      expect(on).toContain('Finished live work is done; an answer you need from the user is needs_you.')
+      // the rest of the contract is untouched
+      expect(on).toContain('done (the request is finished and you verified it yourself')
+      expect(on).toContain('fyi (an answer, report, or update with no action)')
+    }
+    // Smart inbox off: today's contract, check ask example and all
+    expect(withSmartInbox(STATUS_INSTRUCTIONS, false)).toContain('Say if the 11 groups feel right')
+    expect(STATUS_INSTRUCTIONS).toContain('Use check for a live change to try.')
   })
   it('asksToBeTold reads whole phrases', () => {
     for (const t of ['let me know when it is ready', 'Tell me when it lands', 'ping me once the build is done', 'When it is finished, let me know', 'notify me as soon as it ships'])

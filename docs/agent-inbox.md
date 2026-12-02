@@ -100,9 +100,11 @@ The same owner switch as the shell's Smart inbox rule (wizard-ux issue 1883), re
 `WIZARD_SMART_INBOX` `1` forces it on, `0` off. With it on:
 
 - The status contract injected into every agent's runs (main, routed, heavy relay; Wizard and Own reply styles)
-  says `needs_you` is a blocker only (a decision, approval, unclear instruction or missing input; if the agent can
-  file, build or finish, it does), and `check` is the confirm kind (try it, QA it, confirm it) that waits for catch
-  me up. No agent persona changes.
+  says `needs_you` is the one state that asks the owner: a blocker (a decision, approval, unclear instruction or
+  missing input; if the agent can file, build or finish, it does) or an answer the agent really needs (a choice,
+  taste only the owner can judge, a real-device behaviour it could not check). Finished, verified, live work ends
+  `done` with no "try it" ask, and `check` is no longer offered for try / QA / confirm asks (issue 802: the thread's
+  Your call and the list's dot then agree). A leftover `check` line is still filed as below. No agent persona changes.
 - When a main-agent run ends: `check` writes one record (kind `confirm`, `filed: smart_inbox`, the ask) and the run
   is quiet. A run with no owner Sent row (a watch, a schedule, a helper result) files `done` as `result`, a final
   `fyi` as `fyi`, `check` as `confirm`, and is quiet; a `[SILENT]` answer is only quiet. The owner's first message or
