@@ -59,7 +59,7 @@ import { createSpaceFiling } from './thread-spaces.mjs'
 import { createAutoTagger, readRecentChats } from './auto-tags.mjs'
 import { createChannelsSwitch, channelOn, channelPart } from './channels-switch.mjs'
 import { replyButtonsNote } from './reply-buttons.mjs'
-import { REPLY_ACTIONS_SWITCH, createReplyActions, replyActionsNote } from './reply-actions.mjs'
+import { createReplyActions, replyActionsNote } from './reply-actions.mjs'
 import { quickLinksNote } from './quick-links.mjs'
 import { createCapabilities } from './capabilities.mjs'
 // wizard-ux issue 1437: the shell app whose skill is the generated interface manual (on for everyone).
@@ -3205,11 +3205,9 @@ function buildWizardServer(options, lifetime) {
   const interfaceManualOn = () => options.interfaceManual !== false
   // Reply buttons (wizard-ux issue 1889, reply-buttons.mjs; on for everyone, switch wizard/reply-buttons removed):
   // every main and routed run is told how to write tap-to-answer buttons and what a taps message means.
-  // Action buttons (wizard-ux issue 1973, reply-actions.mjs; switch wizard/reply-actions, off by default): a button may
-  // act on an installed app directly with no agent turn. Its run note rides with the buttons note while it is on.
-  const replyActionsSwitchOn = createChannelsSwitch({ id: REPLY_ACTIONS_SWITCH, readLook: () => pages?.read('wizard-look', 'look.json')?.text, ttlMs: options.replyActionsTtlMs ?? 3000 })
-  const replyActionsOn = () => channelPart(options.replyActions, replyActionsSwitchOn)
-  const buttonsNote = () => [replyButtonsNote(), replyActionsNote(replyActionsOn)].filter(Boolean).join('\n')
+  // Action buttons (wizard-ux issue 1973, reply-actions.mjs; on for everyone, switch wizard/reply-actions removed): a
+  // button may act on an installed app directly with no agent turn. Its run note rides with the buttons note.
+  const buttonsNote = () => [replyButtonsNote(), replyActionsNote()].join('\n')
   // New chat quick links (wizard-ux issue 1965, quick-links.mjs; on for everyone, switch wizard/new-chat-chips removed):
   // one note on every main and routed run says how to answer "What's waiting on me?" and "Plan my day".
   const quickNote = () => quickLinksNote()
@@ -8024,11 +8022,11 @@ function buildWizardServer(options, lifetime) {
         }
         return
       }
-      // Action buttons (wizard-ux issue 1973, switch wizard/reply-actions): POST /wizard/v1/reply-actions {thread, message,
+      // Action buttons (wizard-ux issue 1973, on for everyone): POST /wizard/v1/reply-actions {thread, message,
       // group, button, agent?} runs the button's app action read from the thread's own history (no agent run, no model);
-      // GET /wizard/v1/reply-actions?thread=<id>[&agent=<id>] lists the thread's saved outcomes. Owner only; off: 404.
+      // GET /wizard/v1/reply-actions?thread=<id>[&agent=<id>] lists the thread's saved outcomes. Owner only; no bridge: 404.
       if (url.pathname === '/wizard/v1/reply-actions') {
-        if (!replyActions || !replyActionsOn()) { sendJson(response, 404, { error: 'not_found' }); return }
+        if (!replyActions) { sendJson(response, 404, { error: 'not_found' }); return }
         // The main agent's threads are one store whether the shell names it ('hermes') or not ('').
         const mainless = agent => (typeof agent === 'string' && agent !== GATEWAY_MAIN_AGENT && agent !== MAIN_AGENT_ID ? agent : '')
         if (requireAccess && !await accessVerified(request, accessVerifier)) { sendJson(response, 403, { error: 'access_required' }); return }
