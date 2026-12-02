@@ -3391,6 +3391,25 @@
       ],
       "fixture": null,
       "policy_exemptions": []
+    },
+    {
+      "id": "viewer-image-zoom",
+      "description": "humanitylabs-org/wizard-os issue 1222 (switch wizard/image-zoom, off by default): zoom in and out on a picture in the shared media viewer (WosChat.viewer), whichever agent's chat or app it came from. With the switch on, a picture gets − / % / + buttons at the top; Ctrl/⌘+wheel, a trackpad pinch (WebKit gesture events too) and the + − 0 keys zoom at the pointer; pinch and double-tap zoom into the spot under the fingers, up to 8×; a zoomed picture pans only to its own edges. The viewer reads no agent, thread or route: the same code runs for main and routed threads. Switch off: the viewer is unchanged.",
+      "layer": "ux",
+      "how_to_test": "In wizard-ux run node --test tests/image-zoom.test.mjs (the real chat-kit.js zoom functions in node:vm; the per-kind case opens the same picture as a main, host-profile (/p/<profile>), container and restricted thread's media URL and requires identical zoom, buttons and pan limits, and the switch off unchanged), the browser proofs tests/qa-image-zoom.cjs (real Chromium, real chat-kit.js + chats.css, desktop and 412 px touch phone, switch on and off) and tests/qa-image-zoom-shell.cjs (the real phone shell on a synthetic box with every write refused, switch off and on through the tweak mix). Each kind's rendered MEDIA opening this viewer is the viewer-desktop-fit-keys cell (QA_GROUP=media, all four kinds). Synthetic browser evidence, not physical-device or Mac app proof.",
+      "source_refs": [
+        "wizard-ux/web/core/chat-kit.js",
+        "wizard-ux/web/core/chats.css",
+        "wizard-ux/web/tweaks/wizard/image-zoom/manifest.json"
+      ],
+      "reference_tests": [
+        "wizard-ux/tests/image-zoom.test.mjs",
+        "wizard-ux/tests/qa-image-zoom.cjs",
+        "wizard-ux/tests/qa-image-zoom-shell.cjs",
+        "qa/agent-parity/browser.mjs"
+      ],
+      "fixture": null,
+      "policy_exemptions": []
     }
   ]
 }
