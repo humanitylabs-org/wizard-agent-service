@@ -170,7 +170,8 @@ describe('reply actions: main and routed threads, no agent run', () => {
   }, 60_000)
 
   for (const kind of kinds) it(`every run carries the action buttons note, whatever an older Look file says / ${kind}`, async () => {
-    const s: any = await scene(kind, ({ root }: any) => ({ pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false }))
+    const s: any = await scene(kind, ({ root }: any) => ({ pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false,
+      agentBridge: true, bridgeWriteSkills: false, mcpToken: gatewayKey }))
     try {
       let n = 0
       const send = async (input: string) => {
@@ -184,6 +185,18 @@ describe('reply actions: main and routed threads, no agent run', () => {
       expect(await send('Look file without it')).toContain(REPLY_ACTIONS_INSTRUCTIONS)
       look(s.root, { [REPLY_ACTIONS_SWITCH]: false })
       expect(await send('an old saved off')).toContain(REPLY_ACTIONS_INSTRUCTIONS)
+    } finally { await s.close() }
+  }, 30_000)
+
+  it('with the agent bridge off (WIZARD_AGENT_BRIDGE=off) there is no action route, so no agent is told about it', async () => {
+    const s: any = await scene('main', ({ root }: any) => ({ pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false, agentBridge: false }))
+    try {
+      expect((await s.request('/api/sessions', post({ id: 'wizard_actions_nobridge', source: 'wizard-mobile', hidden: true }))).status).toBe(201)
+      expect((await s.request('/v1/runs', post({ session_id: 'wizard_actions_nobridge', input: 'hi' }))).status).toBe(202)
+      const instructions = String(runs(s).at(-1).body.instructions || '')
+      expect(instructions).not.toContain(REPLY_ACTIONS_INSTRUCTIONS)
+      expect(instructions).toContain('[WIZARD_BUTTONS_V1]')
+      expect((await s.raw('/wizard/v1/reply-actions?thread=wizard_actions_nobridge')).status).toBe(404)
     } finally { await s.close() }
   }, 30_000)
 })

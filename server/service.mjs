@@ -3206,8 +3206,9 @@ function buildWizardServer(options, lifetime) {
   // Reply buttons (wizard-ux issue 1889, reply-buttons.mjs; on for everyone, switch wizard/reply-buttons removed):
   // every main and routed run is told how to write tap-to-answer buttons and what a taps message means.
   // Action buttons (wizard-ux issue 1973, reply-actions.mjs; on for everyone, switch wizard/reply-actions removed): a
-  // button may act on an installed app directly with no agent turn. Its run note rides with the buttons note.
-  const buttonsNote = () => [replyButtonsNote(), replyActionsNote()].join('\n')
+  // button may act on an installed app directly with no agent turn. Its run note rides with the buttons note, only where
+  // the agent bridge runs (WIZARD_AGENT_BRIDGE=off has no /wizard/v1/reply-actions, so no agent is told about it).
+  const buttonsNote = () => [replyButtonsNote(), bridge ? replyActionsNote() : ''].filter(Boolean).join('\n')
   // New chat quick links (wizard-ux issue 1965, quick-links.mjs; on for everyone, switch wizard/new-chat-chips removed):
   // one note on every main and routed run says how to answer "What's waiting on me?" and "Plan my day".
   const quickNote = () => quickLinksNote()
