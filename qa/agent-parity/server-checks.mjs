@@ -2664,7 +2664,9 @@ export const serverChecks = {
     const filed = async (sessionId) => (await (await s.raw(`/wizard/v1/channels/membership?sessionId=${sessionId}&agent=${s.id}`)).json()).channel
     const alerts = (await (await s.raw('/wizard/v1/channels')).json()).channels.find(c => c.kind === 'alerts')
     assert.ok(alerts, 'a fresh install has Alerts')
-    const own = await make('Synthetic project', s.id), second = await make('Synthetic second', s.id)
+    // Automatic tags (issue 702) are on for everyone: channel names share no word with these chats, so only the rules
+    // below decide (a word like "Synthetic" in a channel name would tag every chat here by itself).
+    const own = await make('Zebra project', s.id), second = await make('Zebra second', s.id)
     const other = s.id === 'hermes' ? 'other-agent' : 'hermes', foreign = await make('FOREIGN_CHANNEL_CANARY', other)
     // The run note: channel rules and this agent's channels, never Alerts or another agent's.
     const row = s.sessions.get('wizard_parity'); row.hidden = false
@@ -2699,20 +2701,20 @@ export const serverChecks = {
     assert.equal(await filed('wizard_parity_migrated'), content.id, 'the migrated chat stays where it was')
     const r2c = await admit(s, { input: 'Synthetic owner chat about agents again' }); await finish(r2c.run_id, { channel: content.id, subject: 'Hermes' })
     assert.equal(await filed('wizard_parity'), null, 'a subject seen only on a migration-filed chat does not open the channel')
-    const r3 = await admit(s, { input: 'Synthetic owner chat once more' }); await finish(r3.run_id, { channel: own.id, subject: 'Synthetic', title: 'Synthetic post name' })
+    const r3 = await admit(s, { input: 'Synthetic owner chat once more' }); await finish(r3.run_id, { channel: own.id, subject: 'Zebra', title: 'Synthetic post name' })
     assert.equal(await filed('wizard_parity'), own.id, 'status-line channel files an unfiled chat')
     // Issue 520: the owner takes it out; the next status repeating the channel leaves it out.
     assert.equal((await s.raw('/wizard/v1/channels/membership', json('PUT', { sessionId: 'wizard_parity', channelId: null, agent: s.id }))).status, 200)
-    const r3b = await admit(s, { input: 'Synthetic owner chat taken out' }); await finish(r3b.run_id, { channel: own.id, subject: 'Synthetic' })
+    const r3b = await admit(s, { input: 'Synthetic owner chat taken out' }); await finish(r3b.run_id, { channel: own.id, subject: 'Zebra' })
     assert.equal(await filed('wizard_parity'), null, 'a chat the owner took out is never re-filed')
     // Never a move: the owner refiles it, and a later status naming another channel changes nothing.
     assert.equal((await s.raw('/wizard/v1/channels/membership', json('PUT', { sessionId: 'wizard_parity', channelId: second.id }))).status, 200)
-    const r4 = await admit(s, { input: 'Synthetic owner chat moved' }); await finish(r4.run_id, { channel: own.id, subject: 'Synthetic' })
+    const r4 = await admit(s, { input: 'Synthetic owner chat moved' }); await finish(r4.run_id, { channel: own.id, subject: 'Zebra' })
     assert.equal(await filed('wizard_parity'), second.id, 'an owner-filed chat is never moved')
     // `space` stays an alias for one release.
     assert.equal((await s.request('/api/sessions', post({ id: 'wizard_parity_alias', source: 'wizard-mobile' }))).status, 201)
     const r5 = await s.request('/v1/runs', post({ session_id: 'wizard_parity_alias', input: 'Synthetic alias chat' })); assert.equal(r5.status, 202)
-    await finish((await r5.json()).run_id, { space: own.id, subject: 'Synthetic' })
+    await finish((await r5.json()).run_id, { space: own.id, subject: 'Zebra' })
     assert.equal(await filed('wizard_parity_alias'), own.id, 'space is an alias of channel')
     // Scheduled chats: a new chat goes to its job's channel, else Alerts (main) or stays unfiled (routed agents);
     // a job posting into an existing thread never files it; the status line cannot file a scheduled chat.
