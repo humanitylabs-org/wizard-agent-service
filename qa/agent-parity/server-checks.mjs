@@ -2467,7 +2467,7 @@ export const serverChecks = {
     const back = await listed(x => x.tags?.[0] === wizardos.id)
     assert.deepEqual([back?.channel, back?.tags?.[0]], [wizardos.id, wizardos.id], `${s.kind}: rows keep carrying tags, primary first`)
   },
-  // Issue 702: automatic chat tags (switch wizard/auto-tags, off by default) through each runtime's real Service route.
+  // Issue 702: automatic chat tags (on for everyone; switch wizard/auto-tags removed) through each runtime's real Service route.
   'chats-auto-tags': async s => {
     const json = (method, body) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
     const look = on => { const dir = join(s.root, 'Pages', 'wizard-look'); mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'look.json'), JSON.stringify({ version: 1, skin: null, tweaks: { 'wizard/auto-tags': { on, at: Date.now() } } })) }
@@ -2488,14 +2488,8 @@ export const serverChecks = {
     }
     const content = await make('Synthetic Content'), reports = await make('Synthetic Reports')
     const roundup = 'wizard_1795700000001_aaaaaaaaaaaa', factCheck = 'wizard_1795700000002_aaaaaaaaaaaa', other = 'wizard_1795700000003_aaaaaaaaaaaa'
-    // Off (no Look file): nothing changes. No covers route, no flag on the list, the agent's refused hint still tags nothing.
-    assert.equal((await s.raw(`/wizard/v1/channels/covers?id=${content.id}`)).status, 404, `${s.kind}: no covers route while off`)
-    assert.equal((await (await s.raw('/wizard/v1/channels')).json()).autoTags, undefined, `${s.kind}: the list says nothing while off`)
-    await chat(roundup, 'Synthetic clips roundup', 'Give me a roundup of the synthetic clips', { channel: reports.id, subject: 'Content' })
-    assert.ok(!sent(s).instructions.includes('the Service tags each chat itself'), `${s.kind}: no tag note while off`)
-    assert.deepEqual(await settle(roundup, t => t.length > 0), [], `${s.kind}: off, the refused hint tags nothing`)
-    // On: the owner's covers decide, the roundup gets Content and its report kind, a refused hint is logged and told.
-    look(true)
+    // No Look file needed: the owner's covers decide, the roundup gets Content and its report kind, a refused hint is
+    // logged and told.
     assert.equal((await (await s.raw('/wizard/v1/channels')).json()).autoTags, true, `${s.kind}: the list says auto tags are on`)
     const put = await s.raw('/wizard/v1/channels/covers', json('PUT', { id: content.id, covers: ['clips', 'fact check'] }))
     assert.equal(put.status, 200); assert.deepEqual((await put.json()).covers, ['clips', 'fact check'])
@@ -2537,12 +2531,12 @@ export const serverChecks = {
     await s.raw('/wizard/v1/channels/covers', json('PUT', { id: content.id, covers: ['clips', 'fence'] }))
     await chat(other, 'Synthetic garden fence', 'Paint the synthetic fence', { subject: 'Home' })
     assert.ok((await settle(other, t => t.includes(content.id))).includes(content.id), `${s.kind}: the edited covers tag the fence chat`)
-    // Off again: the routes go away and a new chat is not tagged.
+    // An old off value left in the Look file is ignored: the routes stay and a new chat is still tagged.
     look(false)
-    assert.equal((await s.raw(`/wizard/v1/channels/covers?id=${content.id}`)).status, 404, `${s.kind}: covers route gone when off`)
+    assert.equal((await s.raw(`/wizard/v1/channels/covers?id=${content.id}`)).status, 200, `${s.kind}: covers route stays with an old off value`)
     const late = 'wizard_1795700000004_aaaaaaaaaaaa'
     await chat(late, 'Synthetic clips batch', 'More synthetic clips', { subject: 'Content' })
-    assert.deepEqual(await settle(late, t => t.length > 0), [], `${s.kind}: off again, nothing is tagged`)
+    assert.ok((await settle(late, t => t.includes(content.id))).includes(content.id), `${s.kind}: an old off value changes nothing`)
   },
   'chats-channels-switch': async s => {
     const json = (method, body) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })

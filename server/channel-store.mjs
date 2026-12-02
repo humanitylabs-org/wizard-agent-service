@@ -160,7 +160,7 @@ export function createChannelStore(path, { now = () => new Date().toISOString() 
     forgetRemoved: q('DELETE FROM tag_removed WHERE agent=? AND session_id=?'),
     removeChannelRemoved: q('DELETE FROM tag_removed WHERE channel_id=?'),
     copyTags: q("INSERT OR IGNORE INTO tags(agent,session_id,channel_id,tagged_at,tagged_by) SELECT agent, session_id, channel_id, filed_at, filed_by FROM membership"),
-    // Covers (issue 702, switch wizard/auto-tags): what each channel is about, in plain words. `owner` entries are the
+    // Covers (issue 702, on for everyone): what each channel is about, in plain words. `owner` entries are the
     // owner's own list, `seed` what the Service put there first (name, learned subjects, kinds), `learned` what the
     // owner's own tag adds taught; `negative` rows are what his removals taught (never this kind of chat).
     covers: q('SELECT phrase, source, negative FROM channel_covers WHERE channel_id=? ORDER BY negative, CASE source WHEN \'learned\' THEN 1 ELSE 0 END, at, rowid'),
