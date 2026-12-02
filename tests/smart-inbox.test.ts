@@ -136,7 +136,7 @@ describe('issue 667: Smart inbox on the box (switch wizard/smart-inbox)', { time
     const open = (await until(() => inbox(base), r => r.length === 2)).filter(r => r.state === 'new')
     expect(open).toHaveLength(1)
     // The contract every agent got: needs_you is the one state that asks the owner; finished work is done (issue 802).
-    expect(control.instructions.at(-1)).toContain('needs_you (only when you need the user\'s answer')
+    expect(control.instructions.at(-1)).toContain('needs_you (a blocker only')
     expect(control.instructions.at(-1)).toContain('check (do not use it')
   })
 
@@ -220,7 +220,7 @@ describe('issue 667: Smart inbox on the box (switch wizard/smart-inbox)', { time
     const rows = await sent(base)
     expect(rows.find(r => r.text.startsWith('Fix the Signal'))).toMatchObject({ outcome: 'check', state: 'needs_you' })
     expect(rows.some(r => r.notify_when_done)).toBe(false)
-    expect(control.instructions.every(text => !text.includes('needs_you (only when you need the user\'s answer') && text.includes('own judgment is the missing piece:'))).toBe(true)
+    expect(control.instructions.every(text => !text.includes('needs_you (a blocker only') && text.includes('own judgment is the missing piece:'))).toBe(true)
   })
 
   it('the Look switch is read live: turning it on needs no restart', async () => {
@@ -238,9 +238,10 @@ describe('issue 667: the contract and the stores', () => {
     for (const text of [STATUS_INSTRUCTIONS, STATUS_PROTOCOL_INSTRUCTIONS]) {
       expect(withSmartInbox(text, false)).toBe(text)
       const on = withSmartInbox(text, true)
-      expect(on).toContain('needs_you (only when you need the user\'s answer')
+      expect(on).toContain('needs_you (a blocker only')
       expect(on).toContain('check (do not use it')
       expect(on).not.toContain('own judgment is the missing piece:')
+      expect(on).toContain('never bounce it back')
       expect(on).toContain('[WIZARD_STATUS_V1]')
     }
   })
@@ -254,7 +255,7 @@ describe('issue 667: the contract and the stores', () => {
         expect(on, gone).not.toContain(gone)
       expect(on).toContain('finished work you verified that is live is done, with no ask to try, test or confirm it')
       expect(on).toContain('when you need the user\'s answer, use needs_you')
-      expect(on).toContain('a choice between options, taste only they can judge (look, feel, wording), or a real-device behaviour you could not verify yourself')
+      expect(on).toContain('until you hear their judgment where it is the missing piece: a choice between options, taste only they can judge (look, feel, wording), or a real-device behaviour you could not verify yourself')
       expect(on).toContain('Finished live work is done; an answer you need from the user is needs_you.')
       // the rest of the contract is untouched
       expect(on).toContain('done (the request is finished and you verified it yourself')
