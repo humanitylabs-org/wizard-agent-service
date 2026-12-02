@@ -183,9 +183,8 @@ gone). Without a channel store `/wizard/v1/channels/tags` is a 404, like every c
 
 ## Automatic tags (issue 702)
 
-Off by default: the owner's `wizard/auto-tags` switch in the Look file (option `autoTags`, env `WIZARD_AUTO_TAGS`: `1`
-on, `0` off, unset follows the switch). Needs the channel store. Off, nothing below runs: no covers route, no tag note,
-the status-line `channel` works exactly as in phase 3 and Tags. Code: `server/auto-tags.mjs`.
+On for everyone wherever Tags are (the channel store); the `wizard/auto-tags` switch and env `WIZARD_AUTO_TAGS` were
+removed, and an old value for it in the Look file is ignored. Code: `server/auto-tags.mjs`.
 
 - **Covers.** Each channel has a list of plain words or phrases (`clips`, `Clips Pipeline`, `fact check`) and kind
   entries (`kind: question | lookup | evaluation | digest | report | reminder | todo`) in `channels.sqlite`
@@ -212,7 +211,7 @@ the status-line `channel` works exactly as in phase 3 and Tags. Code: `server/au
 - **Agent route.** `PATCH /wizard/hermes/api/sessions/<id>` (and a routed agent's own path) with `{"tags": [ids or
   names]}` adds those tags: 200 with `{tags, added, refused}`, 409 when every one was refused (a removed tag says
   `the owner removed this tag`). Other fields in the same PATCH still go to Hermes.
-- **Passes.** Every 10 minutes the Service checks whether today's pass ran: the first time it is on, a one-time
+- **Passes.** Every 10 minutes the Service checks whether today's pass ran: the first time, a one-time
   backfill over the main agent's chats of the last 30 days; after that, once a day, the chats of the last 7 days that
   carry no tag. Chats still untagged are listed once in the main agent's next run note for its sweep.
   `GET /wizard/v1/channels/auto-tags` shows the passes and that list; `POST` runs the pass now.

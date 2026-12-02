@@ -56,7 +56,7 @@ import { createChannelStore, channelRequest, fixedChannelKind, fixedChannelThrea
 import { dayOf, mintDailyThreadId, dailyTitle, openerOf, dailyRunNote, validDay, DAYS_PAGE, DAYS_PAGE_MAX } from './daily-channel.mjs'
 import { readWithChannels, putWithChannels, patchWithChannels, spacesForMigration } from './channel-spaces.mjs'
 import { createSpaceFiling } from './thread-spaces.mjs'
-import { AUTO_TAGS_SWITCH, createAutoTagger, readRecentChats } from './auto-tags.mjs'
+import { createAutoTagger, readRecentChats } from './auto-tags.mjs'
 import { createChannelsSwitch, channelOn, channelPart } from './channels-switch.mjs'
 import { replyButtonsNote } from './reply-buttons.mjs'
 import { REPLY_ACTIONS_SWITCH, createReplyActions, replyActionsNote } from './reply-actions.mjs'
@@ -3561,11 +3561,9 @@ function buildWizardServer(options, lifetime) {
     if (!spaceFilings.has(key)) spaceFilings.set(key, createSpaceFiling(resolve(bridgeOsHome || wizardOsHome(), 'ui-preferences.json'), store, { agentFiling, scheduledThread, tags }))
     return spaceFilings.get(key)
   }
-  // Automatic tags (issue 702, auto-tags.mjs): the owner's `wizard/auto-tags` switch in the Look file, off by default;
-  // option autoTags (env WIZARD_AUTO_TAGS, '1' on / '0' off) wins. Needs the channel store (and so Tags). On, the
+  // Automatic tags (issue 702, auto-tags.mjs; on for everyone wherever Tags are, switch wizard/auto-tags removed): the
   // Service tags every chat from what it is about against each channel's covers; the agent's channel is a hint.
-  const autoTagsSwitchOn = createChannelsSwitch({ id: AUTO_TAGS_SWITCH, readLook: () => pages?.read('wizard-look', 'look.json')?.text, ttlMs: options.autoTagsTtlMs ?? 3000 })
-  const autoTagsOn = () => channelPart(options.autoTags, autoTagsSwitchOn) && channelTagsOn()
+  const autoTagsOn = () => channelTagsOn()
   const autoTagger = createAutoTagger({
     store: () => channelStoreNow(), on: autoTagsOn, scheduled: (agent, thread) => scheduledThread(agent, thread),
     firstMessage: (agent, thread) => agent === MAIN_AGENT_ID && hermesStatePath ? readHermesFirstRequests(hermesStatePath, [thread], { max: 400 }).get(thread) || '' : '',

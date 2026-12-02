@@ -1,4 +1,4 @@
-// Automatic chat tags (issue 702, switch wizard/auto-tags, off by default): the Service decides each chat's channel
+// Automatic chat tags (issue 702, on for everyone; switch wizard/auto-tags removed): the Service decides each chat's channel
 // tags from what the chat is about, not only from the agent's status-line `channel`.
 //
 // Each channel has a "covers" list (channel-store.mjs `channel_covers`): plain words or phrases ("clips", "TSR",
@@ -15,7 +15,6 @@ import { parseStatus } from './thread-status.mjs'
 import { DatabaseSync } from 'node:sqlite'
 import { existsSync } from 'node:fs'
 
-export const AUTO_TAGS_SWITCH = 'wizard/auto-tags'
 export const REPORT_KINDS = ['question', 'lookup', 'evaluation', 'digest', 'report']
 export const REMINDER_KINDS = ['reminder', 'todo']
 // The private model's answer must be at least this sure before a tag goes on.
