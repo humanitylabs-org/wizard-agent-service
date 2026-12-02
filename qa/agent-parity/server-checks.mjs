@@ -1107,8 +1107,9 @@ export const serverChecks = {
   // Issue 549: the agent inbox. One record per background task, captured as running before its worker starts and
   // updated from every finished run on its thread (status line, no status line, a killed worker), through each
   // runtime's real Service routes; the record survives a restart.
-  // Issue 667 (Smart inbox, switch wizard/smart-inbox in the Look file): every agent's injected contract makes needs_you a
-  // blocker only and check the confirm kind. On the main agent (the Sent log's agent) a run ending check is one
+  // Issue 667 (Smart inbox, switch wizard/smart-inbox in the Look file): every agent's injected contract makes needs_you
+  // the one state that asks the owner and, since issue 802, never offers check for try / QA / "feels right" asks
+  // (finished verified work is done). On the main agent (the Sent log's agent) a run ending check is one
   // agent-inbox record (kind confirm) and the list row goes quiet; a blocker never does. Routed agents get the same
   // contract and keep their lists as today. Switch off: today's contract, no record, no quiet mark.
   'smart-inbox': async s => {
@@ -1130,14 +1131,15 @@ export const serverChecks = {
     look(false)
     let run = await admit(s, { input: 'Synthetic first message: plan the week' })
     assert.ok(String(sent(s).instructions).includes('own judgment is the missing piece'), `${s.kind}: switch off keeps today's contract`)
-    assert.ok(!String(sent(s).instructions).includes('needs_you (a blocker only'), `${s.kind}: switch off, no Smart inbox wording`)
+    assert.ok(!String(sent(s).instructions).includes('needs_you (only when you need the user\'s answer'), `${s.kind}: switch off, no Smart inbox wording`)
     await finish(run.run_id, line({ state: 'check', ask: 'Synthetic fix is live. Say if it looks right' }))
     await new Promise(r => setTimeout(r, 150))
     assert.deepEqual(await records(), [], `${s.kind}: switch off files nothing`)
     look(true)
     run = await admit(s, { input: 'Synthetic second message: fix the names through the builder' })
-    assert.ok(String(sent(s).instructions).includes('needs_you (a blocker only'), `${s.kind}: every agent's contract says needs_you is a blocker only`)
-    assert.ok(String(sent(s).instructions).includes('check (a confirm ask that can wait'), `${s.kind}: and check is the confirm kind`)
+    assert.ok(String(sent(s).instructions).includes('needs_you (only when you need the user\'s answer'), `${s.kind}: every agent's contract says needs_you is the one state that asks the owner`)
+    assert.ok(String(sent(s).instructions).includes('check (do not use it: finished work you verified that is live is done'), `${s.kind}: and finished work is done, not a check (issue 802)`)
+    for (const gone of ['QA this', 'feels right', 'feel right', 'Use check for a live change to try']) assert.ok(!String(sent(s).instructions).includes(gone), `${s.kind}: Smart inbox contract has no "${gone}" check ask (issue 802)`)
     await finish(run.run_id, line({ state: 'check', ask: 'Synthetic names fix is live. Say if it looks right' }))
     if (s.kind === 'main') {
       const filed = await until(async () => (await records())[0], 'a confirm ask is one agent-inbox record')
