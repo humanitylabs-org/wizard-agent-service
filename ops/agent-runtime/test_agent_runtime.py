@@ -730,6 +730,83 @@ class RuntipiFirstInstallTest(unittest.TestCase):
         self.assertEqual(order, ['install','override','stop'])
 
 
+class PrepareAheadTest(unittest.TestCase):
+    """Issue 809: POST /prepare pulls and keeps what a first Tinfoil agent needs before the owner connects the key."""
+
+    def post(self, port, path, body, token="t" * 32):
+        import http.client
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        data = json.dumps(body).encode()
+        conn.request("POST", path, body=data, headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json",
+                                                       "Content-Length": str(len(data))})
+        r = conn.getresponse()
+        out = (r.status, json.loads(r.read() or b"{}"))
+        conn.close()
+        return out
+
+    def test_runtipi_prepare_pulls_the_hermes_and_proxy_images_once_and_keeps_them(self):
+        driver = object.__new__(ar.RuntipiDriver)
+        driver.image, driver.proxy_image = "ghcr.io/x/hermes-agent:1", "ghcr.io/tinfoilsh/tinfoil-proxy:0.2.3"
+        calls, have, keepers = [], set(), set()
+
+        def fake_docker(args, timeout=900, check=True, **kw):
+            calls.append(args[:2])
+            if args[:2] == ["image", "inspect"]:
+                return subprocess.CompletedProcess(args, 0 if args[2] in have else 1, "", "")
+            if args[0] == "pull":
+                have.add(args[-1])
+            if args[0] == "ps":
+                name = args[-1].split("^")[1].rstrip("$")
+                return subprocess.CompletedProcess(args, 0, name if name in keepers else "", "")
+            if args[0] == "create":
+                keepers.add(args[2])
+            return subprocess.CompletedProcess(args, 0, "", "")
+        with mock.patch.object(ar, "docker", fake_docker):
+            result = driver.prepare("tinfoil")
+            self.assertEqual(result, {"ok": True, "images": [driver.image, driver.proxy_image]})
+            self.assertEqual(have, {driver.image, driver.proxy_image})
+            self.assertEqual(keepers, {"wizard-agent-image-hermes-agent-1", "wizard-agent-image-tinfoil-proxy-0-2-3"})
+            calls.clear()
+            driver.prepare("tinfoil")   # a second prepare (or the apply after it) downloads nothing
+            self.assertNotIn(["pull", "-q"], calls)
+            self.assertFalse([c for c in calls if c[0] == "create"])
+
+    def test_the_route_needs_the_token_and_a_known_provider_and_takes_no_agent_lock(self):
+        import threading
+
+        class Driver:
+            def __init__(self):
+                self.asked = []
+
+            def prepare(self, provider):
+                self.asked.append(provider)
+                return {"ok": True, "images": ["a"]}
+        driver = Driver()
+        server, where = ar.serve(0, None, ar.make_handler("t" * 32, ar.Agents(Path("/nonexistent"), None), driver))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        port = server.server_address[1]
+        try:
+            self.assertEqual(self.post(port, "/prepare", {"provider": "tinfoil"}, token="w" * 32)[0], 401)
+            self.assertEqual(self.post(port, "/prepare", {"provider": "anthropic"}), (400, {"error": "invalid_payload"}))
+            self.assertEqual(self.post(port, "/prepare", ["tinfoil"]), (400, {"error": "invalid_payload"}))
+            with ar.LOCK:   # an agent's apply holding the lifecycle lock never holds up a prepare
+                self.assertEqual(self.post(port, "/prepare", {"provider": "tinfoil"}), (200, {"ok": True, "images": ["a"]}))
+            self.assertEqual(driver.asked, ["tinfoil"])
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_a_driver_without_prepare_answers_nothing_to_do(self):
+        import threading
+        server, _ = ar.serve(0, None, ar.make_handler("t" * 32, ar.Agents(Path("/nonexistent"), None), object()))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            self.assertEqual(self.post(server.server_address[1], "/prepare", {"provider": "tinfoil"}), (200, {"ok": True, "images": []}))
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
 class RuntipiOverrideMergeTest(unittest.TestCase):
     """Issue 582: a fresh agent's override already holds wam's YAML network block; merge into it, never replace it."""
 

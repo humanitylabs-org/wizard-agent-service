@@ -71,6 +71,10 @@ SANDBOX_POOL = ipaddress.ip_network("10.251.0.0/16")
 LOCK = threading.Lock()   # the Runtipi/compose drivers: one lifecycle action at a time (they patch shared module state)
 _AGENT_LOCKS: dict = {}
 _AGENT_LOCKS_GUARD = threading.Lock()
+# Image pulls and their keeper containers (RuntipiDriver._ensure_images): a prepare ahead of the first agent (issue 809)
+# and that agent's apply may run together; one at a time, so both never create the same keeper.
+IMAGES_LOCK = threading.Lock()
+PREPARE_PROVIDERS = ("tinfoil",)
 
 
 def agent_lock(agent_id: str) -> threading.Lock:
@@ -890,14 +894,23 @@ class RuntipiDriver:
         """Runtipi's install runs `compose down --rmi all` before `up`, which deletes the agent images (4 GB for
         Hermes) and then fails `up` on a box that can't pull them in time. Pull them here once and pin each with a
         stopped keeper container, so the install can never remove them (an image in use by a container is kept)."""
-        for image in self._images(agent):
-            if docker(["image", "inspect", image], timeout=60, check=False).returncode:
-                docker(["pull", "-q", image], timeout=1800)
-            keeper = "wizard-agent-image-" + re.sub(r"[^a-z0-9]+", "-", image.rsplit("/", 1)[-1].lower()).strip("-")
-            found = docker(["ps", "-aq", "--filter", f"name=^{keeper}$"], timeout=60, check=False).stdout.split()
-            if not found:
-                docker(["create", "--name", keeper, "--label", "wizard-os.agent-image-keeper=1", "--entrypoint", "true", image],
-                       timeout=120)
+        with IMAGES_LOCK:
+            for image in self._images(agent):
+                if docker(["image", "inspect", image], timeout=60, check=False).returncode:
+                    docker(["pull", "-q", image], timeout=1800)
+                keeper = "wizard-agent-image-" + re.sub(r"[^a-z0-9]+", "-", image.rsplit("/", 1)[-1].lower()).strip("-")
+                found = docker(["ps", "-aq", "--filter", f"name=^{keeper}$"], timeout=60, check=False).stdout.split()
+                if not found:
+                    docker(["create", "--name", keeper, "--label", "wizard-os.agent-image-keeper=1", "--entrypoint", "true", image],
+                           timeout=120)
+
+    def prepare(self, provider: str) -> dict:
+        """Issue 809: everything an agent on `provider` needs that doesn't need its key, fetched before the owner
+        connects it (the Hermes image and, for Tinfoil, the proxy image, each kept by its keeper container), so the
+        first apply no longer downloads anything."""
+        stand_in = {"model": {"provider": provider}}
+        self._ensure_images(stand_in)
+        return {"ok": True, "images": self._images(stand_in)}
 
     def _install(self, agent: dict) -> dict:
         self._ensure_images(agent)
@@ -1864,6 +1877,30 @@ def make_handler(token: str, agents: Agents, driver, main_container: str = "", r
             self.close_connection = True
             self._json(code, result)
 
+        def _prepare(self):
+            """POST /prepare {"provider": "tinfoil"} (issue 809): pull what a first agent on that provider needs before
+            it exists. Not a lifecycle action: it takes no agent lock, so it never holds up another agent's apply."""
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                payload = json.loads(self.rfile.read(length) or b"{}") if 0 <= length <= 4096 else None
+            except ValueError:
+                payload = None
+            provider = payload.get("provider") if isinstance(payload, dict) else None
+            if provider not in PREPARE_PROVIDERS:
+                self._json(400, {"error": "invalid_payload"})
+                return
+            prepare = getattr(driver, "prepare", None)
+            if prepare is None:
+                self._json(200, {"ok": True, "images": []})
+                return
+            try:
+                self._json(200, prepare(provider))
+            except RuntimeFailure as error:
+                self._json(error.status, {"error": error.code})
+            except Exception as error:  # noqa: BLE001
+                sys.stderr.write(f"[agent-runtime] prepare {provider} failed: {type(error).__name__}\n")
+                self._json(502, {"error": "prepare_failed"})
+
         def do_GET(self):  # noqa: N802
             if self.path == "/healthz":
                 self._json(200, {"ok": True})
@@ -1874,6 +1911,9 @@ def make_handler(token: str, agents: Agents, driver, main_container: str = "", r
             auth = self.headers.get("Authorization", "")
             if not hmac.compare_digest(auth.encode(), f"Bearer {token}".encode()):
                 self._json(401, {"error": "unauthorized"})
+                return
+            if self.path == "/prepare":
+                self._prepare()
                 return
             m = re.fullmatch(r"/agents/([a-z][a-z0-9-]{0,30})/(apply|start|stop|deliver|place|place-stream|fetch|inspect|census|incognito/start|incognito/stop|incognito/lease)", self.path)
             if not m:
