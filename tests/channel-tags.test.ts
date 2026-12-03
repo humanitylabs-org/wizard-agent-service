@@ -138,19 +138,24 @@ describe('tag store', () => {
 
 describe('agent filing with Tags on', () => {
   const status = (channel: string) => ({ state: 'done', ask: 'x', channel, subject: 'WizardOS' })
-  it('the status line adds a tag to a filed chat, and the run note says so', () => {
+  it('the status line gives an untagged chat its one main tag, never a second one (issue 803), and the run note says so', () => {
     const { d, store, a, b } = setup()
     const filing = createSpaceFiling(join(d, 'ui-preferences.json'), store, { agentFiling: true, tags: true })
     store.addTag({ sessionId: 't1', channelId: a.id })
-    expect(filing.apply('hermes', 't1', status(b.id))).toBe(true)
-    expect(store.tagsOf('hermes', 't1')).toEqual([a.id, b.id])
-    expect(store.channelOf('hermes', 't1')).toBe(a.id)
-    expect(filing.runNote('hermes')).toContain(TAG_INSTRUCTIONS)
-    // The owner removed it: the next status line does not put it back.
-    store.removeTag({ sessionId: 't1', channelId: b.id })
+    // Already tagged by the owner: the agent's channel adds nothing next to it.
     expect(filing.apply('hermes', 't1', status(b.id))).toBe(false)
     expect(store.tagsOf('hermes', 't1')).toEqual([a.id])
+    expect(filing.runNote('hermes')).toContain(TAG_INSTRUCTIONS)
+    expect(TAG_INSTRUCTIONS).toContain('only the owner adds a second one')
+    // An untagged chat gets its main tag from the status line.
+    expect(filing.apply('hermes', 't2', status(b.id))).toBe(true)
+    expect(store.tagsOf('hermes', 't2')).toEqual([b.id])
+    // The owner removed it: the next status line does not put it back.
+    store.removeTag({ sessionId: 't2', channelId: b.id })
+    expect(filing.apply('hermes', 't2', status(b.id))).toBe(false)
+    expect(store.tagsOf('hermes', 't2')).toEqual([])
   })
+
   it('without tags (the store could not copy them) a filed chat stays where it is', () => {
     const { d, store, a, b } = setup()
     const filing = createSpaceFiling(join(d, 'ui-preferences.json'), store, { agentFiling: true })
