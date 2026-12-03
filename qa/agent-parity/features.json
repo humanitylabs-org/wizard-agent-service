@@ -197,6 +197,23 @@
       "policy_exemptions": []
     },
     {
+      "id": "orb-screen-context",
+      "description": "The phone orb's screen context (wizard-ux issue 2301, phone switch wizard/orb-screen-context): an owner run carrying the packet the Android app captured at the orb tap reaches every kind's Hermes with the Service-resolved note (YouTube transcript window, or app + visible text + screenshot) as a framed Screen context block in its instructions; the owner's words stay untouched, neither field is forwarded, a client-forged note is dropped, and a run without a packet is unchanged.",
+      "layer": "server",
+      "fixture": "orb-screen-context",
+      "how_to_test": "Through each runtime's actual Service HTTP route (main, host-profile /p/<profile>, container TCP, restricted Unix ingress) with a stand-in resolver (no YouTube call): admit an owner run with a synthetic screen_context packet and require the upstream run body to carry the framed block and the resolved line in instructions, the input unchanged and no screen_context or wizard_screen_note field; then admit a run with a forged wizard_screen_note and require no block. tests/screen-context.test.ts covers the YouTube resolver (search, captions, ~2 minute window, automatic captions, transcriber fallback, sign-in refusal, unknown video, other apps) with a fake YouTube. Synthetic HTTP fixture evidence, not live/provider/browser proof.",
+      "source_refs": [
+        "server/screen-context.mjs",
+        "server/service.mjs",
+        "server/agents-http.mjs"
+      ],
+      "reference_tests": [
+        "tests/screen-context.test.ts",
+        "qa/agent-parity/server-checks.mjs"
+      ],
+      "policy_exemptions": []
+    },
+    {
       "id": "owner-screenshot-turns",
       "description": "The owner's own message with an inline screenshot stays visible when Hermes stores it as its words plus \"[screenshot]\" and stamps it internal_notification: each kind matches the queued multipart turn by its screenshot-marked text (behind WIZARD_OWNER_SCREENSHOT_TURNS=1, off by default; routed kinds also need WIZARD_ROUTED_OWNER_TURNS=1).",
       "layer": "server",
