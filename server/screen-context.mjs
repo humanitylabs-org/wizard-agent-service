@@ -218,7 +218,8 @@ export async function findYouTubeVideo(media, fetchImpl, signal) {
   const fits = (v) => {
     if (!sameTitle(v.title, media.title)) return false
     const lengthFits = media.duration_ms > 0 && v.lengthMs > 0 && Math.abs(media.duration_ms - v.lengthMs) <= 3000
-    return !media.artist || sameChannel(v.author, media.artist) || lengthFits
+    // A same-title video also needs its channel or its length to match; title alone only when neither is known.
+    return (Boolean(media.artist) && sameChannel(v.author, media.artist)) || lengthFits || (!media.artist && !(media.duration_ms > 0))
   }
   return results.find(fits) ?? null
 }
@@ -279,11 +280,17 @@ export function createScreenContextResolver({ fetchImpl = fetch, transcribeAudio
     try { player = await youTubePlayer(video.id, fetchImpl, signal) } catch (error) { log(`youtube player failed: ${error?.message ?? error}`) }
     if (player?.status === 'OK') video = { ...video, ...player, title: player.title || video.title, author: player.author || video.author, lengthMs: player.lengthMs > 0 ? player.lengthMs : video.lengthMs }
     else { log(`youtube player for ${video.id}: ${player?.status || 'no answer'}`); video = { ...video, description: video.snippet, tracks: [], audio: [] } }
-    const position = media.position_ms >= 0 ? media.position_ms : 0
-    lines.push(`Video: "${video.title}" by ${video.author}${video.lengthMs > 0 ? `, ${clock(video.lengthMs)} long` : ''}, https://www.youtube.com/watch?v=${video.id}&t=${Math.floor(position / 1000)}s`)
+    const known = media.position_ms >= 0
+    const position = known ? media.position_ms : 0
+    lines.push(`Video: "${video.title}" by ${video.author}${video.lengthMs > 0 ? `, ${clock(video.lengthMs)} long` : ''}, https://www.youtube.com/watch?v=${video.id}${known ? `&t=${Math.floor(position / 1000)}s` : ''}`)
     const about = aboutVideo(video.description)
     if (about.summary) lines.push(`About the video (its own description): ${about.summary}`)
     if (about.chapters.length) lines.push(`Chapters: ${about.chapters.join(' · ')}`)
+    if (!known) {
+      // Where in the video is unknown: no stretch of transcript stands in for it (never the opening by default).
+      lines.push("The phone didn't say where in the video the owner was. Answer from the title and description, and ask which part they mean if it matters.")
+      return { note: lines.join('\n'), fileIds: [], kind: 'youtube', videoId: video.id }
+    }
     let heard = phone ? transcriptWindow(phone.cues, position) : []
     let how = heard.length ? (phone.captions === 'asr' ? "YouTube's automatic captions, fetched by the phone" : 'captions, fetched by the phone') : ''
     const track = heard.length ? null : pickTrack(video.tracks)

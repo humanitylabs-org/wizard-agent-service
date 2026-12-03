@@ -150,6 +150,21 @@ describe('resolver', () => {
     expect(r.note).toContain('Visible on screen: Subscribe · 2.1M views')
   })
 
+  it('no channel but a known length: a same-title video of another length is not it', async () => {
+    const fetchImpl = fakeYouTube({ player: 'ok', search: [{ id: 'bbbbbbbbbbb', title: TITLE, owner: 'Reuploads', len: '9:00' }] }) as any
+    expect((await createScreenContextResolver({ fetchImpl })(parseScreenPacket(packet({ media: { ...packet().media, artist: '' } }))!)).kind).toBe('unsure')
+    const right = createScreenContextResolver({ fetchImpl: fakeYouTube({ player: 'ok' }) as any })
+    expect((await right(parseScreenPacket(packet({ media: { ...packet().media, artist: '' } }))!)).kind).toBe('youtube')
+  })
+
+  it('unknown playback position: no transcript stretch stands in for it', async () => {
+    const r = await createScreenContextResolver({ fetchImpl: fakeYouTube({ player: 'ok' }) as any })(parseScreenPacket(packet({ media: { ...packet().media, position_ms: -1 } }))!)
+    expect(r.kind).toBe('youtube')
+    expect(r.note).not.toContain('line at 0:00')
+    expect(r.note).not.toContain('&t=')
+    expect(r.note).toContain("didn't say where in the video")
+  })
+
   it('search unreachable: the same unsure fallback, never a thrown turn', async () => {
     const r = await createScreenContextResolver({ fetchImpl: (async () => { throw new Error('offline') }) as any })(parseScreenPacket(packet())!)
     expect(r.kind).toBe('unsure')
