@@ -91,6 +91,14 @@ function foldShape(record) {
   return { route: JSON.stringify(rest), value, input }
 }
 
+// A kept owner turn's words, plus its fold (issue 804): body, and foldBody / mergedInto when it took part in one.
+function ledgerFold(row) {
+  const kept = parseJson(row.body, null)
+  if (!kept || typeof kept !== 'object' || (kept.fold_input === undefined && !kept.merged_into)) return { body: row.body }
+  return { body: JSON.stringify({ input: kept.input }), ...(kept.fold_input !== undefined ? { foldBody: JSON.stringify({ input: kept.fold_input }) } : {}),
+    ...(typeof kept.merged_into === 'string' && kept.merged_into ? { mergedInto: kept.merged_into } : {}) }
+}
+
 const foldParts = input => typeof input === 'string' ? [{ type: 'text', text: input }]
   : typeof input.content === 'string' ? [{ type: 'text', text: input.content }] : input.content
 
@@ -606,7 +614,7 @@ export class DurableRunQueue {
     if (!this.keepOwnerTurns) return live
     const kept = this.database.prepare(`SELECT * FROM wizard_owner_turn_ledger WHERE runtime = ? AND session_id = ?
       ORDER BY created_at, public_run_id`).all(runtime, sessionId).map((row) => ({
-      publicRunId: row.public_run_id, runtime: row.runtime, sessionId: row.session_id, idempotencyKey: '', body: row.body,
+      ...ledgerFold(row), publicRunId: row.public_run_id, runtime: row.runtime, sessionId: row.session_id, idempotencyKey: '',
       continuation: null, status: row.status, upstreamRunId: row.upstream_run_id,
       payload: { created_at: Number(row.admitted_at), ...(row.admission_id ? { admission_id: row.admission_id } : {}) },
       retrySourceId: row.retry_source_id || '', retryOrderAt: Number(row.retry_order_at) || 0,
@@ -643,7 +651,7 @@ export class DurableRunQueue {
       for (const row of kept) {
         if (!ledger.has(row.session_id)) ledger.set(row.session_id, [])
         ledger.get(row.session_id).push({
-          publicRunId: row.public_run_id, runtime: row.runtime, sessionId: row.session_id, idempotencyKey: '', body: row.body,
+          ...ledgerFold(row), publicRunId: row.public_run_id, runtime: row.runtime, sessionId: row.session_id, idempotencyKey: '',
           continuation: null, status: row.status, upstreamRunId: row.upstream_run_id,
           payload: { created_at: Number(row.admitted_at), ...(row.admission_id ? { admission_id: row.admission_id } : {}) },
           retrySourceId: row.retry_source_id || '', retryOrderAt: Number(row.retry_order_at) || 0,
@@ -676,15 +684,19 @@ export class DurableRunQueue {
     const insert = this.database.prepare(`INSERT OR IGNORE INTO wizard_owner_turn_ledger (public_run_id, runtime, session_id, body,
       status, upstream_run_id, admission_id, retry_source_id, retry_order_at, admitted_at, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
     for (const row of doomed) {
-      // A folded message (issue 804) shares its carrier's Hermes row, which the carrier's own entry stands for.
-      if (row.runtime !== 'direct' || !row.upstream_run_id || row.merged_into || parseJson(row.continuation_json, null)
+      if (row.runtime !== 'direct' || !row.upstream_run_id || parseJson(row.continuation_json, null)
         || OWNER_LEDGER_SERVICE_KEY.test(String(row.idempotency_key ?? ''))) continue
       let body
       try { body = JSON.parse(row.body) } catch { continue }
       if (!body || typeof body !== 'object' || body._wizard_background_recovery || body.input === undefined) continue
       const payload = parseJson(row.payload_json, {})
       const admittedAt = Number(payload?.created_at)
-      insert.run(row.public_run_id, row.runtime, row.session_id, JSON.stringify({ input: slimOwnerInput(body.input) }), row.status,
+      // Issue 804: a folded turn keeps what it sent (fold_input) and each folded message names its carrier, so its one
+      // Hermes row still shows as the messages the owner sent once the queue rows are gone.
+      const fold = row.fold_body ? parseJson(row.fold_body, null) : null
+      const kept = { input: slimOwnerInput(body.input), ...(fold?.input !== undefined ? { fold_input: slimOwnerInput(fold.input) } : {}),
+        ...(row.merged_into ? { merged_into: row.merged_into } : {}) }
+      insert.run(row.public_run_id, row.runtime, row.session_id, JSON.stringify(kept), row.status,
         row.upstream_run_id, typeof payload?.admission_id === 'string' ? payload.admission_id : '', row.retry_source_id || '',
         Number(row.retry_order_at) || 0, Number.isFinite(admittedAt) ? admittedAt : Number(row.created_at), Number(row.created_at))
     }

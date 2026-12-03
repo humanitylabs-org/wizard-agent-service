@@ -187,6 +187,30 @@ describe('history: a folded turn shows as the messages the owner sent (issue 804
       expect(rows.filter((row: any) => row.role === 'user').map((row: any) => row.content)).toEqual(['First', 'Second', 'Third'])
     }
   })
+  it('still split once retention moved the queue rows into the owner-turn ledger', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'as804-ledger-'))
+    directories.push(directory)
+    const ledgerQueue = new DurableRunQueue({ statePath: join(directory, 'queue.sqlite3'), pollIntervalMs: 0, keepOwnerTurns: true,
+      activeSessionIds: async () => [SID], launch: async () => ({ upstreamRunId: 'run_9', status: 'running', payload: { status: 'running', run_id: 'run_9' } }),
+      lookup: async () => ({ payload: { status: 'completed', output: 'ok' } }) })
+    queues.push(ledgerQueue)
+    await ledgerQueue.initialize()
+    for (const words of ['First', 'Second', 'Third']) {
+      const sent = JSON.stringify({ session_id: SID, input: [{ role: 'user', content: [{ type: 'text', text: words }] }] })
+      await ledgerQueue.admit({ runtime: 'direct', sessionId: SID, idempotencyKey: crypto.randomUUID(), requestHash: queueRequestHash('direct', sent), body: sent })
+    }
+    ;(ledgerQueue as any).activeSessionIds = async () => []
+    await ledgerQueue.tick(true)
+    const db = (ledgerQueue as any).database
+    ;(ledgerQueue as any)._keepOwnerTurns(db.prepare('SELECT * FROM wizard_run_queue').all())
+    db.exec('DELETE FROM wizard_run_queue')
+    const kept = ledgerQueue.admittedForSession('direct', SID)
+    expect(kept.map((r: any) => Boolean(r.ownerTurnLedger))).toEqual([true, true, true])
+    const rows = JSON.parse(restoreOwnerTurns(Buffer.from(JSON.stringify({ object: 'list', data: [
+      { id: 10, session_id: SID, role: 'user', display_kind: 'internal_notification', timestamp: Date.now() / 1000 + 1, content: [{ type: 'text', text: 'First' }, { type: 'text', text: '\n\n' }, { type: 'text', text: 'Second' }, { type: 'text', text: '\n\n' }, { type: 'text', text: 'Third' }] },
+    ] })), ledgerQueue, SID, () => new Map([[10, { submission_id: 'run_9' }]])).toString()).data
+    expect(rows.map((row: any) => row.content)).toEqual(['First', 'Second', 'Third'])
+  })
   it('a routed agent without its owner-turn switch changes only the folded row', () => {
     const other = { id: 9, session_id: SID, role: 'user', display_kind: 'internal_notification', timestamp: 50, content: 'Earlier' }
     const rows = read([other, { id: 10, session_id: SID, role: 'user', display_kind: 'internal_notification', timestamp: 130, content: 'First\n\nSecond\n\nThird' }, reply], null, { ownerText: true, foldedOnly: true })
