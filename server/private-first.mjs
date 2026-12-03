@@ -168,7 +168,8 @@ export function createPrivateFirst({ on, registry, agentsDir, mainOptions, setDe
     // Issue 809: with the switch on, the default private agent's build is named while it runs (or failed).
     let readiness = {}
     if (isAhead()) {
-      if (!privateAgent) prepareAhead()
+      // Only where the hand-off can come (private first on, a runtime there): never pull images for nothing.
+      if (!privateAgent && ready) prepareAhead()
       const build = buildOf(privateAgent)
       if (build) {
         if (build.state === 'building') resumeBuild(privateAgent)

@@ -13,7 +13,7 @@ import { PRIVATE_AGENT_AHEAD_SWITCH } from '../server/private-first.mjs'
 const servers: Server[] = []
 afterEach(async () => { for (const s of servers.splice(0)) await new Promise((r) => s.close(() => r(undefined))) })
 
-const TOKEN = 'private-ahead-token-0123456789abcdef'
+const TOKEN = 'p'.repeat(40) // the box's loopback credential in this fake box
 const TINFOIL = { provider: 'tinfoil', model: 'kimi-k3', models: ['kimi-k3'] }
 const APPS = [{ id: 'messenger', name: 'Messenger', status: 'running', view: { url: '/messenger/' }, mcp: { url: 'http://messenger/mcp' }, agent_binding: true }]
 
@@ -28,7 +28,7 @@ const until = async (check: () => Promise<boolean>, ms = 3000) => {
   return false
 }
 
-async function box({ ahead = true as boolean | null, look = false, reuse = '', prepare = true } = {}) {
+async function box({ ahead = true as boolean | null, look = false, reuse = '', prepare = true, privateFirst = true } = {}) {
   const main = createServer((req, res) => {
     const path = new URL(req.url ?? '/', 'http://x').pathname
     res.writeHead(['/health', '/api/model/options', '/api/sessions'].includes(path) ? 200 : 404, { 'Content-Type': 'application/json' })
@@ -55,7 +55,7 @@ async function box({ ahead = true as boolean | null, look = false, reuse = '', p
     appsJsonPath: join(dir, 'apps.json'), settingsPath: join(dir, 'settings.json'), wizardOsHome: dir, heavyToken: TOKEN,
     agentRuntime: runtime, followThrough: false, agentBasePort: 48890, runQueue: false,
     pagesRoot: join(dir, 'Pages'), pagesGitDir: join(dir, 'pages-history.git'), pagesWatch: false, privateFirstTtlMs: 0,
-    privateFirst: true, ...(ahead === null ? {} : { privateAgentAhead: ahead }),
+    privateFirst, ...(ahead === null ? {} : { privateAgentAhead: ahead }),
   })
   servers.push(svc)
   const address = await listen(svc) as import('node:net').AddressInfo
@@ -101,6 +101,13 @@ describe('private agent ahead (issue 809)', () => {
     expect(await until(async () => b.calls.includes('prepare:tinfoil'))).toBe(true)
     expect(b.calls.filter((c) => c.startsWith('prepare'))).toEqual(['prepare:tinfoil'])
     expect(b.calls[0]).toBe('prepare:tinfoil')
+  })
+
+  it('on, but private first off: no images are fetched', async () => {
+    const b = await box({ privateFirst: false })
+    expect((await b.state()).on).toBe(false)
+    await new Promise((r) => setTimeout(r, 100))
+    expect(b.calls).toEqual([])
   })
 
   it('on: an older runtime helper without prepare changes nothing', async () => {
