@@ -1598,6 +1598,22 @@
       "policy_exemptions": []
     },
     {
+      "id": "fold-waiting-owner-turns",
+      "description": "Owner messages that wait behind a running turn in one thread reach the agent as ONE follow-up turn (issue 804, on for everyone): in order, each with its own words and [WIZARD_TAPS_V1] line; every folded message's run id reads and streams that one turn, and the thread history still shows each message as its own bubble. A single waiting message, service sends and a steer into the running turn are unchanged.",
+      "layer": "server",
+      "how_to_test": "Start a turn in a thread, steer it, then send two tap answers and one typed message; finish the turn and verify exactly one more upstream /v1/runs carrying all three in order with two taps lines, every folded run id reading running then completed under its own id, no further turn, view=wizard history listing the three owner messages once each in order, and a later single waiting message sent with its words unchanged.",
+      "source_refs": [
+        "server/run-queue.mjs",
+        "server/routed-run-queue.mjs",
+        "server/service.mjs"
+      ],
+      "reference_tests": [
+        "tests/fold-waiting-owner-turns.test.ts"
+      ],
+      "fixture": "fold-waiting-owner-turns",
+      "policy_exemptions": []
+    },
+    {
       "id": "pending-steer-replay",
       "description": "Replay a steer the run accepted but never consumed",
       "layer": "server",

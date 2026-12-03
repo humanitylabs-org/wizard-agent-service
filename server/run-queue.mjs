@@ -13,7 +13,7 @@ const TERMINAL = new Set(['completed', 'failed', 'cancelled', 'interrupted'])
 const TERMINAL_READ_TICK_MS = 5_000
 const ACTIVE = new Set(['launching', 'running', 'waiting_for_approval', 'stopping'])
 const WAITING_TO_LAUNCH = new Set(['queued', 'launching'])
-const HEAVY_COLUMNS = new Set(['body', 'dispatch_body', 'worker_dispatch_body'])
+const HEAVY_COLUMNS = new Set(['body', 'dispatch_body', 'worker_dispatch_body', 'fold_body'])
 const RETRIABLE = new Set([408, 409, 425, 429, 500, 502, 503, 504])
 const PUBLIC_ID = /^wizardq_[0-9a-f]{32}$/
 const SAFE_KEY = /^[^\p{Cc}]{1,256}$/u
@@ -59,6 +59,78 @@ const MAX_QUEUED_BODY_BYTES = 12 * 1024 * 1024
 const MAX_QUEUED_IMAGE_BYTES = 5 * 1024 * 1024
 const MAX_QUEUED_IMAGES = 9
 const MAX_PROJECTION_INPUTS = 2048
+// Issue 804: owner messages that wait behind a running turn in the same thread go to the agent as ONE follow-up turn.
+// Only the owner's own sends fold: the shell's outbox keys (`wos-…`), Android voice notes (`voice-…`) and the plain
+// UUIDs older shells and the parity fixture use. Every service send (schedule:, wizard-…, agent-alert:, system-job:,
+// share-, …) keeps its own turn, and so does anything whose words carry a machine tag.
+const OWNER_SEND_KEY = /^(?:wos-|voice-|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$)/iu
+const FOLD_MACHINE_INPUT = /^\[(?:Wizard\b|reporter\]|Relayed by\b|ASYNC\b|System\b)/iu
+// What the follow-up turn carries between two folded messages: a blank line, so each message keeps its own lines.
+const FOLD_SEPARATOR = '\n\n'
+// The fields a folded message copies from the turn that carries it.
+const FOLLOWED_FIELDS = new Set(['status', 'upstreamRunId', 'workerRunId', 'payload', 'waitingReason', 'retryAfter', 'terminalAt'])
+
+// A waiting owner send that may fold (issue 804): { route, input } or null. `route` is everything in the request but its
+// words (model, provider, model lock, agent, notes), so only messages bound for the same turn shape fold together.
+function foldShape(record) {
+  if (!record || record.status !== 'queued' || record.runtime !== 'direct' || record.dispatchAttempted || record.dispatchBody
+    || record.foldBody || record.mergedInto || record.continuation || record.retrySourceId || record.providerRecoveryAttempted
+    || record.waitingReason === 'provider_access' || !OWNER_SEND_KEY.test(String(record.idempotencyKey ?? ''))) return null
+  const value = parseJson(record.body, null)
+  if (!value || typeof value !== 'object' || Array.isArray(value) || value._wizard_background_recovery || value.wizard_retry_run_id) return null
+  let input
+  if (typeof value.input === 'string') input = value.input
+  else if (Array.isArray(value.input) && value.input.length === 1 && value.input[0]?.role === 'user'
+    && (typeof value.input[0].content === 'string' || Array.isArray(value.input[0].content))) input = value.input[0]
+  else return null
+  const words = typeof input === 'string' ? input : typeof input.content === 'string' ? input.content
+    : input.content.find(part => typeof part?.text === 'string')?.text ?? ''
+  if (FOLD_MACHINE_INPUT.test(words.trimStart())) return null
+  const rest = {}
+  for (const key of Object.keys(value).sort()) if (key !== 'input') rest[key] = value[key]
+  return { route: JSON.stringify(rest), value, input }
+}
+
+// A kept owner turn's words, plus its fold (issue 804): body, and foldBody / mergedInto when it took part in one.
+function ledgerFold(row) {
+  const kept = parseJson(row.body, null)
+  if (!kept || typeof kept !== 'object' || (kept.fold_input === undefined && !kept.merged_into)) return { body: row.body }
+  return { body: JSON.stringify({ input: kept.input }), ...(kept.fold_input !== undefined ? { foldBody: JSON.stringify({ input: kept.fold_input }) } : {}),
+    ...(typeof kept.merged_into === 'string' && kept.merged_into ? { mergedInto: kept.merged_into } : {}) }
+}
+
+const foldParts = input => typeof input === 'string' ? [{ type: 'text', text: input }]
+  : typeof input.content === 'string' ? [{ type: 'text', text: input.content }] : input.content
+
+// The one request a run of folded messages sends: the first message's request with every message's words in order
+// (plain text stays plain text; attachments stay with their message). Null when it would pass the queue's limits.
+function foldedBody(first, rest) {
+  const inputs = [first.input, ...rest.map(shape => shape.input)]
+  let input
+  if (inputs.every(item => typeof item === 'string')) input = inputs.join(FOLD_SEPARATOR)
+  else {
+    const parts = []
+    for (const [index, item] of inputs.entries()) {
+      const own = foldParts(item)
+      if (index > 0) parts.push({ type: 'text', text: FOLD_SEPARATOR })
+      parts.push(...own)
+    }
+    input = [{ ...(typeof first.input === 'string' ? { role: 'user' } : first.input), content: parts }]
+  }
+  const body = JSON.stringify({ ...first.value, input })
+  return withinQueuedLimits(body, input) ? body : null
+}
+
+function withinQueuedLimits(body, input) {
+  const media = Array.isArray(input) ? input.flatMap(message => Array.isArray(message?.content)
+    ? message.content.filter(part => part?.type === 'image_url' && typeof part.image_url?.url === 'string') : []) : []
+  const inlineBytes = media.reduce((sum, part) => {
+    const url = part.image_url.url
+    const comma = url.indexOf(',')
+    return sum + (url.startsWith('data:image/') && comma >= 0 ? Buffer.from(url.slice(comma + 1).replace(/\s+/g, ''), 'base64').length : 0)
+  }, 0)
+  return media.length <= MAX_QUEUED_IMAGES && inlineBytes <= MAX_QUEUED_IMAGE_BYTES && Buffer.byteLength(body) <= MAX_QUEUED_BODY_BYTES
+}
 
 const nowSeconds = () => Date.now() / 1000
 const providerScope = record => {
@@ -182,7 +254,8 @@ export const NOT_QUEUED_OR_FINISHED = `(status < 'cancelled' OR (status > 'cance
   OR (status > 'failed' AND status < 'interrupted') OR (status > 'interrupted' AND status < 'queued') OR status > 'queued')`
 const HISTORY_COLUMNS = `public_run_id, runtime, session_id, agent_id, recovery_authorized, idempotency_key, request_hash, body,
   dispatch_attempted, continuation_json, trusted_paths_json, status, upstream_run_id, worker_run_id, payload_json, retry_source_id,
-  retry_order_at, provider_wait_deadline, provider_recovery_attempted, waiting_reason, retry_after, created_at, updated_at, terminal_at`
+  retry_order_at, provider_wait_deadline, provider_recovery_attempted, waiting_reason, retry_after, created_at, updated_at, terminal_at,
+  merged_into, fold_body`
 
 export class DurableRunQueue {
   constructor({
@@ -244,6 +317,10 @@ export class DurableRunQueue {
     // Issue 145, point 3 (WIZARD_OWNER_TURN_LEDGER=1): before retention deletes a finished owner send, keep its
     // words (attachments stripped) so the owner's own message can still be matched or restored afterwards.
     keepOwnerTurns = false,
+    // Issue 804: owner messages waiting behind a running turn in one thread start ONE follow-up turn (on for everyone;
+    // false only for tests that pin the old one-turn-per-message order). onFolded(carrier, folded) logs each fold.
+    foldWaitingTurns = true,
+    onFolded = () => {},
   }) {
     if (!statePath) throw new Error('Wizard run queue state path is required')
     if (!Number.isSafeInteger(maxActive) || maxActive < 1 || maxActive > 64) throw new Error('Wizard run queue capacity is invalid')
@@ -284,6 +361,8 @@ export class DurableRunQueue {
     this.onRequeued = onRequeued
     this.onNotStartedGaveUp = onNotStartedGaveUp
     this.keepOwnerTurns = keepOwnerTurns === true
+    this.foldWaitingTurns = foldWaitingTurns !== false
+    this.onFolded = typeof onFolded === 'function' ? onFolded : () => {}
     this.stalledSince = new Map()
     this.statements = new Map()
     this.failureProjections = new Map()
@@ -383,6 +462,12 @@ export class DurableRunQueue {
     if (!this.database.prepare('PRAGMA table_info(wizard_run_queue)').all().some(row => row.name === 'worker_dispatch_body')) {
       this.database.exec("ALTER TABLE wizard_run_queue ADD COLUMN worker_dispatch_body TEXT")
     }
+    // Issue 804: a folded owner message names the turn that carries it (merged_into); that turn keeps the request it
+    // sends (fold_body) beside its own words (body), so every message still shows as the owner wrote it.
+    if (!this.database.prepare('PRAGMA table_info(wizard_run_queue)').all().some(row => row.name === 'merged_into')) {
+      this.database.exec("ALTER TABLE wizard_run_queue ADD COLUMN merged_into TEXT NOT NULL DEFAULT ''; ALTER TABLE wizard_run_queue ADD COLUMN fold_body TEXT;")
+    }
+    this.database.exec("CREATE INDEX IF NOT EXISTS wizard_run_queue_merged ON wizard_run_queue(merged_into) WHERE merged_into <> ''")
     // Issue 761: a thread's turn states (Sent, inbox, run polls, message reads) come from this index alone. Without it
     // every such read loaded each of the thread's rows with its saved request bodies, and a scheduled thread keeps
     // every run (retention spares schedule rows), so one Sent refresh read hundreds of MB on a box used for months.
@@ -448,6 +533,8 @@ export class DurableRunQueue {
       dispatchAttempted: Boolean(row.dispatch_attempted),
       dispatchBody: row.dispatch_body ?? null,
       workerDispatchBody: row.worker_dispatch_body ?? null,
+      mergedInto: row.merged_into || '',
+      foldBody: row.fold_body ?? null,
       continuation: parseJson(row.continuation_json, null),
       trustedPaths: parseJson(row.trusted_paths_json, []),
       status: row.status,
@@ -491,11 +578,11 @@ export class DurableRunQueue {
 
   _lazyRecord(row) {
     if (!row) return null
-    const record = this._record({ ...row, body: '', dispatch_body: null, worker_dispatch_body: null })
+    const record = this._record({ ...row, body: '', dispatch_body: null, worker_dispatch_body: null, fold_body: null })
     let loaded = null
-    const load = () => loaded ??= this._statement('SELECT body, dispatch_body, worker_dispatch_body FROM wizard_run_queue WHERE public_run_id = ?').get(row.public_run_id)
-      ?? { body: '', dispatch_body: null, worker_dispatch_body: null }
-    for (const [field, column, fallback] of [['body', 'body', ''], ['dispatchBody', 'dispatch_body', null], ['workerDispatchBody', 'worker_dispatch_body', null]]) {
+    const load = () => loaded ??= this._statement('SELECT body, dispatch_body, worker_dispatch_body, fold_body FROM wizard_run_queue WHERE public_run_id = ?').get(row.public_run_id)
+      ?? { body: '', dispatch_body: null, worker_dispatch_body: null, fold_body: null }
+    for (const [field, column, fallback] of [['body', 'body', ''], ['dispatchBody', 'dispatch_body', null], ['workerDispatchBody', 'worker_dispatch_body', null], ['foldBody', 'fold_body', null]]) {
       Object.defineProperty(record, field, { enumerable: true, configurable: true,
         get: () => load()[column] ?? fallback,
         set: (value) => Object.defineProperty(record, field, { value, writable: true, enumerable: true, configurable: true }) })
@@ -527,7 +614,7 @@ export class DurableRunQueue {
     if (!this.keepOwnerTurns) return live
     const kept = this.database.prepare(`SELECT * FROM wizard_owner_turn_ledger WHERE runtime = ? AND session_id = ?
       ORDER BY created_at, public_run_id`).all(runtime, sessionId).map((row) => ({
-      publicRunId: row.public_run_id, runtime: row.runtime, sessionId: row.session_id, idempotencyKey: '', body: row.body,
+      ...ledgerFold(row), publicRunId: row.public_run_id, runtime: row.runtime, sessionId: row.session_id, idempotencyKey: '',
       continuation: null, status: row.status, upstreamRunId: row.upstream_run_id,
       payload: { created_at: Number(row.admitted_at), ...(row.admission_id ? { admission_id: row.admission_id } : {}) },
       retrySourceId: row.retry_source_id || '', retryOrderAt: Number(row.retry_order_at) || 0,
@@ -564,7 +651,7 @@ export class DurableRunQueue {
       for (const row of kept) {
         if (!ledger.has(row.session_id)) ledger.set(row.session_id, [])
         ledger.get(row.session_id).push({
-          publicRunId: row.public_run_id, runtime: row.runtime, sessionId: row.session_id, idempotencyKey: '', body: row.body,
+          ...ledgerFold(row), publicRunId: row.public_run_id, runtime: row.runtime, sessionId: row.session_id, idempotencyKey: '',
           continuation: null, status: row.status, upstreamRunId: row.upstream_run_id,
           payload: { created_at: Number(row.admitted_at), ...(row.admission_id ? { admission_id: row.admission_id } : {}) },
           retrySourceId: row.retry_source_id || '', retryOrderAt: Number(row.retry_order_at) || 0,
@@ -604,7 +691,12 @@ export class DurableRunQueue {
       if (!body || typeof body !== 'object' || body._wizard_background_recovery || body.input === undefined) continue
       const payload = parseJson(row.payload_json, {})
       const admittedAt = Number(payload?.created_at)
-      insert.run(row.public_run_id, row.runtime, row.session_id, JSON.stringify({ input: slimOwnerInput(body.input) }), row.status,
+      // Issue 804: a folded turn keeps what it sent (fold_input) and each folded message names its carrier, so its one
+      // Hermes row still shows as the messages the owner sent once the queue rows are gone.
+      const fold = row.fold_body ? parseJson(row.fold_body, null) : null
+      const kept = { input: slimOwnerInput(body.input), ...(fold?.input !== undefined ? { fold_input: slimOwnerInput(fold.input) } : {}),
+        ...(row.merged_into ? { merged_into: row.merged_into } : {}) }
+      insert.run(row.public_run_id, row.runtime, row.session_id, JSON.stringify(kept), row.status,
         row.upstream_run_id, typeof payload?.admission_id === 'string' ? payload.admission_id : '', row.retry_source_id || '',
         Number(row.retry_order_at) || 0, Number.isFinite(admittedAt) ? admittedAt : Number(row.created_at), Number(row.created_at))
     }
@@ -692,7 +784,8 @@ export class DurableRunQueue {
   }
 
   _rows(where = '1=1', ...params) {
-    return this._statement(`SELECT ${this._lightColumns()} FROM wizard_run_queue WHERE ${where} ORDER BY CASE WHEN retry_order_at>0 THEN retry_order_at ELSE created_at END, CASE WHEN retry_source_id<>'' THEN retry_source_id ELSE public_run_id END, public_run_id`).all(...params).map((row) => this._lazyRecord(row))
+    // Folded messages (issue 804) are never work of their own: they follow the turn that carries them (_update).
+    return this._statement(`SELECT ${this._lightColumns()} FROM wizard_run_queue WHERE (${where}) AND merged_into = '' ORDER BY CASE WHEN retry_order_at>0 THEN retry_order_at ELSE created_at END, CASE WHEN retry_source_id<>'' THEN retry_source_id ELSE public_run_id END, public_run_id`).all(...params).map((row) => this._lazyRecord(row))
   }
 
   _update(publicRunId, changes) {
@@ -702,6 +795,7 @@ export class DurableRunQueue {
       retrySourceId: 'retry_source_id', retryOrderAt: 'retry_order_at',
       providerWaitDeadline: 'provider_wait_deadline', providerRecoveryAttempted: 'provider_recovery_attempted',
       body: 'body', trustedPaths: 'trusted_paths_json', terminalAt: 'terminal_at', updatedAt: 'updated_at',
+      foldBody: 'fold_body', mergedInto: 'merged_into',
     }
     const entries = Object.entries(changes).filter(([key]) => allowed[key])
     if (!entries.length) return this.get(publicRunId)
@@ -712,7 +806,68 @@ export class DurableRunQueue {
     })
     this.database.prepare(`UPDATE wizard_run_queue SET ${entries.map(([key]) => `${allowed[key]} = ?`).join(', ')} WHERE public_run_id = ?`).run(...values, publicRunId)
     if (entries.some(([key]) => key === 'body')) this.projectionInputs.delete(publicRunId)
+    if (entries.some(([key]) => FOLLOWED_FIELDS.has(key))) this._syncFolded(publicRunId)
     return this.get(publicRunId)
+  }
+
+  // Issue 804: every message folded into a turn shows that turn's state (Working, the reply, a failure), so each
+  // owner send's own run id reads and streams the one reply.
+  _syncFolded(publicRunId) {
+    this._statement(`UPDATE wizard_run_queue SET (status, upstream_run_id, worker_run_id, payload_json, waiting_reason, retry_after,
+        terminal_at, updated_at) = (SELECT status, upstream_run_id, worker_run_id, payload_json, waiting_reason, retry_after, terminal_at,
+        updated_at FROM wizard_run_queue WHERE public_run_id = ?)
+      WHERE merged_into = ? AND merged_into <> ''`).run(publicRunId, publicRunId)
+  }
+
+  // A resend or Retry of a turn that carries folded messages carries them too: same request, and they follow it.
+  _passFold(from, toId) {
+    if (!from?.foldBody) return
+    this.database.prepare('UPDATE wizard_run_queue SET fold_body = ? WHERE public_run_id = ?').run(from.foldBody, toId)
+    this._statement("UPDATE wizard_run_queue SET merged_into = ? WHERE merged_into = ? AND merged_into <> ''").run(toId, from.publicRunId)
+    this._syncFolded(toId)
+  }
+
+  /** Issue 804: fold the owner messages waiting behind `record` in its thread into the one turn `record` starts.
+   *  Called right before `record` launches (its thread just became free). Only plain owner sends on the same route
+   *  fold, in the order they were sent; the first one that can't fold ends the run of folded messages. One waiting
+   *  message changes nothing. Returns the record to launch. */
+  _foldWaitingTurns(record) {
+    const own = foldShape(record)
+    if (!own) return record
+    const later = this.database.prepare(`SELECT public_run_id FROM wizard_run_queue
+      WHERE session_id = ? AND runtime = ? AND status = 'queued' AND merged_into = '' AND public_run_id <> ?
+        AND (created_at > ? OR (created_at = ? AND public_run_id > ?))
+      ORDER BY created_at, public_run_id LIMIT 50`).all(record.sessionId, record.runtime, record.publicRunId, record.createdAt, record.createdAt, record.publicRunId)
+    if (!later.length) return record
+    const members = []
+    let merged = null
+    for (const { public_run_id: id } of later) {
+      const next = this.get(id)
+      const shape = next && next.agent_id === record.agent_id ? foldShape(next) : null
+      if (!shape || shape.route !== own.route) break
+      const candidate = foldedBody(own, [...members.map(member => member.shape), shape])
+      if (!candidate) break
+      members.push({ record: next, shape })
+      merged = candidate
+    }
+    if (!members.length) return record
+    const trustedPaths = [...new Set([record, ...members.map(member => member.record)].flatMap(item => item.trustedPaths ?? []))]
+    this.database.exec('BEGIN IMMEDIATE')
+    try {
+      this.database.prepare('UPDATE wizard_run_queue SET fold_body = ?, trusted_paths_json = ?, updated_at = ? WHERE public_run_id = ?')
+        .run(merged, JSON.stringify(trustedPaths), nowSeconds(), record.publicRunId)
+      // dispatch_attempted: a folded message can no longer be withdrawn or have guidance added on its own (409), so
+      // the shell sends a later word as a new message instead.
+      const fold = this.database.prepare("UPDATE wizard_run_queue SET merged_into = ?, dispatch_attempted = 1, waiting_reason = '' WHERE public_run_id = ? AND status = 'queued' AND merged_into = ''")
+      for (const member of members) fold.run(record.publicRunId, member.record.publicRunId)
+      this._syncFolded(record.publicRunId)
+      this.database.exec('COMMIT')
+    } catch (error) {
+      try { this.database.exec('ROLLBACK') } catch { /* keep the original error */ }
+      throw error
+    }
+    try { this.onFolded(record, members.map(member => member.record)) } catch { /* logging only */ }
+    return this.get(record.publicRunId)
   }
 
   _position(publicRunId) {
@@ -963,12 +1118,16 @@ export class DurableRunQueue {
 
   /** Retry references are scoped to the original thread; the queue, not display history, owns bytes. */
   savedRetry(sessionId) {
-    const record = this.latestForSession(sessionId)
+    let record = this.latestForSession(sessionId)
+    // The newest row may be a message folded into a turn (issue 804): Retry is that turn's.
+    if (record?.mergedInto) record = this.get(record.mergedInto)
     return record && (['failed', 'interrupted'].includes(record.status) || record.waitingReason === 'provider_access') && !this._ownerStopped(record) ? record : null
   }
 
   _retrySavedRow(publicRunId, sessionId, route = {}, automatic = false) {
-    const source = this.get(publicRunId)
+    let source = this.get(publicRunId)
+    // Retry on a folded message (issue 804) retries the turn that carries it, with every folded message.
+    if (source?.mergedInto) { source = this.get(source.mergedInto); publicRunId = source?.publicRunId ?? publicRunId }
     if (!source || source.sessionId !== sessionId || source.runtime !== 'direct') throw requestError('saved retry not found', 404)
     const key = `wizard-saved-retry-${publicRunId}`
     const existing = this.byIdempotencyKey(source.runtime, key)
@@ -1006,6 +1165,12 @@ export class DurableRunQueue {
       this._update(admitted.record.publicRunId, { retrySourceId: source.retrySourceId || source.publicRunId,
         retryOrderAt: source.retryOrderAt || source.createdAt, providerWaitDeadline: source.providerWaitDeadline,
         providerRecoveryAttempted: automatic || source.providerRecoveryAttempted ? 1 : 0 })
+      if (source.foldBody) {
+        const fold = parseJson(source.foldBody, {})
+        if (route.model) Object.assign(fold, { model: route.model, ...(route.provider ? { provider: route.provider } : {}), require_model_lock: true })
+        if (automatic) Object.assign(fold, { model: value.model, provider: value.provider, require_model_lock: true })
+        this._passFold({ ...source, foldBody: JSON.stringify(fold) }, admitted.record.publicRunId)
+      }
       if (source.waitingReason === 'provider_access') this._releaseProviderSource(source)
       this.database.exec('COMMIT')
     } catch (error) { this.database.exec('ROLLBACK'); throw error }
@@ -1106,7 +1271,7 @@ export class DurableRunQueue {
   // Receipt insertion order is not lease ownership: a newer sibling completion
   // may be queued behind the running turn. Fail closed on ambiguous owners.
   mutationOwnerForSession(sessionId) {
-    const rows = this.database.prepare("SELECT * FROM wizard_run_queue WHERE session_id=? AND status IN ('running','launching') LIMIT 2").all(sessionId)
+    const rows = this.database.prepare("SELECT * FROM wizard_run_queue WHERE session_id=? AND status IN ('running','launching') AND merged_into = '' LIMIT 2").all(sessionId)
     return rows.length === 1 ? this._record(rows[0]) : null
   }
 
@@ -1303,8 +1468,9 @@ export class DurableRunQueue {
       if (record.idempotencyKey.startsWith(INTERRUPT_RECOVERY_PREFIX)) { finish('skipped', 'recovery_already_interrupted'); continue }
       if (nowSeconds() - record.createdAt > this.interruptRecoveryMaxAgeSeconds) { finish('skipped', 'too_old'); continue }
       const key = INTERRUPT_RECOVERY_PREFIX + record.publicRunId
+      // Messages folded into this turn (issue 804) are part of it, not newer requests.
       const newer = this.database.prepare(`SELECT 1 FROM wizard_run_queue WHERE runtime = ? AND session_id = ?
-        AND created_at > ? AND idempotency_key <> ? LIMIT 1`).get(record.runtime, record.sessionId, record.createdAt, key)
+        AND created_at > ? AND idempotency_key <> ? AND merged_into = '' LIMIT 1`).get(record.runtime, record.sessionId, record.createdAt, key)
       if (newer) { finish('skipped', 'newer_request'); continue }
       if (this.interruptOutcome) {
         let outcome = null
@@ -1464,6 +1630,8 @@ export class DurableRunQueue {
   async refreshRun(publicRunId) {
     const record = this.get(publicRunId)
     if (!record || this.closed) return record
+    // A folded message (issue 804) reads the turn that carries it; that turn's refresh copies its state here.
+    if (record.mergedInto) { await this.refreshRun(record.mergedInto); return this.get(publicRunId) }
     if (!record.upstreamRunId || TERMINAL.has(record.status)) {
       // A run that is already terminal has nothing of its own left to reconcile; the 1.5 s poll tick
       // owns admission and capacity. Re-reading a finished run (a client polling many old runs) must not
@@ -1493,7 +1661,7 @@ export class DurableRunQueue {
   }
 
   async _refreshOne(record, force) {
-    if (!record.upstreamRunId || TERMINAL.has(record.status)) return record
+    if (!record.upstreamRunId || TERMINAL.has(record.status) || record.mergedInto) return record
     if (!force && nowSeconds() - (this.refreshedAt.get(record.publicRunId) ?? record.updatedAt) < 0.7) return record
     this.refreshedAt.set(record.publicRunId, nowSeconds())
     if (this.refreshedAt.size > 256) this.refreshedAt.delete(this.refreshedAt.keys().next().value)
@@ -1562,7 +1730,7 @@ export class DurableRunQueue {
 
   async _launchOnce(record) {
     const fresh = this.get(record.publicRunId)
-    if (!fresh || !['queued', 'launching'].includes(fresh.status)) return fresh ?? record
+    if (!fresh || !['queued', 'launching'].includes(fresh.status) || fresh.mergedInto) return fresh ?? record
     if (fresh.upstreamRunId) return this._refresh(fresh, true)
     // A restart hold raised while this tick awaited liveness or dispatch health still wins: never start a new
     // turn the restart would cut (issue 480). Checked synchronously right before the row turns `launching`.
@@ -1576,7 +1744,8 @@ export class DurableRunQueue {
     }
     let current = this._update(record.publicRunId, { status: 'launching', waitingReason: '' })
     try {
-      const result = await this.launch(current)
+      // A turn carrying folded messages (issue 804) sends the folded request; its own row keeps the owner's words.
+      const result = await this.launch(current.foldBody ? { ...current, body: current.foldBody } : current)
       const payload = record.runtime === 'direct' ? normalizeProviderPreflightFailure(result?.payload) : result?.payload
       if (payload !== result?.payload) { result.payload = payload; result.capacityStatus = 'failed' }
       const status = safeStatus(result?.capacityStatus ?? result?.status ?? result?.payload?.status)
@@ -1658,6 +1827,7 @@ export class DurableRunQueue {
             continuation: record.continuation, recoveryAuthorized: record.recoveryAuthorized, agent_id: record.agent_id }, true)
           this._update(admitted.record.publicRunId, { retrySourceId: sourceId, retryOrderAt: order })
           this._update(record.publicRunId, { status: 'cancelled', payload: { ...(record.payload ?? {}), status: 'cancelled', last_event: 'run.requeued', reconciled_reason: 'gateway_restart' }, waitingReason: '' })
+          this._passFold(record, admitted.record.publicRunId)
           this.database.exec('COMMIT')
         } catch (error) { this.database.exec('ROLLBACK'); throw error }
         try { this.onRequeued(record, admitted.record) } catch { /* logging only */ }
@@ -1722,6 +1892,7 @@ export class DurableRunQueue {
             continuation: record.continuation, recoveryAuthorized: record.recoveryAuthorized, agent_id: record.agent_id }, true)
           this._update(admitted.record.publicRunId, { retrySourceId: record.retrySourceId || record.publicRunId, retryOrderAt: record.retryOrderAt || record.createdAt })
           this._update(record.publicRunId, { status: 'cancelled', payload: { ...(record.payload ?? {}), status: 'cancelled', last_event: 'run.requeued', reconciled_reason: 'not_started' }, waitingReason: '', terminalAt: nowSeconds() })
+          this._passFold(record, admitted.record.publicRunId)
           this.database.exec('COMMIT')
         } catch (error) { this.database.exec('ROLLBACK'); throw error }
         this.notStartedSince.delete(record.publicRunId)
@@ -1867,7 +2038,9 @@ export class DurableRunQueue {
     if (this.reservedInteractive) pending.sort((a, b) => Number(Boolean(b.retrySourceId)) - Number(Boolean(a.retrySourceId))
       || (a.retrySourceId && b.retrySourceId ? 0 : Number(isBackgroundContinuation(a)) - Number(isBackgroundContinuation(b))))
     const blockedRecoveryProviders = new Set()
-    for (const record of pending) {
+    const folded = new Set()
+    for (let record of pending) {
+      if (folded.has(record.publicRunId)) continue
       const recoveryProvider = record.retrySourceId ? parseJson(record.body, {})?.provider || 'configured' : ''
       if (record.retrySourceId && blockedRecoveryProviders.has(recoveryProvider)) continue
       const people = !isBackgroundContinuation(record)
@@ -1895,6 +2068,14 @@ export class DurableRunQueue {
         this._update(record.publicRunId, { waitingReason: 'capacity' })
         if (record.retrySourceId) blockedRecoveryProviders.add(recoveryProvider)
         continue
+      }
+      // Issue 804: the thread is free and this is the owner's next message: any more of his messages waiting behind
+      // it in this thread go with it, as one turn.
+      if (this.foldWaitingTurns && !this._held()) {
+        try {
+          record = this._foldWaitingTurns(record)
+          for (const row of this.database.prepare("SELECT public_run_id FROM wizard_run_queue WHERE merged_into = ? AND merged_into <> ''").all(record.publicRunId)) folded.add(row.public_run_id)
+        } catch { /* folding is best effort: the message still starts on its own */ }
       }
       const launched = await this._launchWithin(record, launchDeadline)
       if (ACTIVE.has(launched.status)) activeSessions.add(launched.sessionId)

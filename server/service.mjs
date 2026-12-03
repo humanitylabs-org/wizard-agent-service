@@ -994,15 +994,21 @@ function screenshotInputText(input) {
 }
 const squashSpace = (text) => String(text ?? '').replace(/\s+/g, '')
 // A queued turn matches a row on its visible words or, with `screenshots`, on its screenshot-marked form.
+// A turn that carried folded owner messages (issue 804) also matches its row by the words it sent.
 const sameOwnerTurn = (p, text) => Boolean(text) && ((p.input && sameTurnText(p.input, text))
-  || (p.shot && (sameTurnText(p.shot, text) || squashSpace(p.shot) === squashSpace(text))))
-export function restoreOwnerTurns(result, runQueue, sessionId, rowMeta = null, { ownerText = false, screenshots = false } = {}) {
+  || (p.shot && (sameTurnText(p.shot, text) || squashSpace(p.shot) === squashSpace(text)))
+  || (p.fold && (sameTurnText(p.fold, text) || squashSpace(p.fold) === squashSpace(text)))
+  || (p.foldShot && (sameTurnText(p.foldShot, text) || squashSpace(p.foldShot) === squashSpace(text))))
+export function restoreOwnerTurns(result, runQueue, sessionId, rowMeta = null, { ownerText = false, screenshots = false, foldedOnly = false } = {}) {
   if (!runQueue || typeof sessionId !== 'string' || !sessionId) return result
   let records
   try { records = runQueue.admittedForSession('direct', sessionId) } catch { return result }
   const pending = []
   // Service-written sends (issue 145, point 5): never owner turns, and their Hermes rows never claim one by its words.
   const serviceSends = []
+  // Issue 804: owner messages folded into one turn. Hermes holds ONE user row for that turn (every message's words);
+  // the thread shows it as the messages the owner sent, each in its own bubble: carrier id -> its folded messages.
+  const folded = new Map()
   for (const record of Array.isArray(records) ? records : []) {
     let body = null
     try { body = JSON.parse(String(record?.body ?? '{}')) } catch { /* unreadable body */ }
@@ -1010,6 +1016,19 @@ export function restoreOwnerTurns(result, runQueue, sessionId, rowMeta = null, {
     // Only set when the input carries an image, so text-only turns match exactly as before.
     const marked = screenshots && Array.isArray(body?.input) ? screenshotInputText(body.input).trim() : ''
     const shot = marked.includes(DURABLE_SCREENSHOT_MARKER) && marked !== input ? marked : ''
+    if (record?.mergedInto) {
+      if (!folded.has(record.mergedInto)) folded.set(record.mergedInto, [])
+      if (input || shot) folded.get(record.mergedInto).push({ input, shot, status: String(record?.status ?? ''), publicRunId: String(record?.publicRunId ?? '') })
+      continue
+    }
+    let fold = '', foldShot = ''
+    if (record?.foldBody) {
+      let sent = null
+      try { sent = JSON.parse(String(record.foldBody)) } catch { /* unreadable body */ }
+      fold = visibleInputText(sent?.input).trim()
+      const foldMarked = screenshots && Array.isArray(sent?.input) ? screenshotInputText(sent.input).trim() : ''
+      foldShot = foldMarked.includes(DURABLE_SCREENSHOT_MARKER) && foldMarked !== fold ? foldMarked : ''
+    }
     const at = Number(record?.payload?.created_at ?? record?.createdAt)
     const id = typeof record?.payload?.admission_id === 'string' ? record.payload.admission_id : ''
     const run = typeof record?.upstreamRunId === 'string' ? record.upstreamRunId : ''
@@ -1018,7 +1037,7 @@ export function restoreOwnerTurns(result, runQueue, sessionId, rowMeta = null, {
     const listShaped = Array.isArray(body?.input)
     const owner = !body?._wizard_background_recovery && !serviceWrittenSend(record) && Boolean(input || shot) && (listShaped || typeof body?.input === 'string') && !MACHINE_INPUT.test(input)
     if (serviceWrittenSend(record) && Number.isFinite(at)) serviceSends.push({ input, shot, at, id, run })
-    if ((input || shot || id) && owner && Number.isFinite(at)) pending.push({ input, shot, at, id, run, owner, listShaped, status: String(record?.status ?? ''), publicRunId: String(record?.publicRunId ?? ''), chain: String(record?.retrySourceId || record?.publicRunId || ''), sentAt: Number(record?.retryOrderAt) || at, used: false })
+    if ((input || shot || id) && owner && Number.isFinite(at)) pending.push({ input, shot, fold, foldShot, at, id, run, owner, listShaped, status: String(record?.status ?? ''), publicRunId: String(record?.publicRunId ?? ''), chain: String(record?.retrySourceId || record?.publicRunId || ''), sentAt: Number(record?.retryOrderAt) || at, used: false })
   }
   // An interrupted/failed attempt that a later queued run retried (the queue records the retry source) is the same
   // message: show it once, through the retry. Every resend names the FIRST send as its source (9 Nov 2026: three
@@ -1028,8 +1047,11 @@ export function restoreOwnerTurns(result, runQueue, sessionId, rowMeta = null, {
   const newest = new Map()
   for (const p of pending) newest.set(p.chain, p) // records arrive in admission order
   for (const p of pending) p.superseded = SUPERSEDED_STATUSES.has(p.status) && (retried.has(p.publicRunId) || newest.get(p.chain) !== p)
+  // `foldedOnly` (a routed agent without WIZARD_ROUTED_OWNER_TURNS): only the rows that carried folded messages
+  // (issue 804) change; every other row stays exactly as Hermes sent it.
+  if (foldedOnly) for (let index = pending.length - 1; index >= 0; index -= 1) if (!folded.has(pending[index].publicRunId)) pending.splice(index, 1)
   if (!pending.length) return result
-  if (!result.includes('internal_notification') && !pending.some((p) => p.listShaped && !p.superseded)) return result
+  if (!result.includes('internal_notification') && !pending.some((p) => p.listShaped && !p.superseded) && !folded.size) return result
   let payload
   try { payload = JSON.parse(result.toString('utf8')) } catch { return result }
   const collections = ['data', 'messages', 'items'].filter((key) => Array.isArray(payload?.[key]))
@@ -1044,6 +1066,8 @@ export function restoreOwnerTurns(result, runQueue, sessionId, rowMeta = null, {
   if (typeof rowMeta === 'function' && lookupIds.length) {
     try { const found = rowMeta(sessionId, lookupIds); if (found instanceof Map) metaById = found } catch { /* fall back to text matching */ }
   }
+  // A row that carried folded messages, and the turn it belongs to (issue 804).
+  const splitOf = new Map()
   // Rows Hermes already shows as normal user messages (older Hermes) claim their queued turn first, so an
   // internal copy of the same turn is not restored beside them.
   for (const row of userRows) {
@@ -1051,7 +1075,7 @@ export function restoreOwnerTurns(result, runQueue, sessionId, rowMeta = null, {
     const text = visibleInputText(row.content).trim()
     const at = Number(row.timestamp ?? row.created_at)
     const seen = pending.find((p) => !p.used && sameOwnerTurn(p, text) && Number.isFinite(at) && at >= p.at - 5 && at - p.at <= OWNER_TURN_WINDOW_SECONDS)
-    if (seen) seen.used = true
+    if (seen) { seen.used = true; if (folded.has(seen.publicRunId)) splitOf.set(row, seen) }
   }
   const strongClaim = (row) => {
     const meta = metaById.get(row.id)
@@ -1093,6 +1117,7 @@ export function restoreOwnerTurns(result, runQueue, sessionId, rowMeta = null, {
       if (!match) continue
       match.used = true
       claimed.set(row, match)
+      if (folded.has(match.publicRunId)) splitOf.set(row, match)
     }
   }
   const fix = (row) => {
@@ -1105,9 +1130,22 @@ export function restoreOwnerTurns(result, runQueue, sessionId, rowMeta = null, {
     else if (Array.isArray(rest.content)) rest.content = rest.content.filter((part) => !(typeof part?.text === 'string' && part.text.startsWith('[System:')))
     return rest
   }
-  for (const key of collections) payload[key] = payload[key].map(fix)
+  // The messages a folded turn carried, right after its first one, each as the owner wrote it (issue 804).
+  const foldedRows = (p, at, marker = null) => (folded.get(p.publicRunId) ?? []).map((f, index) => {
+    f.used = true
+    return { id: `queue-${f.publicRunId}`, session_id: sessionId, role: 'user', timestamp: at + (index + 1) / 1000, content: f.shot || f.input,
+      ...(marker ? { wizard_queue: { ...marker, public_run_id: f.publicRunId } } : {}) }
+  })
+  const split = (row, fixed) => {
+    const p = splitOf.get(row)
+    if (!p) return [fixed]
+    changed = true
+    const at = Number(row.timestamp ?? row.created_at)
+    return [{ ...fixed, content: p.shot || p.input }, ...foldedRows(p, Number.isFinite(at) ? at : p.at)]
+  }
+  for (const key of collections) payload[key] = payload[key].flatMap((row) => split(row, fix(row)))
   // Owner turns whose Hermes rows are gone entirely.
-  if (Array.isArray(payload.data)) {
+  if (Array.isArray(payload.data) && !foldedOnly) {
     const stamped = payload.data
       .filter((row) => row && typeof row === 'object' && row.display_kind !== 'hidden' && !String(row.content ?? '').startsWith('[CONTEXT COMPACTION'))
       .map((row) => Number(row.timestamp ?? row.created_at)).filter(Number.isFinite)
@@ -1123,9 +1161,10 @@ export function restoreOwnerTurns(result, runQueue, sessionId, rowMeta = null, {
         const at = UNSENT_STATUSES.has(p.status) ? p.sentAt : p.at
         const anchor = payload.data.findIndex((row) => row && typeof row === 'object' && row.display_kind !== 'hidden'
           && !String(row.content ?? '').startsWith('[CONTEXT COMPACTION') && Number(row.timestamp ?? row.created_at) > at)
+        const marker = UNSENT_STATUSES.has(p.status) ? { status: p.status, reason: 'not_sent' } : null
         const row = { id: `queue-${p.publicRunId}`, session_id: sessionId, role: 'user', timestamp: at, content: p.shot || p.input,
-          ...(UNSENT_STATUSES.has(p.status) ? { wizard_queue: { status: p.status, reason: 'not_sent', public_run_id: p.publicRunId } } : {}) }
-        payload.data.splice(anchor < 0 ? payload.data.length : anchor, 0, row)
+          ...(marker ? { wizard_queue: { ...marker, public_run_id: p.publicRunId } } : {}) }
+        payload.data.splice(anchor < 0 ? payload.data.length : anchor, 0, row, ...foldedRows(p, at, marker))
         p.used = true
         changed = true
       }
@@ -3681,6 +3720,9 @@ function buildWizardServer(options, lifetime) {
   // retention in a words-only ledger (WIZARD_OWNER_TURN_LEDGER=1). Both off by default.
   const ownerTurnRetry = options.ownerTurnRetry === true
   const ownerTurnLedger = options.ownerTurnLedger === true
+  // Issue 804: without the switch, a routed agent's history still shows owner messages folded into one turn as the
+  // messages the owner sent; nothing else in it changes.
+  const routedFoldedTurns = (raw, queue, sessionId) => restoreOwnerTurns(raw, queue, sessionId, null, { ownerText: true, foldedOnly: true })
   const routedOwnerTurns = options.routedOwnerTurns === true
     ? (raw, queue, sessionId, agent) => {
         const home = routedAgentMedia(agent)?.home
@@ -3700,7 +3742,7 @@ function buildWizardServer(options, lifetime) {
   // Who archived a chat (issue 764): one log line per archive change, kept in archive-log.jsonl beside the thread state.
   const archiveLog = options.archiveLog ?? createArchiveLog({ path: options.archiveLogPath ? resolve(String(options.archiveLogPath))
     : options.threadTitleStatePath ? join(dirname(resolve(String(options.threadTitleStatePath))), 'archive-log.jsonl') : '' })
-  const routedQueues = agents && options.runQueueStatePath ? createRoutedQueues({ recordArchive: change => archiveLog.record(change), launchHold, archiveHold: () => archiveHoldOn(), registry: agents, queuedHistory: queuedOwnerHistory, restoreOwnerTurns: routedOwnerTurns, keepOwnerTurns: ownerTurnLedger, own: dispose => lifetime.own(dispose), ...providerRecoveryOptions, pollIntervalMs: options.runQueuePollIntervalMs ?? 1500, maxActive: Number(options.runQueueMaxActive ?? 8),
+  const routedQueues = agents && options.runQueueStatePath ? createRoutedQueues({ recordArchive: change => archiveLog.record(change), launchHold, archiveHold: () => archiveHoldOn(), registry: agents, queuedHistory: queuedOwnerHistory, restoreOwnerTurns: routedOwnerTurns || routedFoldedTurns, keepOwnerTurns: ownerTurnLedger, own: dispose => lifetime.own(dispose), ...providerRecoveryOptions, pollIntervalMs: options.runQueuePollIntervalMs ?? 1500, maxActive: Number(options.runQueueMaxActive ?? 8),
     ...(options.runQueueLaunchWaitMs !== undefined ? { launchWaitMs: Number(options.runQueueLaunchWaitMs) } : {}),
     decorateDispatch: (agentId, sessionId, body) => {
       // Mark done (wizard-ux issue 2166): the owner's done events as they stand at dispatch, not at admission.
