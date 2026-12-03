@@ -1125,7 +1125,28 @@ export function createAgentRegistry(options = {}) {
 
   const idempotency = () => readJson(idempotencyPath) ?? {}
 
-  async function create(body, { idempotencyKey = '', deferStart = false } = {}) {
+  // Issue 809: run an agent's first runtime apply, recording its outcome like create always did. { ok, error }.
+  async function applyNew(id) {
+    let outcome = { ok: true, error: '' }
+    try {
+      if (restricted(read(id))) await options.beforeRestrictedStart?.(id)
+      const result = await runtime.apply(id)
+      writeServiceState(id, { last_error: result?.last_error === 'claude_login_missing' ? 'claude_login_missing' : '' })
+      if (result?.ok === false) outcome = { ok: false, error: 'runtime_failed' }
+    } catch (error) {
+      const code = runtimeError(error)
+      writeServiceState(id, { last_error: code })
+      outcome = { ok: false, error: code }
+    }
+    await refreshCatalog(id).catch(() => undefined)
+    return outcome
+  }
+
+  /**
+   * `background` (issue 809, switch wizard/private-agent-ahead): answer once the agent is written and run its first
+   * runtime apply behind the answer; the result carries `applied`, a promise of { ok, error } that never rejects.
+   */
+  async function create(body, { idempotencyKey = '', deferStart = false, background = false } = {}) {
     // Library-only owner import reservation; HTTP callers cannot set this option.
     if (deferStart && isolation !== 'restricted') fail(409, 'import_requires_restricted', 'agent.runtime')
     if (!body || typeof body !== 'object' || Array.isArray(body)) fail(400, 'invalid_request', 'agent.body')
@@ -1206,6 +1227,7 @@ export function createAgentRegistry(options = {}) {
     }
     writeServiceState(id, { desired: deferStart ? 'stopped' : 'running', started_at: deferStart ? 0 : now(), last_error: '' })
     if (deferStart) return { agent: read(id), replayed: false }
+    if (background) return { agent: read(id), replayed: false, applied: applyNew(id) }
     try {
       if (restricted(agent)) await options.beforeRestrictedStart?.(id)
       const result = await runtime.apply(id)
@@ -1213,6 +1235,20 @@ export function createAgentRegistry(options = {}) {
     } catch (error) { writeServiceState(id, { last_error: runtimeError(error) }) }
     await refreshCatalog(id).catch(() => undefined)
     return { agent: read(id), replayed: false }
+  }
+
+  /** Issue 809: apply an existing container agent again (a background first apply cut short by a restart). */
+  async function reapply(id) {
+    const agent = read(id)
+    if (!agent || agent.runtime?.kind !== 'container' || id === MAIN_AGENT_ID) return { ok: false, error: 'agent_not_found' }
+    if (!runtime) return { ok: false, error: 'runtime_unavailable' }
+    return applyNew(id)
+  }
+
+  /** Issue 809: ask the runtime helper to fetch what a first agent on `provider` needs, before it exists. */
+  async function prepareRuntime(provider) {
+    if (!runtime?.prepare) return { ok: false, error: 'runtime_unavailable' }
+    try { return { ok: true, ...(await runtime.prepare({ provider })) } } catch (error) { return { ok: false, error: runtimeError(error) } }
   }
 
   async function update(id, body) {
@@ -1637,7 +1673,7 @@ export function createAgentRegistry(options = {}) {
       if (agent.runtime.kind === 'profile') return options.mainHome ? join(options.mainHome, 'profiles', agent.runtime.profile) : ''
       return join(folder(id), 'home')
     },
-    agentsDir, list, read, status, upstream, fetchAgent, apiKey, agentOptions, standardOnlyApps, providers, create, update, setRunning,
+    agentsDir, list, read, status, upstream, fetchAgent, apiKey, agentOptions, standardOnlyApps, providers, create, update, setRunning, reapply, prepareRuntime,
     credentialValues: () => [...new Set([...folderIds(), ...appRuntimes().map(a => a.id)])].flatMap(id => [apiKey(id),gatewayKey(id)]).filter(Boolean),
     catalogContains, refreshCatalog, observeSessions,
     pinnedAgent, pinnedAgents, pin, runAgents, latestThreadRun: (agentId, sessionId) => [...runs.values()].flat().filter(row => row.agent_id === agentId && row.session_id === sessionId).at(-1), runAgent: runId => { const ids = runAgents(runId); if (ids.length > 1) fail(409, 'ambiguous_thread', 'agent.ambiguous_thread'); return ids[0] ?? '' }, noteRun, defaultAgentId, canStartAgent,
@@ -1751,6 +1787,8 @@ export function createRuntimeClient({ url, token, fetchImpl = fetch, timeoutMs =
     incognitoStop: (id, payload) => call('POST', `/agents/${encodeURIComponent(id)}/incognito/stop`, payload),
     incognitoLease: (id, payload) => call('POST', `/agents/${encodeURIComponent(id)}/incognito/lease`, payload),
     apply: (id) => call('POST', `/agents/${encodeURIComponent(id)}/apply`),
+    // Issue 809: images a first agent on `provider` needs, fetched before it exists (an older helper answers 404).
+    prepare: (payload) => call('POST', '/prepare', payload),
     start: (id) => call('POST', `/agents/${encodeURIComponent(id)}/start`),
     stop: (id) => call('POST', `/agents/${encodeURIComponent(id)}/stop`),
     inspect: (id) => call('POST', `/agents/${encodeURIComponent(id)}/inspect`),
