@@ -83,6 +83,10 @@ function unescapeXml(text) {
   return out
 }
 
+// Caption markup (srv3 <s> word spans) goes; the text is plain words for the agent, never HTML, so any < or > left
+// after that goes too.
+const stripTags = (text) => String(text).replace(/<[^>]*>/gu, '').replace(/[<>]/gu, ' ')
+
 /** YouTube timed text (classic `<text start dur>` or srv3 `<p t d>`) -> [{ start, end, text }] in ms. */
 export function parseTimedText(xml) {
   const cues = []
@@ -90,14 +94,14 @@ export function parseTimedText(xml) {
   for (const match of source.matchAll(/<text\b([^>]*)>([\s\S]*?)<\/text>/gu)) {
     const start = Number(match[1].match(/\bstart="([\d.]+)"/u)?.[1])
     const dur = Number(match[1].match(/\bdur="([\d.]+)"/u)?.[1] ?? 0)
-    const text = oneLine(unescapeXml(match[2].replace(/<[^>]+>/gu, '')), 1000)
+    const text = oneLine(stripTags(unescapeXml(stripTags(match[2]))), 1000)
     if (Number.isFinite(start) && text) cues.push({ start: Math.round(start * 1000), end: Math.round((start + (dur || 0)) * 1000), text })
   }
   if (cues.length) return cues
   for (const match of source.matchAll(/<p\b([^>]*)>([\s\S]*?)<\/p>/gu)) {
     const start = Number(match[1].match(/\bt="(\d+)"/u)?.[1])
     const dur = Number(match[1].match(/\bd="(\d+)"/u)?.[1] ?? 0)
-    const text = oneLine(unescapeXml(match[2].replace(/<[^>]+>/gu, '')), 1000)
+    const text = oneLine(stripTags(unescapeXml(stripTags(match[2]))), 1000)
     if (Number.isFinite(start) && text) cues.push({ start, end: start + (dur || 0), text })
   }
   return cues
