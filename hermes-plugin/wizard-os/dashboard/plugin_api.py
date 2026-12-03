@@ -186,7 +186,9 @@ def get_claude_model_cooldowns():
 
 
 @router.get('/provider-accounts/{provider}')
-def get_provider_accounts(provider: str):
+def get_provider_accounts(provider: str, response: Response):
+    # The listing carries each account's full address (emailAddress): never keep it in a browser or proxy cache.
+    response.headers['Cache-Control'] = 'no-store'
     if provider not in _accounts.PROVIDERS:
         raise HTTPException(404, 'Unknown provider')
     try:

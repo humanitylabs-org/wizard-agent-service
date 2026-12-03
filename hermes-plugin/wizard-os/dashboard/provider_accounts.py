@@ -411,6 +411,12 @@ def provider_accounts(provider, read=None, fetch=None, renew=None):
         if not raw and slug == 'anthropic' and row.get('access_token'):
             with _LOCK:
                 raw = _CACHE.get(('email', hashlib.sha256(row['access_token'].encode()).hexdigest()))
+            if not raw:
+                # The usage call failed but the profile (already read for the row's identity) still names the
+                # account: the owner can tell rows apart during a usage outage too.
+                prof = _claude_profile(row['access_token'])
+                given = str(((prof or {}).get('account') or {}).get('email') or '').strip() if isinstance(prof, dict) else ''
+                raw = given if re.fullmatch(r'[^@\s]{1,64}@[^@\s]{1,120}', given) else None
         email = _masked(raw or row.get('label'))
         extra = {}
         # A short one-way hash of the exact email lets the connection app tell "the same account" apart from two
@@ -420,6 +426,10 @@ def provider_accounts(provider, read=None, fetch=None, renew=None):
         exact = str(raw or '').strip().lower()
         if exact and re.fullmatch(r'[^@\s]{1,64}@[^@\s]{1,120}', exact):
             extra['emailHash'] = hashlib.sha256(exact.encode()).hexdigest()[:16]
+            # The owner's own connection app labels each row by its full address (claude-connection#38: m***@g***
+            # could not tell three Gmail accounts apart). `email` stays masked for every other reader; the app drops
+            # this field from what it hands to other apps.
+            extra['emailAddress'] = str(raw).strip()
         state = str(row.get('last_status') or 'ready')
         # Hermes calls a healthy OAuth grant "ok"; the connection apps use "ready".
         if state == 'ok':

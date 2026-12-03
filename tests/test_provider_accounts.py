@@ -37,9 +37,11 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(len(self.calls), 2)
         self.assertTrue(all(kw['read_only'] for _, kw in self.calls))
         self.assertTrue(all(kw['base_url'] == 'https://chatgpt.com/backend-api/codex' for _, kw in self.calls))
-        text = json.dumps(out)
+        # The full address is only in `emailAddress` (the owner's own connection app, claude-connection#38).
+        text = json.dumps([{k: v for k, v in a.items() if k != 'emailAddress'} for a in out['accounts']])
         for secret in ('SECRET', 'private@example.com', 'access_token', 'refresh_token'):
             self.assertNotIn(secret, text)
+        self.assertNotIn('SECRET', json.dumps(out))
 
     def test_priority_order_marks_the_sign_in_hermes_tries_first(self):
         rows = [row('a', 'r1', 'Work'), row('b', 'r2', 'Home')]
@@ -122,9 +124,36 @@ class AccountsTest(unittest.TestCase):
         out = m.provider_accounts('chatgpt', lambda _: [row(), row('b', 'r2')], self.fetch)
         want = hashlib.sha256(b'private@example.com').hexdigest()[:16]
         self.assertEqual([a['emailHash'] for a in out['accounts']], [want, want])
-        self.assertNotIn('private@example.com', json.dumps(out))
+        self.assertNotIn('private@example.com', json.dumps([{k: v for k, v in a.items() if k != 'emailAddress'} for a in out['accounts']]))
         plain = row(label='Work'); plain['access_token'] = 'opaque'
         self.assertNotIn('emailHash', m.provider_accounts('claude', lambda _: [plain], self.fetch)['accounts'][0])
+
+    def test_attested_email_is_given_whole_only_as_email_address(self):
+        # claude-connection#38: three Gmail rows read m***@g***, b***@g***, o***@g***. The owner's app needs the
+        # attested address; `email` stays masked for every other reader, and an owner-typed label never counts.
+        out = m.provider_accounts('chatgpt', lambda _: [row(label='Subscription')], self.fetch)['accounts'][0]
+        self.assertEqual((out['email'], out['emailAddress'], out['name']), ('p***@e***', 'private@example.com', 'Subscription'))
+        calls = self.claude_rows({'tok-a': {'account': {'uuid': 'acc-11111111', 'email': 'Miguel.Example@gmail.com'},
+                                            'organization': {'uuid': 'org-22222222'}}})
+        claude = self.claude('a1b2c3', 'tok-a')
+        account = m.provider_accounts('claude', lambda _: [claude], self.fetch)['accounts'][0]
+        self.assertTrue(calls)
+        self.assertEqual((account['email'], account['emailAddress']), ('M***@g***', 'Miguel.Example@gmail.com'))
+        labelled = row(label='other@example.com'); labelled['access_token'] = 'opaque'
+        self.assertNotIn('emailAddress', m.provider_accounts('claude', lambda _: [labelled], self.fetch)['accounts'][0])
+
+    def test_email_address_survives_a_usage_outage(self):
+        # Codex P2 on AS#807: the usage call fails, the profile still names the account.
+        original = m._anthropic_get
+        def fake(path, token):
+            if path == 'usage':
+                raise OSError('503')
+            return {'account': {'uuid': 'acc-55555555', 'email': 'outage@example.com'}, 'organization': {'uuid': 'org-66666666'}}
+        m._anthropic_get = fake
+        self.addCleanup(setattr, m, '_anthropic_get', original)
+        account = m.provider_accounts('claude', lambda _: [self.claude('a1', 'tok-x')], self.fetch)['accounts'][0]
+        self.assertIsNone(account['usage'])
+        self.assertEqual((account['email'], account['emailAddress']), ('o***@e***', 'outage@example.com'))
 
     def test_listing_declares_it_reports_email_hashes(self):
         # Connection apps fall back to comparing masked emails only for plugins that predate emailHash; this marker
@@ -213,8 +242,10 @@ class AccountsTest(unittest.TestCase):
         # One profile lookup per token and listing serves both identity and usage labels.
         self.assertEqual(sorted(calls), ['tok-code', 'tok-code', 'tok-new', 'tok-old', 'tok-old'])
         text = json.dumps(out)
-        for secret in ('acc-1111', 'org-2222', 'other@example.com', 'tok-'):
+        for secret in ('acc-1111', 'org-2222', 'tok-'):
             self.assertNotIn(secret, text)
+        self.assertEqual(added['emailAddress'], 'other@example.com')   # only there (claude-connection#38)
+        self.assertNotIn('other@example.com', json.dumps({k: v for k, v in added.items() if k != 'emailAddress'}))
         # After the owner removes the duplicate, the same row remains with one grant.
         m._CACHE.clear()
         after = m.provider_accounts('claude', lambda _: rows[:2], self.fetch)['accounts']
