@@ -420,6 +420,10 @@ def provider_accounts(provider, read=None, fetch=None, renew=None):
         exact = str(raw or '').strip().lower()
         if exact and re.fullmatch(r'[^@\s]{1,64}@[^@\s]{1,120}', exact):
             extra['emailHash'] = hashlib.sha256(exact.encode()).hexdigest()[:16]
+            # The owner's own connection app labels each row by its full address (claude-connection#38: m***@g***
+            # could not tell three Gmail accounts apart). `email` stays masked for every other reader; the app drops
+            # this field from what it hands to other apps.
+            extra['emailAddress'] = str(raw).strip()
         state = str(row.get('last_status') or 'ready')
         # Hermes calls a healthy OAuth grant "ok"; the connection apps use "ready".
         if state == 'ok':
