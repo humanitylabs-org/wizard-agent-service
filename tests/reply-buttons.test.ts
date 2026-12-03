@@ -32,6 +32,17 @@ describe('reply buttons: every agent is told, no switch', () => {
     for (const g of groups) for (const b of g.buttons) expect(b.label).not.toMatch(/^(yes|no|approve|decline)$/i)
     expect(replyButtonsNote()).toBe(REPLY_BUTTONS_INSTRUCTIONS)
   })
+  it('one round of decisions at a time: buttons end the turn, wait for the answers, at most three groups, answers arrive as one form (issue 804)', () => {
+    const note = REPLY_BUTTONS_INSTRUCTIONS
+    expect(note).toContain('A reply that contains buttons ends your turn')
+    expect(note).toContain('Wait for the owner\'s answers to that reply before you raise any new decision')
+    expect(note).toContain('never put a question that depends on an earlier answer alongside it: it goes in the next round')
+    expect(note).toContain('At most three button groups per reply')
+    expect(note).toContain('arrive together, as one message, once every group in your reply is answered, or when the owner sends only some of them')
+    expect(note).not.toContain('several taps a few seconds apart arrive together')
+    // The note's own example stays within its rule.
+    expect((note.match(/^\[WIZARD_BUTTONS_V1\]/gm) || []).length).toBeLessThanOrEqual(3)
+  })
   for (const kind of kinds) it(`main and routed runs alike / ${kind}`, async () => {
     const s: any = await scene(kind, ({ root }: any) => ({ pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false }))
     try {

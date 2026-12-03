@@ -118,7 +118,57 @@ async function slowAdmission(s) {
   assert.equal(sends.length,1,`${s.kind}: the slow message must reach Hermes exactly once`)
   for (const run of s.runs.values()) Object.assign(run,{status:'completed',output:'Synthetic cleanup'})
 }
+// Issue 804: owner messages that wait behind a running turn in one thread reach the agent as ONE follow-up turn, in
+// order, each with its own words and taps line; the thread still shows each message as its own bubble, and every one
+// of their run ids reads the one reply. A single waiting message and a steer into the running turn are unchanged.
+async function foldWaitingOwnerTurns(s) {
+  const sid = 'wizard_parity_fold'
+  const sends = () => s.seen.filter(r => r.method === 'POST' && r.path.endsWith('/v1/runs') && r.body?.session_id === sid)
+  const finishAll = () => { for (const run of s.runs.values()) if (run.session_id === sid && run.status === 'running') Object.assign(run, { status: 'completed', output: 'Synthetic reply', updated_at: Date.now() / 1000 }) }
+  const settle = async (ids, count) => { for (let i = 0; i < 60 && sends().length < count; i++) { for (const id of ids) await s.request(`/v1/runs/${id}`); await new Promise(r => setTimeout(r, 20)) } }
+  try {
+    assert.equal((await s.request('/api/sessions', post({ id: sid, source: 'wizard-mobile' }))).status, 201)
+    const first = await (await s.request('/v1/runs', post({ session_id: sid, input: 'Synthetic long first task', model: 'fixture-model', provider: 'anthropic' }))).json()
+    assert.equal(sends().length, 1)
+    // A steer into the running turn still goes to that turn, as today.
+    const steer = await s.request(`/v1/runs/${first.run_id}/steer`, post({ input: 'Synthetic steer while working' }))
+    assert.ok([200, 202].includes(steer.status), `${s.kind}: steer into the running turn`)
+    const words = ['Tapped Turn it on · Synthetic switch\n[WIZARD_TAPS_V1]{"taps":[{"group":"Synthetic switch","button":"on","label":"Turn it on"}]}',
+      'Tapped Drop it · Synthetic sound\n[WIZARD_TAPS_V1]{"taps":[{"group":"Synthetic sound","button":"drop","label":"Drop it"}]}',
+      'Synthetic typed afterthought']
+    const ids = []
+    for (const input of words) {
+      const r = await (await s.request('/v1/runs', post({ session_id: sid, input, model: 'fixture-model', provider: 'anthropic' }))).json()
+      assert.equal(r.status, 'queued'); ids.push(r.run_id)
+    }
+    assert.equal(sends().length, 1, `${s.kind}: nothing more reaches a busy thread`)
+    finishAll(); await settle(ids, 2)
+    assert.equal(sends().length, 2, `${s.kind}: three waiting owner messages start exactly one follow-up turn`)
+    const input = sends()[1].body.input
+    const text = typeof input === 'string' ? input : JSON.stringify(input)
+    let at = -1
+    for (const word of words) { const next = text.indexOf(typeof input === 'string' ? word : JSON.stringify(word).slice(1, -1)); assert.ok(next > at, `${s.kind}: every message, in order`); at = next }
+    assert.equal((text.match(/\[WIZARD_TAPS_V1\]/g) || []).length, 2, `${s.kind}: each tap message keeps its own taps line`)
+    for (const id of ids) assert.equal((await (await s.request(`/v1/runs/${id}`)).json()).status, 'running', `${s.kind}: every folded message shows the one turn working`)
+    finishAll()
+    for (const id of ids) {
+      const run = await (await s.request(`/v1/runs/${id}`)).json()
+      assert.equal(run.status, 'completed', `${s.kind}: every folded message ends with the one reply`); assert.equal(run.run_id, id)
+    }
+    await settle(ids, 3)
+    assert.equal(sends().length, 2, `${s.kind}: no further turn after the one reply`)
+    const history = await (await s.request(`/api/sessions/${sid}/messages?view=wizard`)).json()
+    const owner = (history.data || []).filter(m => m.role === 'user').map(m => m.content)
+    assert.deepEqual(owner.slice(-3), words, `${s.kind}: the thread shows each message the owner sent, once, in order`)
+    // One waiting message: exactly as before, its own words and nothing else.
+    const lone = await (await s.request('/v1/runs', post({ session_id: sid, input: 'Synthetic lone follow-up', model: 'fixture-model', provider: 'anthropic' }))).json()
+    finishAll(); await settle([lone.run_id], 3)
+    assert.equal(sends().length, 3)
+    assert.equal(sends()[2].body.input, 'Synthetic lone follow-up', `${s.kind}: a single message is sent unchanged`)
+  } finally { for (const run of s.runs.values()) Object.assign(run, { status: 'completed', output: 'Synthetic cleanup' }) }
+}
 export const queueChecks = {
+ 'fold-waiting-owner-turns': foldWaitingOwnerTurns,
  'slow-admission': slowAdmission,
  'pending-steer-replay': pendingSteer,
  'queue-busy': s=>exercise(s),
