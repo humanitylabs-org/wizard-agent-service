@@ -13,12 +13,13 @@ import { Readable, Transform } from 'node:stream'
 import { guardOwnerThreadWrite, isTurnWritePath, OwnerThreadWriteError, withoutAgentToAgentTurns } from './owner-thread-write.mjs'
 import { pipeline } from 'node:stream/promises'
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { createRemoteJWKSet, jwtVerify } from 'jose'
 import { contentDisposition } from './content-disposition.mjs'
 import { createDevices, devicesTool } from './devices.mjs'
-import { transcribeTool } from './transcribe.mjs'
+import { sealWav, transcribeTool } from './transcribe.mjs'
+import { applyScreenContext, createScreenContextResolver, screenContextInstructions, SCREEN_NOTE_FIELD, youTubeAudioTranscriber } from './screen-context.mjs'
 import { collapseSpeechRepeats } from './speech-repeats.mjs'
 import { projectOpenAskSession, backgroundHelperStatus, threadBackground, liveWorker, ENDED_WITH_ERROR, replyEpoch } from './open-ask.mjs'
 import { searchHermesSessionTextAsync } from './session-text-search-worker.mjs'
@@ -418,9 +419,12 @@ function directBody(method, pathname, body, contract, osInstructions = '', noteF
     throw Object.assign(new Error('operator namespace is reserved'), { status: 400 })
   }
   if (!isRunCreate) return body
+  // The orb's screen context (wizard-ux issue 2301): a note the Service itself resolved before admission, framed as
+  // background in the instructions, never in the owner's message; the field itself never reaches Hermes.
+  const { [SCREEN_NOTE_FIELD]: screenNote, ...run } = value
   return Buffer.from(JSON.stringify({
-    ...value,
-    instructions: [withSmartInbox(withAskMax(runInstructions(contract), typeof askMax === 'function' ? askMax() : 140), typeof smartOn === 'function' && smartOn() === true) + (typeof osInstructions === 'function' ? osInstructions(value.session_id) : osInstructions), typeof noteFor === 'function' ? noteFor(value.session_id) : '', clientViewContext(value.instructions)].filter(Boolean).join('\n\n'),
+    ...run,
+    instructions: [withSmartInbox(withAskMax(runInstructions(contract), typeof askMax === 'function' ? askMax() : 140), typeof smartOn === 'function' && smartOn() === true) + (typeof osInstructions === 'function' ? osInstructions(value.session_id) : osInstructions), typeof noteFor === 'function' ? noteFor(value.session_id) : '', clientViewContext(value.instructions), screenContextInstructions(screenNote)].filter(Boolean).join('\n\n'),
     ...runContractFields(contract),
   }))
 }
@@ -3237,6 +3241,13 @@ function buildWizardServer(options, lifetime) {
   // wizard_transcribe on the gateway (server/transcribe.mjs): the box's Wizard Voice Service on loopback, for the
   // agent's own audio files. Bound with the agent registry (it resolves each agent's home).
   let transcribeTools = null
+  // The orb's screen context (wizard-ux issue 2301): YouTube through its public pages (no account), the box's
+  // transcriber for a video with no captions. Runs only for a run that carries a packet (the phone's switch is on).
+  const resolveScreenContext = options.resolveScreenContext ?? createScreenContextResolver({
+    fetchImpl: options.screenContextFetch ?? rawFetchImpl,
+    transcribeAudio: options.sttConfigured === false ? null : (url, start, seconds, signal) => youTubeAudioTranscriber({ sttOrigin, fetchImpl, modelInfo: () => sttModelInfo(), readingOf: speechText, spawnImpl: spawn, sealWav })(url, start, seconds, signal),
+    log: (line) => process.stdout.write(`[screen-context] ${line}\n`),
+  })
   const builtinTools = (agentId) => [...(catchUpTools(agentId)?.list() || []), ...(onboarding?.list(agentId) || []), ...(followUps?.list(agentId) || []), ...(reachOut?.list(agentId) || []), ...(spacesTools?.list(agentId) || []), ...deviceTools.list(agentId), ...(transcribeTools?.list(agentId) || [])]
   // System capability registry (issue 463, capabilities.mjs), on for everyone: the wizard_capabilities tool, the
   // generated kernel index line and the routed run note.
@@ -3814,6 +3825,8 @@ function buildWizardServer(options, lifetime) {
     heldFirstSendQueue: async agent => (restartGate && routedQueues ? routedQueues.queueFor(agent) : null),
     ownerTurnRetry,
     clientViewContext,
+    applyScreenContext: (body, opts) => applyScreenContext(body, resolveScreenContext, opts),
+    screenContextInstructions,
     noteAgentInput: (agent, sessionId, runId, value, createdAt) => {
       const body = JSON.stringify({ input: value.input })
       const candidate = durableScreenshotCandidate({ body, createdAt: createdAt || Date.now() / 1000 })
@@ -10091,6 +10104,9 @@ function buildWizardServer(options, lifetime) {
         let trustedPaths = []
         let audioPaths = []
         const steerPathId = upstreamPath.match(/^\/v1\/runs\/([A-Za-z0-9._:-]+)\/steer$/)?.[1] ?? ''
+        // The orb's screen context (wizard-ux issue 2301): the phone's packet becomes the Service's own note before the
+        // turn is admitted (its screenshot joins the files only when the resolver needs it); a note a client sends is dropped.
+        if (body && request.method === 'POST' && (upstreamPath === '/v1/runs' || steerPathId)) body = await applyScreenContext(body, resolveScreenContext, { allowed: !operator && !steerPathId && principal.kind === 'owner' })
         if (body && (upstreamPath === '/v1/runs' || steerPathId)) {
           const prepared = await prepareRunBody(body, resolveFiles, upstreamPath === '/v1/runs')
           body = prepared.body

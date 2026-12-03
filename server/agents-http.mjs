@@ -848,6 +848,18 @@ export async function proxyToAgent(ctx, { agent, method, upstreamPath, searchPar
       if (!isModelChange && value.model === agent.model.model) delete value.model
     }
   }
+  // The orb's screen context (wizard-ux issue 2301), the same for every agent kind: the phone's packet becomes the
+  // Service's own note before files are resolved (its screenshot joins them only for an agent that may receive files);
+  // a note a client sends is dropped, and neither field reaches the agent's Hermes.
+  let screenNote = ''
+  if (method === 'POST' && value && typeof value === 'object' && (upstreamPath === '/v1/runs' || /^\/v1\/runs\/[^/]+\/steer$/u.test(upstreamPath))
+    && (Object.hasOwn(value, 'screen_context') || Object.hasOwn(value, 'wizard_screen_note'))) {
+    const owner = principalOf(request).kind === 'owner' && upstreamPath === '/v1/runs'
+    if (ctx.applyScreenContext && owner) value = JSON.parse((await ctx.applyScreenContext(Buffer.from(JSON.stringify(value)), { allowed: true, attach: agent.permissions.files !== 'none' })).toString('utf8'))
+    screenNote = owner ? ctx.screenContextInstructions?.(value.wizard_screen_note) || '' : ''
+    delete value.screen_context
+    delete value.wizard_screen_note
+  }
   // Owner file ids are a service capability, not something an agent's Hermes understands.
   // Authorize before resolving anything (including ids in the agent's own thread).
   if (method === 'POST' && (upstreamPath === '/v1/runs' || /^\/v1\/runs\/[^/]+\/steer$/u.test(upstreamPath))) {
@@ -874,7 +886,7 @@ export async function proxyToAgent(ctx, { agent, method, upstreamPath, searchPar
     // Issue 631: the private default agent's own turn notes (a signal sweep posted into its Daily).
     const own = await ctx.routedTurnNote?.(agent, sessionId, value, request) || ''
     // Issue 748: an agent that may never mark a thread needs_you (Philosopher) gets the contract without it.
-    value = { ...value, instructions: withStatusNever(withSmartInbox(withAskMax(ctx.runInstructions || agentRunInstructions(ctx.responseStyle?.()), ctx.askMax?.() ?? 140), ctx.smartInbox?.() === true) + (note ? `\n\n${note}` : '') + (followUp ? `\n${followUp}` : '') + (own ? `\n${own}` : ''), statusNever(agent)) + (screenContext ? `\n\n${screenContext}` : '') }
+    value = { ...value, instructions: withStatusNever(withSmartInbox(withAskMax(ctx.runInstructions || agentRunInstructions(ctx.responseStyle?.()), ctx.askMax?.() ?? 140), ctx.smartInbox?.() === true) + (note ? `\n\n${note}` : '') + (followUp ? `\n${followUp}` : '') + (own ? `\n${own}` : ''), statusNever(agent)) + (screenContext ? `\n\n${screenContext}` : '') + (screenNote ? `\n\n${screenNote}` : '') }
     delete value.delegation_delivery
     delete value.response_rendering
   }
