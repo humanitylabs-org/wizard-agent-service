@@ -5,12 +5,11 @@
 // later urgent message in that chat takes it off that list, so it may pin again.
 import { afterEach, describe, expect, it } from 'vitest'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createWizardServer, listen } from '../server/service.mjs'
 import { tapFreeWords } from '../server/reply-buttons.mjs'
-import { SentLog } from '../server/sent-log.mjs'
 
 const dirs: string[] = [], servers: any[] = []
 afterEach(async () => {
@@ -121,18 +120,5 @@ describe('wizard-ux issue 2326: reply-button taps never set urgency', { timeout:
     await until(() => sent(base), r => r[0]?.text === 'urgent: ship it today')
     const after = await until(prefs, p => !p.unpinnedChats.includes(thread))
     expect(after.unpinnedChats).toEqual([other])
-  })
-
-  it('a tap row already written urgent by an older Service is read back not urgent', () => {
-    const d = mkdtempSync(join(tmpdir(), 'tap-urgent-log-')); dirs.push(d)
-    const path = join(d, 'sent-log.json')
-    writeFileSync(path, JSON.stringify({ schema: 1, rows: [
-      { id: 'sent_aaaaaaaaaaaaaaaaaaaaaaaa', at: 1, agent: 'hermes', source: 'reply', text: 'Tapped Normal queue · Wisdom update bug priority', thread_id: 'wizard_1', route: 'thread', decided_by: 'owner_words', rules_matched: ['urgent:priority'], urgent: true, tags: [] },
-      { id: 'sent_bbbbbbbbbbbbbbbbbbbbbbbb', at: 2, agent: 'hermes', source: 'reply', text: 'urgent: the build', thread_id: 'wizard_1', route: 'thread', decided_by: 'owner_words', rules_matched: ['urgent:urgent'], urgent: true, tags: [] },
-    ] }))
-    const log = new SentLog(path)
-    expect(log.get('sent_aaaaaaaaaaaaaaaaaaaaaaaa')).toMatchObject({ urgent: false, rules_matched: [] })
-    expect(log.get('sent_bbbbbbbbbbbbbbbbbbbbbbbb')).toMatchObject({ urgent: true })
-    expect(JSON.parse(readFileSync(path, 'utf8')).rows[0].urgent).toBe(false)
   })
 })

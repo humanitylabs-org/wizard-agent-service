@@ -4608,10 +4608,12 @@ function buildWizardServer(options, lifetime) {
       if (linked) { sentTagsApply(linked); return }
       const row = sentLog.typed({ agent: MAIN_AGENT_ID, thread: sessionId, text, run_key: runKey, source: voice ? 'new_chat' : 'typed' })
       if (!row) return
-      const words = replyRules(text)
+      // wizard-ux issue 2326: reply-button taps are never his words (see sentReply).
+      const own = tapFreeWords(said, /\[WIZARD_TAPS_V1\]/u.test(raw)) || (said ? '' : text)
+      const words = own ? replyRules(own) : { tags: [], urgent: false }
       if (words.tags.length || words.urgent) sentTagsApply(sentLog.update(row.id, { tags: words.tags, urgent: words.urgent }))
       // Smart inbox (issue 667): "let me know when it's ready" in his first message: its finished result reaches Inbox once.
-      if (smartInboxOn() && asksToBeTold(text) && !row.notify_when_done) sentLog.update(row.id, { notify_when_done: true })
+      if (smartInboxOn() && asksToBeTold(own) && !row.notify_when_done) sentLog.update(row.id, { notify_when_done: true })
       if (row.source === 'typed') void lifetime.track(classifyTyped(row).catch(error => console.warn(`[sent-log] typed message not classified: ${error?.message || error}`)))
     } catch (error) { console.warn(`[sent-log] sent row not written: ${error?.message || error}`) }
   }

@@ -34,16 +34,10 @@ export function replyButtonsNote() {
 // wizard-ux issue 2326: a tap is the owner choosing a button, never the owner's own words. The "Tapped <label> · <group>"
 // lines are built from the agent's button label and group caption, so a caption like "Wisdom update bug priority" must
 // never count as the owner saying "priority" (urgent), a tag or a reply rule. Only words he typed beside the taps do.
-export const TAP_LINE = /^[ \t]*Tapped [^\n]*? · [^\n]*$/u
 const TAP_LINES = /^[ \t]*Tapped [^\n]*? · [^\n]*(?:\n|$)/gmu
 /** `said`: the owner's message without its [WIZARD_*_V1] blocks; `tapped`: it carried [WIZARD_TAPS_V1]. The words he
  *  typed himself: the message without its Tapped lines when it carried taps, else unchanged. */
 export function tapFreeWords(said, tapped) {
   const text = String(said ?? '')
   return tapped ? text.replace(TAP_LINES, '').trim() : text
-}
-/** A row text written from taps alone: every non-empty line is a Tapped line. */
-export function onlyTapLines(text) {
-  const lines = String(text ?? '').split('\n').filter(l => l.trim())
-  return lines.length > 0 && lines.every(l => TAP_LINE.test(l))
 }
