@@ -5,7 +5,7 @@ const realDate = v => { const [y, m, d] = v.slice(0, 10).split('-').map(Number),
 import { existsSync, readFileSync, mkdirSync, writeFileSync, renameSync, unlinkSync, statSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { randomUUID } from 'node:crypto'
-export const DEFAULT_UI_PREFERENCES = Object.freeze({ archiveAfterDays: 7, compact: false, chatAfterAction: 'stay', chatLayout: 'day', readyOrder: 'newest', subjectOrder: [], pinnedChats: [], spaces: [], savedWizards: [] })
+export const DEFAULT_UI_PREFERENCES = Object.freeze({ archiveAfterDays: 7, compact: false, chatAfterAction: 'stay', chatLayout: 'day', readyOrder: 'newest', subjectOrder: [], pinnedChats: [], unpinnedChats: [], spaces: [], savedWizards: [] })
 // 50 spaces × 500 thread ids (up to 180 chars), plus existing preferences.
 export const UI_PREFERENCES_MAX_BYTES = 5 * 1024 * 1024
 const THREAD_ID = /^[A-Za-z0-9._:-]{1,180}$/
@@ -80,6 +80,9 @@ const validators = {
   // Pinned Chats threads, in pin order, shared by every device of the owner.
   savedWizards: validSavedWizards,
   pinnedChats: v => Array.isArray(v) && v.length <= 300 && v.every(s => typeof s === 'string' && /^[A-Za-z0-9._:-]{1,180}$/.test(s)) && new Set(v).size === v.length,
+  // The owner's Unpin of a chat the shell pins by itself (said urgent, critical, #priority, today's Daily; wizard-ux issue
+  // 2326): the same on every device. A new urgent message in that chat takes it off again (service.mjs sentTagsApply).
+  unpinnedChats: v => Array.isArray(v) && v.length <= 300 && v.every(s => typeof s === 'string' && /^[A-Za-z0-9._:-]{1,180}$/.test(s)) && new Set(v).size === v.length,
 }
 const isPlainObject = v => !!v && typeof v === 'object' && !Array.isArray(v)
 // One reply shortcut: {id, label, text}. The label is the chip's words, the text the line it adds under the quote.
@@ -99,7 +102,7 @@ export function validateUiPreferences(value) {
 // Lenient: the stored file may have been written by a newer or older service or shell.
 // Keep each known key whose value is valid here and default everything else, per key.
 export function sanitizeUiPreferences(stored) {
-  const out = { ...DEFAULT_UI_PREFERENCES, subjectOrder: [], pinnedChats: [], spaces: [], savedWizards: [] }
+  const out = { ...DEFAULT_UI_PREFERENCES, subjectOrder: [], pinnedChats: [], unpinnedChats: [], spaces: [], savedWizards: [] }
   if (!isPlainObject(stored)) return out
   for (const key of Object.keys(validators)) if (Object.hasOwn(stored, key) && validators[key](stored[key])) out[key] = stored[key]
   return out
@@ -134,7 +137,7 @@ export function updateUiPreferences(path, patch) {
 // Item operations on shared lists. PUT replaces a whole list, so a device that had not pulled yet erased
 // another device's (or an agent's) change; an operation names only the item it changes and is applied to
 // the stored list inside the same synchronous read/merge/atomic rename as PUT. Every operation is idempotent.
-//   {op:'add'|'remove', key:'pinnedChats'|'subjectOrder', item:<string>}  add appends when absent
+//   {op:'add'|'remove', key:'pinnedChats'|'unpinnedChats'|'subjectOrder', item:<string>}  add appends when absent
 //   {op:'front', key:'subjectOrder', items:[...]}  these first in this order, every other stored one after
 //   {op:'add', key:'spaces', item:{id,name,threads,createdAt,agent?}}  no-op when that id exists
 //   {op:'remove', key:'spaces', item:<space id>}
@@ -166,7 +169,7 @@ const opField = key => SPACE_KEY.test(key) ? 'spaces' : WIZARD_KEY.test(key) ? '
 const SPACE_KEY = /^spaces\/([a-z0-9-]{1,48})\/(threads|name)$/
 // Operands are checked even when they change nothing (removing an absent item), so malformed ops are always a 400.
 const SUBJECT = v => typeof v === 'string' && v.length <= 120 && !/[\u0000-\u001f\u007f]/u.test(v)
-const listItem = { pinnedChats: v => typeof v === 'string' && THREAD_ID.test(v), subjectOrder: SUBJECT }
+const listItem = { pinnedChats: v => typeof v === 'string' && THREAD_ID.test(v), unpinnedChats: v => typeof v === 'string' && THREAD_ID.test(v), subjectOrder: SUBJECT }
 const badOps = () => { throw Object.assign(new Error('invalid_preferences'), { status: 400 }) }
 const ownerOf = s => s.agent || 'hermes'
 // The one-Space rule, shared by every writer: `target` keeps (or gains) these threads, the agent's other Spaces lose them.
@@ -206,13 +209,15 @@ export function applyUiPreferenceOps(prefs, ops) {
     if (Object.hasOwn(o, 'after') && o.op !== 'move') badOps()
     const { op, key, item } = o
     const sub = SPACE_KEY.exec(key)
-    if (key === 'pinnedChats' || key === 'subjectOrder') {
+    if (key === 'pinnedChats' || key === 'unpinnedChats' || key === 'subjectOrder') {
       const list = next[key].slice(), str = listItem[key](item)
       if (op === 'front' && key === 'subjectOrder' && Array.isArray(o.items) && o.items.length <= 60 && o.items.every(SUBJECT)) {
         const first = [...new Set(o.items)]
         next[key] = first.concat(list.filter(s => !first.includes(s))).slice(0, 60)
       } else if ((op === 'add' || op === 'remove') && str) next[key] = op === 'add' ? (list.includes(item) ? list : list.concat(item)) : list.filter(s => s !== item)
       else badOps()
+      // A full Unpin list drops its oldest entry: an old chat's Unpin matters least.
+      if (key === 'unpinnedChats' && next[key].length > 300) next[key] = next[key].slice(-300)
     } else if (key === 'appFavorites' || key === 'appRecentHidden') {
       const list = Array.isArray(next[key]) ? next[key] : [], id = PANEL_ID(item)
       if ((op === 'add' || op === 'remove') && id && !Object.hasOwn(o, 'items')) {

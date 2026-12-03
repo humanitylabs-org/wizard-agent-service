@@ -59,7 +59,7 @@ import { readWithChannels, putWithChannels, patchWithChannels, spacesForMigratio
 import { createSpaceFiling } from './thread-spaces.mjs'
 import { createAutoTagger, readRecentChats } from './auto-tags.mjs'
 import { createChannelsSwitch, channelOn, channelPart } from './channels-switch.mjs'
-import { replyButtonsNote } from './reply-buttons.mjs'
+import { replyButtonsNote, tapFreeWords } from './reply-buttons.mjs'
 import { createReplyActions, replyActionsNote } from './reply-actions.mjs'
 import { quickLinksNote } from './quick-links.mjs'
 import { createCapabilities } from './capabilities.mjs'
@@ -4573,6 +4573,14 @@ function buildWizardServer(options, lifetime) {
   // never makes a new one. Never blocks or changes the send.
   const tagWord = w => (String(w ?? '').toLocaleLowerCase().match(/[\p{L}\p{N}]+/gu) || []).join('')
   const sentTagsApply = row => {
+    // wizard-ux issue 2326: the owner's Unpin of an auto-pinned chat (ui-preferences unpinnedChats) holds until he says
+    // urgent in that chat again: a new urgent row takes the chat off the list, so the shell may pin it again.
+    if (row?.urgent === true && row.thread_id) {
+      try {
+        const path = resolve(bridgeOsHome || wizardOsHome(), 'ui-preferences.json')
+        if (readUiPreferences(path).unpinnedChats.includes(row.thread_id)) patchUiPreferences(path, { ops: [{ op: 'remove', key: 'unpinnedChats', item: row.thread_id }] })
+      } catch (error) { console.warn(`[sent-log] unpin not cleared: ${String(error?.message || error).slice(0, 160)}`) }
+    }
     if (!row?.tags?.length || !row.thread_id || !channelTagsOn()) return
     try {
       const store = channelStoreNow(), agent = row.agent || MAIN_AGENT_ID
@@ -4621,9 +4629,12 @@ function buildWizardServer(options, lifetime) {
       // Files with no words (issue 707: the file block is not his words) are still a reply he sent.
       const files = !said && visibleInputText(input).trim() !== ''
       if (!said && !voice && !files) return null
-      const words = said ? replyRules(said) : { intent: '', rules: [voice ? 'voice' : 'files'], tags: [], urgent: false }
+      // wizard-ux issue 2326: reply-button taps are never his words. Their Tapped lines (button label and group caption)
+      // are not read for urgency, tags or reply rules; only what he typed beside them is.
+      const tapped = /\[WIZARD_TAPS_V1\]/u.test(visibleInputText(input)), own = tapFreeWords(said, tapped)
+      const words = own ? replyRules(own) : said ? { intent: '', rules: [], tags: [], urgent: false } : { intent: '', rules: [voice ? 'voice' : 'files'], tags: [], urgent: false }
       // Smart inbox (issue 667): words that ask to be told when it is done want the finished result, once.
-      const notify = smartInboxOn() && asksToBeTold(said)
+      const notify = smartInboxOn() && asksToBeTold(own)
       const wants = !said || words.intent === 'agent' || said.includes('?') || notify
       const row = sentLog.reply({ agent: MAIN_AGENT_ID, thread: sessionId, text: said || (voice ? 'Voice message' : 'Attachment'), run_key: runKey, wants_reply: wants,
         rules: words.rules.length ? words.rules : [wants ? 'question' : 'statement'], tags: words.tags, urgent: words.urgent, steer, run_id: runId })

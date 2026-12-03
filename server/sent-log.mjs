@@ -16,6 +16,7 @@ import { dirname } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { atomicStoreWrite, validAgentId } from './thread-reference.mjs'
 import { CHOSEN_BY } from './private-routing.mjs'
+import { onlyTapLines } from './reply-buttons.mjs'
 
 // `reply`: a message the owner sent inside an existing thread (wizard-ux issue 1808), route `thread`.
 export const SENT_SOURCES = new Set(['orb', 'side', 'new_chat', 'typed', 'reply'])
@@ -105,6 +106,14 @@ export class SentLog {
       changed = true
     }
     if (merged.size) this.data.rows = this.data.rows.filter(r => !merged.has(r))
+    // wizard-ux issue 2326: a reply made only of reply-button taps was read as the owner's words, so a group caption
+    // ending in "priority" marked it urgent (and pinned the chat). Such rows lose the urgency and the urgent rule.
+    for (const row of this.data.rows) {
+      if (row.source !== 'reply' || row.urgent !== true || !onlyTapLines(row.text)) continue
+      row.urgent = false
+      if (Array.isArray(row.rules_matched)) row.rules_matched = row.rules_matched.filter(r => !String(r).startsWith('urgent:'))
+      changed = true
+    }
     return changed
   }
 
