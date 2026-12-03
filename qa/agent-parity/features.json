@@ -1100,6 +1100,28 @@
       "policy_exemptions": []
     },
     {
+      "id": "tap-replies-not-urgent",
+      "description": "wizard-ux issue 2326 (bug, on for everyone): a reply-button tap is never the owner saying urgent. The shell sends taps as one owner message (\"Tapped <label> · <group>\" lines plus [WIZARD_TAPS_V1]); the Sent log reads such a message without its Tapped lines (server/reply-buttons.mjs tapFreeWords), in a reply row and in a thread's first turn alike, so a group caption ending in \"priority\" no longer writes urgent true and the shell no longer pins the chat; words typed beside the taps still count, and typed or spoken \"urgent: ...\" / \"... high priority\" marks it urgent as before. The owner's Unpin of a chat the shell pins by itself (said urgent, critical, #priority, today's Daily) is the box-wide ui-preferences list unpinnedChats (add/remove item ops like pinnedChats, newest 300 kept); a new urgent Sent row in that chat takes it off the list so his own later urgent pins it again. The shell's 📌, its row menu word and Pin/Unpin read one source (wizard-ux core/chat-pins.js WosChatPins.shown / toggle), and an urgent pin holds only while the chat is unread or asks something of him.",
+      "layer": "server",
+      "how_to_test": "Through each runtime's actual Service HTTP routes (agentInbox on by default): every kind stores and edits unpinnedChats through PATCH /wizard/v1/ui-preferences. On main a tap whose caption ends in priority sent into the parity thread gets a Sent row with urgent false and no urgent rule and leaves the Unpin, and a typed urgent message there gets urgent true and takes the thread off unpinnedChats. On host-profile, container and restricted the Sent log is the main agent's: that kind's own tap and typed turns add no row and leave the Unpin list as it is. tests/tap-replies-urgent.test.ts covers taps with captions priority, Urgent, ASAP and High priority release, typed lead and tail urgency, words typed beside a tap, PATCH validation and the re-pin. In wizard-ux: node --test tests/inbox-unpin-auto.test.mjs (one pin source, routed row twin, two-device stale and simultaneous Unpins) and the browser proof tests/qa-inbox-unpin-auto.cjs (phone and desktop, fake box). Synthetic evidence, not live box proof.",
+      "source_refs": [
+        "server/reply-buttons.mjs",
+        "server/service.mjs",
+        "server/ui-preferences.mjs",
+        "wizard-ux/web/core/chat-pins.js",
+        "wizard-ux/web/core/chats-inboxrows.js",
+        "wizard-ux/web/live-work.js"
+      ],
+      "reference_tests": [
+        "tests/tap-replies-urgent.test.ts",
+        "tests/ui-preferences.test.ts",
+        "wizard-ux/tests/inbox-unpin-auto.test.mjs",
+        "wizard-ux/tests/qa-inbox-unpin-auto.cjs"
+      ],
+      "fixture": "tap-replies-not-urgent",
+      "policy_exemptions": []
+    },
+    {
       "id": "agent-alerts",
       "description": "Alert rules (issue 552, on for everyone since wizard-ux issue 1778, WIZARD_AGENT_INBOX=0 turns it off): a candidate event (POST /wizard/v1/agent-inbox/events from an app watcher, Mail first, or a finished worker record with a high or urgent severity) goes through fixed owner-editable rules first (named senders, keywords, payment failed, a meeting within 2 hours: an alert record, notified once through the notifications slot), then the owner's examples, then, for borderline events only, the fast private model with a strict rubric (decision and reason logged in /alert-log); everything else becomes a normal inbox record for the next sweep, nothing dropped. Not urgent on an alert and Should have alerted on a sweep item each append one example to alert-rules.json. More than 3 alerts in an alert day collapse into one alert and the next sweep card carries rules_flag.",
       "layer": "server",

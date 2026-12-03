@@ -30,7 +30,7 @@ describe('box-wide UI preferences HTTP contract', () => {
     expect((await put(u, { archiveAfterDays: 0, compact: true })).status).toBe(200)
     expect((await put(u, { readyOrder: 'oldest' })).status).toBe(200)
     const u2 = await start(d)
-    expect(await (await fetch(u2)).json()).toEqual({ archiveAfterDays: 0, compact: true, chatAfterAction: 'stay', chatLayout: 'day', readyOrder: 'oldest', subjectOrder: [], pinnedChats: [], spaces: [], savedWizards: [] })
+    expect(await (await fetch(u2)).json()).toEqual({ archiveAfterDays: 0, compact: true, chatAfterAction: 'stay', chatLayout: 'day', readyOrder: 'oldest', subjectOrder: [], pinnedChats: [], unpinnedChats: [], spaces: [], savedWizards: [] })
     expect(readFileSync(join(d, 'settings.json'), 'utf8')).toBe(original)
     expect((await fetch(u2)).headers.get('cache-control')).toBe('no-store')
   })
@@ -155,7 +155,7 @@ describe('box-wide UI preferences HTTP contract', () => {
   it('reads leniently: an invalid stored value defaults only that key', async () => {
     const d = home(); writeFileSync(join(d, 'ui-preferences.json'), JSON.stringify({ archiveAfterDays: 9999, compact: true, readyOrder: 'chaos', subjectOrder: ['a', 'b'] }))
     const u = await start(d); const r = await fetch(u); expect(r.status).toBe(200)
-    expect(await r.json()).toEqual({ archiveAfterDays: 7, compact: true, chatAfterAction: 'stay', chatLayout: 'day', readyOrder: 'newest', subjectOrder: ['a', 'b'], pinnedChats: [], spaces: [], savedWizards: [] })
+    expect(await r.json()).toEqual({ archiveAfterDays: 7, compact: true, chatAfterAction: 'stay', chatLayout: 'day', readyOrder: 'newest', subjectOrder: ['a', 'b'], pinnedChats: [], unpinnedChats: [], spaces: [], savedWizards: [] })
     expect((await put(u, { archiveAfterDays: 9999 })).status).toBe(400)
   })
   it('unparseable stored state serves defaults without overwriting it until the next valid PUT', async () => {
@@ -169,7 +169,7 @@ describe('box-wide UI preferences HTTP contract', () => {
   })
   it('concurrent partial writes preserve all unrelated preferences', async () => {
     const u = await start(home()); await Promise.all([put(u, { compact: true }), put(u, { readyOrder: 'subject' }), put(u, { archiveAfterDays: 14 })])
-    expect(await (await fetch(u)).json()).toEqual({ compact: true, chatAfterAction: 'stay', chatLayout: 'day', readyOrder: 'subject', archiveAfterDays: 14, subjectOrder: [], pinnedChats: [], spaces: [], savedWizards: [] })
+    expect(await (await fetch(u)).json()).toEqual({ compact: true, chatAfterAction: 'stay', chatLayout: 'day', readyOrder: 'subject', archiveAfterDays: 14, subjectOrder: [], pinnedChats: [], unpinnedChats: [], spaces: [], savedWizards: [] })
   })
 })
 

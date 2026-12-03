@@ -7,7 +7,7 @@ bypass that check. The API serves no secrets and sends `Cache-Control: no-store`
 The response is a flat JSON object:
 
 ```json
-{"archiveAfterDays":7,"compact":false,"chatLayout":"day","readyOrder":"newest","subjectOrder":[],"pinnedChats":[],"spaces":[],"savedWizards":[]}
+{"archiveAfterDays":7,"compact":false,"chatLayout":"day","readyOrder":"newest","subjectOrder":[],"pinnedChats":[],"unpinnedChats":[],"spaces":[],"savedWizards":[]}
 ```
 
 PUT accepts a **partial** object and merges only the specified fields. Unknown fields,
@@ -35,6 +35,7 @@ arrays at the root, wrong types and invalid values are rejected (400). Send
   characters. Default: empty (natural order).
 
 - `pinnedChats`: at most 300 unique canonical thread ids (`[A-Za-z0-9._:-]{1,180}`). Default: empty.
+- `unpinnedChats`: the owner's Unpin of a chat the shell pins by itself (said urgent, critical, #priority, today's Daily; wizard-ux issue 2326). Same ids and limits as `pinnedChats`; an `add` on a full list drops its oldest entry. A new urgent Sent row in that chat removes it, so the owner's own "urgent" pins it again. Default: empty.
 - `spaces`: at most 50 owner-created `{id,name,threads,createdAt}` records, unique by id.
   `id`: `[a-z0-9-]{1,48}`; `name`: 1–60 characters, nonblank and without controls;
   `threads`: at most 500 unique canonical thread ids (same regex as pins); `createdAt`: ISO timestamp.
@@ -58,7 +59,7 @@ agent's change (last writer wins per key). `PATCH /wizard/v1/ui-preferences` wit
 operations) changes single items instead. The service applies them to the stored lists inside the same
 synchronous read/merge/atomic rename as PUT and answers with the full preferences, like PUT:
 
-- `{"op":"add"|"remove","key":"pinnedChats"|"subjectOrder","item":"<string>"}`: add appends when absent.
+- `{"op":"add"|"remove","key":"pinnedChats"|"unpinnedChats"|"subjectOrder","item":"<string>"}`: add appends when absent.
 - `{"op":"front","key":"subjectOrder","items":[…]}`: these first, in this order; every other stored
   subject keeps its relative order after them (at most 60 kept).
 - `{"op":"add","key":"spaces","item":{id,name,threads,createdAt,agent?}}`: no-op when that id exists.

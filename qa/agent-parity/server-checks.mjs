@@ -2004,6 +2004,41 @@ export const serverChecks = {
   // Wizard-ux issue 1570: Open (a hidden worker thread moves into the chat list) and Send to inbox (a visible thread
   // moves into the background), each tap one route example for the orb router. Main agent only: a routed thread is
   // refused, never half moved.
+  // wizard-ux issue 2326: a reply-button tap is never the owner saying "urgent". On main its Sent reply row stays
+  // urgent false even when the group caption ends in "priority", while his own typed "urgent: ..." still marks it and
+  // takes the chat off the box's unpinnedChats (his Unpin of an auto pin), so it may pin again. On host-profile, container
+  // and restricted the Sent log is the main agent's: their own turns, taps or typed, add no row and leave the Unpin list
+  // alone; the list itself (ui-preferences) is box-wide and edits the same way on every kind.
+  'tap-replies-not-urgent': async s => {
+    const json = (method, body) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    const rows = async () => (await (await s.raw('/wizard/v1/sent')).json()).rows
+    const unpinned = async () => (await (await s.raw('/wizard/v1/ui-preferences')).json()).unpinnedChats
+    const settle = async (read, label) => { for (let n = 0; n < 120; n++) { const v = await read(); if (v) return v; await new Promise(r => setTimeout(r, 50)) } assert.fail(label) }
+    const thread = 'wizard_parity', group = 'Update bug priority'
+    assert.equal((await s.raw('/wizard/v1/ui-preferences', json('PATCH', { ops: [{ op: 'add', key: 'unpinnedChats', item: thread }] }))).status, 200, `${s.kind}: Unpin is stored`)
+    assert.deepEqual(await unpinned(), [thread])
+    const tap = `Tapped Normal queue · ${group}\n[WIZARD_TAPS_V1]${JSON.stringify({ taps: [{ thread, message: 'm1', group, button: 'normal', label: 'Normal queue' }] })}[/WIZARD_TAPS_V1]`
+    const first = await s.request('/v1/runs', post({ session_id: thread, input: tap }))
+    assert.equal(first.status, 202, `${s.kind}: the tap is sent ${first.status} ${await first.clone().text()}`)
+    if (s.kind === 'main') {
+      const row = await settle(async () => (await rows()).find(x => x.thread_id === thread && x.text === `Tapped Normal queue · ${group}`), 'the tap gets a reply row')
+      assert.equal(row.urgent, false, 'a tap is never urgent')
+      assert.ok(!row.rules_matched.some(r => r.startsWith('urgent:')), JSON.stringify(row.rules_matched))
+      assert.deepEqual(await unpinned(), [thread], 'a tap leaves his Unpin alone')
+    }
+    assert.equal((await s.request('/v1/runs', post({ session_id: thread, input: 'urgent: ship the fix today' }))).status, 202, `${s.kind}: the typed message is sent`)
+    if (s.kind === 'main') {
+      const typed = await settle(async () => (await rows()).find(x => x.thread_id === thread && x.text === 'urgent: ship the fix today'), 'the typed message gets a reply row')
+      assert.equal(typed.urgent, true, 'his own urgent words still count')
+      assert.deepEqual(await settle(async () => (await unpinned()).length === 0 && [], 'his urgent message takes the chat off unpinnedChats'), [])
+    } else {
+      await new Promise(r => setTimeout(r, 300))
+      assert.deepEqual((await rows()).filter(x => x.thread_id === thread), [], `${s.kind}: its own turns add no Sent row`)
+      assert.deepEqual(await unpinned(), [thread], `${s.kind}: the Unpin stays`)
+      assert.equal((await s.raw('/wizard/v1/ui-preferences', json('PATCH', { ops: [{ op: 'remove', key: 'unpinnedChats', item: thread }] }))).status, 200)
+      assert.deepEqual(await unpinned(), [])
+    }
+  },
   'agent-inbox-move': async s => {
     const json = body => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
     const examples = () => { const f = join(s.root, 'agent-inbox.json'); return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')).route_examples || [] : [] }
