@@ -9,7 +9,7 @@
 // the list path. The agent's `channel` / `channels` are hints. Every refusal is logged with its reason and told to the
 // agent once in its next run note. A tag the owner removed is never put back (channel-store `tag_removed`).
 import { subjectKey } from './thread-subjects.mjs'
-import { subjectFitsChannel } from './thread-spaces.mjs'
+import { subjectFitsChannel, ownerFiledSubject } from './thread-spaces.mjs'
 import { CHAT_KINDS } from './channel-store.mjs'
 import { parseStatus } from './thread-status.mjs'
 import { DatabaseSync } from 'node:sqlite'
@@ -20,6 +20,10 @@ export const REMINDER_KINDS = ['reminder', 'todo']
 // The private model's answer must be at least this sure before a tag goes on.
 export const MODEL_CONFIDENCE = 0.85
 const MODEL_CALLS_PER_HOUR = 30
+// Issue 803: one tagging pass (a list rebuild's batch, a nightly pass) that would add the same tag to more than this
+// many chats adds none of them and logs instead: that is a lesson gone wrong, not a filing.
+export const MASS_TAG_MAX = 5
+const ONE_TAG = 'the chat already has its tag; more come only from the owner'
 const FIRST_MAX = 400
 const NOTES_MAX = 2000
 const MEMO_MAX = 20000
@@ -105,26 +109,40 @@ function compile(c) {
   compiled.set(c, k)
   return k
 }
+// Issue 803 (James, 2 Dec): a chat gets one automatic tag, its main one. Which of the fitting channels that is: the one
+// the subject itself names first, then the agent's own channel, the owner's phrase in the title, his other covers and
+// kinds, the parent chat's, and learned evidence last.
+const RANK = why => why === 'subject names it' ? 0 : why.startsWith('agent channel') ? 1 : / in title$/u.test(why) ? 2
+  : why.startsWith('covers') || why.startsWith('kind') ? 3 : why.startsWith('inherited') ? 4 : 5
+export function mainTag(decided) {
+  return decided.tag.map((t, i) => ({ t, i, r: RANK(t.why) })).sort((a, b) => a.r - b.r || a.i - b.i)[0]?.t || null
+}
+/** chat.fresh: a new status line (not a list row or a pass). Learned evidence (learned subjects, learned covers) counts
+ *  only there and never for a chat whose subject another channel is named after (issue 803). */
 export function decideTags(chat, channels) {
   const fields = { title: words(chat.title), subject: words(chat.subject), app: words(String(chat.appId || '').replace(/[-_]/gu, ' ')), first: words(clip(chat.first, FIRST_MAX)) }
   const subjectKeyOf = subjectKey(chat.subject || '')
   const titleKey = fields.title.join(' '), subjectPlain = fields.subject.join(' ')
   const hints = new Set((chat.hints || []).filter(id => typeof id === 'string'))
   const out = { tag: [], ambiguous: [], refused: [] }
+  const live = channels.filter(c => !c.archived && c.kind !== 'alerts' && c.kind !== 'daily')
+  const named = chat.subject ? live.filter(c => subjectFitsChannel(chat.subject, c)).map(c => c.id) : []
   for (const c of channels) {
     if (c.archived || c.kind === 'alerts' || c.kind === 'daily') { if (hints.has(c.id)) out.refused.push({ id: c.id, why: c.kind === 'alerts' ? 'Alerts is filed by the Service' : c.kind === 'daily' ? 'Daily holds one chat per day' : 'channel archived' }); continue }
     const cc = compile(c)
     // What the owner's removals taught: a chat like that one does not belong here, unless his own list says so in its title.
     const negated = (titleKey && cc.not.has(titleKey)) || (subjectPlain && cc.not.has(subjectPlain))
-    let strong = '', weak = ''
-    for (const x of cc.listed) {
+    // Learned evidence: only on a fresh status line, and never against the channel the subject is named after.
+    const learnable = chat.fresh === true && !named.some(id => id !== c.id)
+    let strong = named.includes(c.id) && !negated ? 'subject names it' : '', weak = ''
+    if (!strong) for (const x of cc.listed) {
       if (x.kind) { if (!strong && !negated && x.kind === chat.kind) strong = `kind ${x.kind}`; continue }
       // The owner's listed phrase in the title always decides; elsewhere only when none of his removals says no.
       const where = hasPhrase(fields.title, x.w) ? 'title' : negated ? '' : hasPhrase(fields.subject, x.w) ? 'subject' : hasPhrase(fields.app, x.w) ? 'app' : hasPhrase(fields.first, x.w) ? 'the first message' : ''
       if (where) { strong = `covers "${x.p}" in ${where}`; break }
     }
-    if (!strong && !negated && subjectKeyOf && c.subjects?.has(subjectKeyOf)) strong = `learned subject ${chat.subject}`
-    if (!strong && !negated) {
+    if (!strong && !negated && learnable && subjectKeyOf && c.subjects?.has(subjectKeyOf)) strong = `learned subject ${chat.subject}`
+    if (!strong && !negated && learnable) {
       for (const x of cc.learned) {
         if (x.k === titleKey || x.k === subjectPlain) { strong = `learned "${x.p}"`; break }
         if (!weak && (hasPhrase(fields.title, x.w) || hasPhrase(fields.subject, x.w) || hasPhrase(fields.first, x.w))) weak = `learned "${x.p}"`
@@ -134,7 +152,7 @@ export function decideTags(chat, channels) {
     if (strong) { out.tag.push({ id: c.id, why: strong }); continue }
     if (hints.has(c.id)) {
       // The agent's hint: taken when the old subject rule agrees or something weaker points here too.
-      if (!negated && (weak || subjectFitsChannel(chat.subject, c, (id, k) => c.subjects?.has(k) === true))) { out.tag.push({ id: c.id, why: weak ? `agent channel + ${weak}` : 'agent channel, subject fits' }); continue }
+      if (!negated && (weak || subjectFitsChannel(chat.subject, c, (id, k) => learnable && c.subjects?.has(k) === true))) { out.tag.push({ id: c.id, why: weak ? `agent channel + ${weak}` : 'agent channel, subject fits' }); continue }
       out.refused.push({ id: c.id, why: negated ? 'the owner removed a chat like this from it' : chat.subject ? `subject ${clip(chat.subject, 40)}` : 'no subject' })
       continue
     }
@@ -222,14 +240,21 @@ export function createAutoTagger({ store = () => null, on = () => false, schedul
   let pending = [], flushing = false, sweeping = false
   const flush = () => {
     flushing = false
-    const work = pending; pending = []
+    let work = pending; pending = []
     if (!work.length) return 0
     const channels = store()
     if (!channels || !on()) return 0
     let added = 0
+    // Issue 803: a pass that would put one tag on more than MASS_TAG_MAX chats puts it on none of them.
+    const per = new Map()
+    for (const w of work) { const k = pair(w.agent, w.id); per.set(k, (per.get(k) || 0) + 1) }
+    const held = new Set([...per].filter(([, n]) => n > MASS_TAG_MAX).map(([k]) => k))
+    for (const k of held) { const w = work.find(x => pair(x.agent, x.id) === k); log(`[auto-tags] ${w.agent}: ${w.name} not tagged on ${per.get(k)} chats in one pass (more than ${MASS_TAG_MAX}; stopped, nothing written)`) }
+    if (held.size) work = work.filter(w => !held.has(pair(w.agent, w.id)))
+    if (!work.length) return 0
     try {
-      const done = channels.tagMany ? channels.tagMany(work.map(w => ({ agent: w.agent, sessionId: w.thread, channelId: w.id })))
-        : work.map(w => channels.tagIfAllowed(w.agent, w.thread, w.id, 'agent'))
+      const done = channels.tagMany ? channels.tagMany(work.map(w => ({ agent: w.agent, sessionId: w.thread, channelId: w.id, onlyFirst: true })))
+        : work.map(w => channels.tagIfAllowed(w.agent, w.thread, w.id, 'agent', { onlyFirst: true }))
       work.forEach((w, i) => { if (done[i]) { added++; log(`[auto-tags] ${w.agent} ${w.thread}: tagged ${w.name} (${w.why})`) } })
     } catch (error) { log(`[auto-tags] tags not written: ${clip(error?.message || error, 120)}`) }
     return added
@@ -243,6 +268,7 @@ export function createAutoTagger({ store = () => null, on = () => false, schedul
       return false
     }
     pending.push({ agent, thread, id, why, name })
+    if (sweeping) return true // the pass writes its tags together at its end (MASS_TAG_MAX)
     if (later) { if (!flushing) { flushing = true; setImmediate(flush) } return true }
     return flush() > 0
   }
@@ -259,10 +285,11 @@ export function createAutoTagger({ store = () => null, on = () => false, schedul
       if (!channels || !on()) return
       try {
         const picks = await decideTagsWithModel(chat, candidates, { router: r, fetchImpl })
-        for (const p of picks) {
+        // Issue 803: one tag at most, the surest pick, and only while the chat still has none.
+        for (const p of [...picks].sort((a, b) => b.confidence - a.confidence)) {
           const c = candidates.find(x => x.id === p.id)
-          if (p.confidence >= MODEL_CONFIDENCE) tagOne(channels, agent, thread, p.id, `private model ${p.confidence.toFixed(2)}`, c.name)
-          else log(`[auto-tags] ${agent} ${thread}: ${c.name} skipped (private model only ${p.confidence.toFixed(2)} sure)`)
+          if (p.confidence >= MODEL_CONFIDENCE && !channels.tagsOf(agent, thread).length) { if (tagOne(channels, agent, thread, p.id, `private model ${p.confidence.toFixed(2)}`, c.name)) break }
+          else if (p.confidence < MODEL_CONFIDENCE) log(`[auto-tags] ${agent} ${thread}: ${c.name} skipped (private model only ${p.confidence.toFixed(2)} sure)`)
         }
       } catch (error) { log(`[auto-tags] private model unavailable (${clip(error?.message || error, 80)}); ${thread} waits for the nightly pass`) }
     })
@@ -290,19 +317,25 @@ export function createAutoTagger({ store = () => null, on = () => false, schedul
     // A chat the scheduler opened is filed by its job (issue 441): the status line's channel is no hint there.
     if (isScheduled) hints.length = 0
     const version = channels.coversVersion?.() ?? 0
-    const sig = JSON.stringify([version, chat.title, chat.subject, chat.appId, chat.first, chat.parent, hints, isScheduled])
+    const fresh = row === null
+    const sig = JSON.stringify([version, chat.title, chat.subject, chat.appId, chat.first, chat.parent, hints, isScheduled, fresh])
     if (memo.get(k) === sig) return 0
     memo.delete(k); memo.set(k, sig); bound(memo, MEMO_MAX)
+    // Issue 803 (James, 2 Dec): automatic tagging gives a chat one tag, its main one; a chat with a tag gets no more.
+    try { if (channels.tagsOf(agent, thread).length) return 0 } catch { return 0 }
     let list
     try { list = channelsOf(channels, agent) } catch { return 0 }
     if (!list.length) return 0
     let parentTags = []
     if (chat.parent) { try { parentTags = channels.tagsOf(agent, chat.parent) } catch { parentTags = [] } }
-    const decided = decideTags({ ...chat, kind: chatKind({ first: chat.first, title: chat.title, source: chat.source, scheduled: isScheduled }), hints, parentTags }, list)
+    const decided = decideTags({ ...chat, fresh, kind: chatKind({ first: chat.first, title: chat.title, source: chat.source, scheduled: isScheduled }), hints, parentTags }, list)
     const name = id => list.find(c => c.id === id)?.name || id
     let added = 0
     const later = defer && row !== null && !sweeping
-    for (const t of decided.tag) if (tagOne(channels, agent, thread, t.id, t.why, name(t.id), later)) added++
+    const main = mainTag(decided)
+    if (main && tagOne(channels, agent, thread, main.id, main.why, name(main.id), later)) added++
+    // One tag chosen: nothing else is asked of the private model for this chat.
+    if (main) decided.ambiguous = []
     for (const r of decided.refused) {
       log(`[auto-tags] ${agent} ${thread}: ${name(r.id)} refused (${r.why})`)
       note(agent, thread, `${name(r.id)} refused: ${r.why}`)
@@ -320,7 +353,7 @@ export function createAutoTagger({ store = () => null, on = () => false, schedul
     /** The agent's note for this chat: what was refused since its last run (said once), and the nightly leftovers. */
     runNote(agent, thread) {
       if (!on()) return ''
-      const parts = ['Tags: the Service tags each chat itself from its title, subject, app and first owner message against each channel\u2019s covers; your channel is a hint. You may name several: "channels": ["<id>", ...] (channel still works). To add a tag to an existing chat: PATCH /wizard/hermes/api/sessions/<id> with {"tags": ["<channel id or name>"]}; a tag the owner removed is refused.']
+      const parts = ['Tags: the Service gives each untagged chat one main tag itself, from its title, subject, app and first owner message against each channel\u2019s covers; your channel is a hint, and further tags come from the owner. You may name several: "channels": ["<id>", ...] (channel still works). To give an existing untagged chat its tag: PATCH /wizard/hermes/api/sessions/<id> with {"tags": ["<channel id or name>"]}; a chat that already has a tag gets no second one, and a tag the owner removed is refused.']
       const k = pair(agent, thread || '')
       if (thread && notes.has(k)) { parts.push(`Tag refusals in this chat: ${notes.get(k).join('; ')}.`); notes.delete(k) }
       if (agent === 'hermes' && leftovers.length) {
@@ -337,8 +370,10 @@ export function createAutoTagger({ store = () => null, on = () => false, schedul
       if (!f) return
       try {
         const subject = subjectKey(f.subject || '')
-        if (added && subject) channels.learnSubject?.(channelId, subject)
-        for (const phrase of [f.subject, f.title].filter(Boolean)) channels.learnCover?.(channelId, phrase, !added)
+        // Issue 803: one owner tag is evidence, not a lesson: the subject is learned (as a subject and as a cover) only
+        // past the bar in channel-store ownerFiled, and never when another channel is named after it.
+        const lesson = subject ? ownerFiledSubject(channels, agent, channelId, thread, subject, added) : null
+        for (const phrase of [added && !lesson?.learned ? '' : f.subject, f.title].filter(Boolean)) channels.learnCover?.(channelId, phrase, !added)
       } catch (error) { log(`[auto-tags] lesson not kept: ${clip(error?.message || error, 120)}`) }
       memo.delete(pair(agent, thread))
     },
@@ -356,7 +391,9 @@ export function createAutoTagger({ store = () => null, on = () => false, schedul
         const why = channels.tagRefusal?.(agent, thread, c.id) || ''
         if (why === 'already tagged') { added.push(c.id); continue }
         if (why) { refused.push({ channel: c.id, reason: why }); log(`[auto-tags] ${agent} ${thread}: agent's ${c.name} refused (${why})`); continue }
-        if (channels.tagIfAllowed(agent, thread, c.id, 'agent')) { added.push(c.id); log(`[auto-tags] ${agent} ${thread}: tagged ${c.name} (the agent asked)`) }
+        // Issue 803 (James, 2 Dec): the agent gives an untagged chat its one tag; a second one comes only from the owner.
+        if (channels.tagsOf(agent, thread).length) { refused.push({ channel: c.id, reason: ONE_TAG }); log(`[auto-tags] ${agent} ${thread}: agent's ${c.name} refused (${ONE_TAG})`); continue }
+        if (channels.tagIfAllowed(agent, thread, c.id, 'agent', { onlyFirst: true })) { added.push(c.id); log(`[auto-tags] ${agent} ${thread}: tagged ${c.name} (the agent asked)`) }
         else refused.push({ channel: c.id, reason: 'refused' })
       }
       return { sessionId: thread, agent, tags: channels.tagsOf(agent, thread), added, refused }
@@ -374,7 +411,7 @@ export function createAutoTagger({ store = () => null, on = () => false, schedul
         for (const row of rows) {
           if (!row || !THREAD_ID.test(String(row.id || ''))) continue
           memo.delete(pair(agent, row.id))
-          tagged += apply(agent, row.id, { subject: row.subject || '', ...(row.app_id ? { app_id: row.app_id } : {}) }, { title: row.title || '', wizard_first_request: row.first || '', source: row.source || '', parent_session_id: row.parent_session_id || null })
+          apply(agent, row.id, { subject: row.subject || '', ...(row.app_id ? { app_id: row.app_id } : {}) }, { title: row.title || '', wizard_first_request: row.first || '', source: row.source || '', parent_session_id: row.parent_session_id || null })
           seen.push(row)
         }
       } finally { sweeping = false }

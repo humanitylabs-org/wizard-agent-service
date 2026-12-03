@@ -2490,8 +2490,8 @@ export const serverChecks = {
     }
     const content = await make('Synthetic Content'), reports = await make('Synthetic Reports')
     const roundup = 'wizard_1795700000001_aaaaaaaaaaaa', factCheck = 'wizard_1795700000002_aaaaaaaaaaaa', other = 'wizard_1795700000003_aaaaaaaaaaaa'
-    // No Look file needed: the owner's covers decide, the roundup gets Content and its report kind, a refused hint is
-    // logged and told.
+    // No Look file needed: the owner's covers decide, the roundup gets one tag, Content (its subject names it; issue
+    // 803: one automatic tag per chat), a refused hint is logged and told.
     assert.equal((await (await s.raw('/wizard/v1/channels')).json()).autoTags, true, `${s.kind}: the list says auto tags are on`)
     const put = await s.raw('/wizard/v1/channels/covers', json('PUT', { id: content.id, covers: ['clips', 'fact check'] }))
     assert.equal(put.status, 200); assert.deepEqual((await put.json()).covers, ['clips', 'fact check'])
@@ -2501,13 +2501,14 @@ export const serverChecks = {
     assert.deepEqual((await (await s.raw('/wizard/v1/channels/covers', json('PUT', { id: content.id, remove: 'synthetic extra' }))).json()).covers, ['clips', 'fact check'], `${s.kind}: one entry removed`)
     assert.deepEqual((await (await s.raw(`/wizard/v1/channels/covers?id=${reports.id}`)).json()).covers.filter(c => c.startsWith('kind:')).length, 0, `${s.kind}: nothing seeded before the first decision`)
     await chat(roundup, 'Synthetic clips roundup', 'Give me a roundup of the synthetic clips', { channel: reports.id, subject: 'Content' })
-    const both = await settle(roundup, t => t.length >= 2)
-    assert.deepEqual([...both].sort(), [content.id, reports.id].sort(), `${s.kind}: the roundup carries Content and Reports`)
+    assert.deepEqual(await settle(roundup, t => t.length > 0), [content.id], `${s.kind}: the roundup carries one tag, Content`)
+    await listAll(); await new Promise(r => setTimeout(r, 50))
+    assert.deepEqual(await tagsOf(roundup), [content.id], `${s.kind}: and no second tag after a list rebuild`)
     assert.ok((await (await s.raw(`/wizard/v1/channels/covers?id=${reports.id}`)).json()).covers.includes('kind: report'), `${s.kind}: Reports was seeded with its kinds`)
     await chat(factCheck, 'Synthetic fact check', 'Fact check the synthetic claims', { channel: reports.id, subject: 'Content' })
     assert.deepEqual(await settle(factCheck, t => t.length > 0), [content.id], `${s.kind}: the fact check lands in Content only`)
     await chat(factCheck, 'Synthetic fact check', 'Fact check the synthetic claims again', { subject: 'Content' })
-    assert.ok(sent(s).instructions.includes('the Service tags each chat itself') && sent(s).instructions.includes('refused: subject Content'), `${s.kind}: the next run note tells the agent what was refused`)
+    assert.ok(sent(s).instructions.includes('the Service gives each untagged chat one main tag itself') && sent(s).instructions.includes('refused: subject Content'), `${s.kind}: the next run note tells the agent what was refused`)
     // The owner removes Content: never put back, by the classifier or by the agent's route.
     assert.equal((await s.raw('/wizard/v1/channels/tags', json('PUT', { sessionId: factCheck, agent: s.id, remove: content.id }))).status, 200)
     await chat(factCheck, 'Synthetic fact check redux', 'Fact check the synthetic clips', { channel: content.id, subject: 'Content' })
@@ -2529,10 +2530,19 @@ export const serverChecks = {
     const added = await s.request(`/api/sessions/${other}`, { ...post({ tags: ['Synthetic Reports'] }), method: 'PATCH' })
     assert.equal(added.status, 200, `${s.kind}: the add-tag route answers`)
     assert.deepEqual((await added.json()).tags, [reports.id])
-    // Editing covers changes the next decision with no agent rule.
+    // Editing covers changes the next decision with no agent rule; a chat that already has its tag gets no second one.
     await s.raw('/wizard/v1/channels/covers', json('PUT', { id: content.id, covers: ['clips', 'fence'] }))
     await chat(other, 'Synthetic garden fence', 'Paint the synthetic fence', { subject: 'Home' })
-    assert.ok((await settle(other, t => t.includes(content.id))).includes(content.id), `${s.kind}: the edited covers tag the fence chat`)
+    const fence = 'wizard_1795700000005_aaaaaaaaaaaa'
+    await chat(fence, 'Synthetic fence stain', 'Stain the synthetic fence', { subject: 'Home' })
+    assert.deepEqual(await settle(fence, t => t.includes(content.id)), [content.id], `${s.kind}: the edited covers tag a new fence chat`)
+    assert.deepEqual(await tagsOf(other), [reports.id], `${s.kind}: the tagged fence chat keeps its one tag`)
+    // Issue 803: one owner filing teaches a channel nothing, so the next Home chat is not tagged Reports.
+    assert.equal((await s.raw('/wizard/v1/channels/tags', json('PUT', { sessionId: fence, agent: s.id, add: reports.id }))).status, 200)
+    assert.deepEqual(await tagsOf(fence), [content.id, reports.id], `${s.kind}: the owner's second tag stays`)
+    const home = 'wizard_1795700000006_aaaaaaaaaaaa'
+    await chat(home, 'Synthetic porch light', 'Fix the synthetic porch light', { subject: 'Home' })
+    assert.deepEqual(await settle(home, t => t.length > 0), [], `${s.kind}: one Home chat in Reports teaches Reports nothing`)
     // An old off value left in the Look file is ignored: the routes stay and a new chat is still tagged.
     look(false)
     assert.equal((await s.raw(`/wizard/v1/channels/covers?id=${content.id}`)).status, 200, `${s.kind}: covers route stays with an old off value`)

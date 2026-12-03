@@ -208,19 +208,25 @@ describe('issue 520: wrong-channel filing and owner unfile', () => {
     expect(subjectFitsChannel('Apps', { id: 'x', name: 'WizardOS Apps' })).toBe(false)
     expect(subjectFitsChannel('WizardOS', { id: 'x', name: 'WizardOS Apps' })).toBe(true)
   })
-  it('learns a channel’s subjects from owner-filed chats, lists them in the catalogue, and then files that subject', () => {
+  it('learns a channel’s subjects only from three owner-filed chats, lists them in the catalogue, and then files that subject (issue 803)', () => {
     const { store, filing } = setup(), ids = launch(store)
-    expect(filing.apply('hermes', 'track2', { channel: ids.Content, subject: 'Music' })).toBe(false)
+    expect(filing.apply('hermes', 'track9', { channel: ids.Content, subject: 'Music' })).toBe(false)
+    // One filing, even with its status line repeated, teaches nothing.
     store.move({ sessionId: 'track1', channelId: ids.Content })
-    filing.apply('hermes', 'track1', { subject: 'Music' })
+    for (let i = 0; i < 4; i++) filing.apply('hermes', 'track1', { subject: 'Music' })
+    expect(store.channelSubjects(ids.Content)).toEqual([])
+    store.move({ sessionId: 'track2', channelId: ids.Content }); filing.apply('hermes', 'track2', { subject: 'Music' })
+    expect(store.channelSubjects(ids.Content)).toEqual([])
+    store.move({ sessionId: 'track3', channelId: ids.Content }); filing.apply('hermes', 'track3', { subject: 'Music' })
     expect(store.channelSubjects(ids.Content)).toEqual(['music'])
     expect(filing.runNote('hermes')).toContain(JSON.stringify({ id: ids.Content, name: 'Content', subjects: ['music'] }))
-    expect(filing.apply('hermes', 'track2', { channel: ids.Content, subject: 'Music' })).toBe(true)
+    expect(filing.apply('hermes', 'track9', { channel: ids.Content, subject: 'Music' })).toBe(true)
     // An agent-filed chat teaches nothing (no self-reinforcing mistakes).
-    filing.apply('hermes', 'track2', { subject: 'Hermes' })
+    filing.apply('hermes', 'track9', { subject: 'Hermes' })
     expect(store.channelSubjects(ids.Content)).toEqual(['music'])
     expect(filing.runNote('hermes')).toContain('never the closest-sounding one')
   })
+
   it('a migration-filed chat teaches its channel nothing, so a later Hermes chat naming that channel stays unfiled', () => {
     const { d, store, filing } = setup(), ids = launch(store)
     const db = new DatabaseSync(join(d, 'channels.sqlite'))

@@ -25,6 +25,8 @@ export const DAILY_ID = 'daily'
 export const DAILY_DAY_STARTS_AT = '05:00'
 const DAY_KEY = /^\d{4}-\d{2}-\d{2}$/
 export const CHANNEL_SUBJECTS_MAX = 12
+// Issue 803: a channel learns a subject from at least this many different owner-filed chats, never from one.
+export const SUBJECT_LEARN_MIN = 3
 // Covers (issue 702): at most this many listed phrases per channel, and this many learned ones (oldest dropped first).
 export const COVERS_MAX = 40
 export const COVERS_LEARNED_MAX = 60
@@ -84,6 +86,9 @@ export function createChannelStore(path, { now = () => new Date().toISOString() 
     CREATE INDEX IF NOT EXISTS read_marks_at ON read_marks(at);
     CREATE TABLE IF NOT EXISTS owner_unfiled(agent TEXT NOT NULL, session_id TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY(agent, session_id));
     CREATE TABLE IF NOT EXISTS channel_subjects(channel_id TEXT NOT NULL, subject TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY(channel_id, subject));
+    CREATE TABLE IF NOT EXISTS subject_filings(channel_id TEXT NOT NULL, agent TEXT NOT NULL, subject TEXT NOT NULL, session_id TEXT NOT NULL, at TEXT NOT NULL,
+      PRIMARY KEY(channel_id, subject, agent, session_id));
+    CREATE INDEX IF NOT EXISTS subject_filings_subject ON subject_filings(agent, subject);
     CREATE TABLE IF NOT EXISTS daily_days(channel_id TEXT NOT NULL, day TEXT NOT NULL, agent TEXT NOT NULL, session_id TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(channel_id, day));
     CREATE INDEX IF NOT EXISTS daily_days_session ON daily_days(agent, session_id);
     CREATE TABLE IF NOT EXISTS tags(agent TEXT NOT NULL, session_id TEXT NOT NULL, channel_id TEXT NOT NULL, tagged_at TEXT NOT NULL,
@@ -129,6 +134,15 @@ export function createChannelStore(path, { now = () => new Date().toISOString() 
     subjectCount: q('SELECT COUNT(*) AS n FROM channel_subjects WHERE channel_id=?'),
     subjectPrune: q('DELETE FROM channel_subjects WHERE channel_id=? AND subject IN (SELECT subject FROM channel_subjects WHERE channel_id=? ORDER BY at ASC, subject LIMIT ?)'),
     removeSubjects: q('DELETE FROM channel_subjects WHERE channel_id=?'),
+    // Issue 803: one row per chat the owner filed or tagged into a channel, with its subject: the evidence a lesson needs.
+    noteFiling: q('INSERT INTO subject_filings(channel_id,agent,subject,session_id,at) VALUES(?,?,?,?,?) ON CONFLICT(channel_id,subject,agent,session_id) DO NOTHING'),
+    dropFiling: q('DELETE FROM subject_filings WHERE channel_id=? AND agent=? AND subject=? AND session_id=?'),
+    filingsHere: q('SELECT COUNT(*) AS n FROM subject_filings WHERE channel_id=? AND agent=? AND subject=?'),
+    filingsAll: q('SELECT COUNT(DISTINCT session_id) AS n FROM subject_filings WHERE agent=? AND subject=?'),
+    removeChannelFilings: q('DELETE FROM subject_filings WHERE channel_id=?'),
+    chatFilings: q('SELECT channel_id FROM subject_filings WHERE agent=? AND subject=? AND session_id=?'),
+    subjectChannels: q('SELECT DISTINCT channel_id FROM subject_filings WHERE agent=? AND subject=? UNION SELECT s.channel_id FROM channel_subjects s JOIN channels c ON c.id=s.channel_id WHERE c.agent=? AND s.subject=?'),
+    forgetSubject: q('DELETE FROM channel_subjects WHERE channel_id=? AND subject=?'),
     reads: q('SELECT key, at FROM read_marks ORDER BY at DESC, key LIMIT ?'),
     readMark: q(`INSERT INTO read_marks(key,at,updated_at) VALUES(?,?,?)
       ON CONFLICT(key) DO UPDATE SET at=excluded.at, updated_at=excluded.updated_at WHERE excluded.at > read_marks.at`),
@@ -284,7 +298,7 @@ export function createChannelStore(path, { now = () => new Date().toISOString() 
         const tagged = st.channelTags.all(id)
         st.removeMembers.run(id); st.removeChannelTags.run(id); st.removeChannelRemoved.run(id)
         for (const r of tagged) if (!st.member.get(r.agent, r.session_id)) promote(r.agent, r.session_id)
-        st.removeSubjects.run(id); st.removeCovers.run(id); st.removeDays.run(id); st.remove.run(id); return { deleted: id }
+        st.removeSubjects.run(id); st.removeChannelFilings.run(id); st.removeCovers.run(id); st.removeDays.run(id); st.remove.run(id); return { deleted: id }
       })
     },
     // The membership row ({channel_id, filed_by}) or null.
@@ -302,6 +316,41 @@ export function createChannelStore(path, { now = () => new Date().toISOString() 
         const over = st.subjectCount.get(id).n - CHANNEL_SUBJECTS_MAX
         if (over > 0) st.subjectPrune.run(id, id, over)
         return true
+      })
+    },
+    // Issue 803: the owner's filings teach a subject only together. Records that the owner filed (or tagged) this chat
+    // with this subject into the channel (`added` false: he took it out again) and learns the subject once at least
+    // SUBJECT_LEARN_MIN different chats with it are there and they are most of that subject's owner filings.
+    // `blocked`: the caller found another channel named after the subject; then nothing is learned (and an old lesson
+    // goes). -> {here, all, learned}
+    ownerFiled(id, agent, sessionId, subject, { added = true, blocked = false } = {}) {
+      if (typeof id !== 'string' || !CHANNEL_ID.test(id) || !validThreadId(sessionId) || typeof subject !== 'string' || !subject || subject.length > 40) return { here: 0, all: 0, learned: false }
+      const who = agentOf(agent)
+      return tx(() => {
+        if (!st.channel.get(id)) return { here: 0, all: 0, learned: false }
+        if (added) st.noteFiling.run(id, who, subject, sessionId, now())
+        else st.dropFiling.run(id, who, subject, sessionId)
+        // A chat counts only where it still is: evidence left in a channel the owner moved it out of goes.
+        for (const r of st.chatFilings.all(who, subject, sessionId)) {
+          if (r.channel_id === id) continue
+          if (st.member.get(who, sessionId)?.channel_id !== r.channel_id && !st.tag.get(who, sessionId, r.channel_id)) st.dropFiling.run(r.channel_id, who, subject, sessionId)
+        }
+        const all = st.filingsAll.get(who, subject).n
+        const holds = ch => { const n = st.filingsHere.get(ch, who, subject).n; return { n, ok: n >= SUBJECT_LEARN_MIN && n * 2 > all } }
+        const here = holds(id).n, fits = !blocked && holds(id).ok
+        const had = Boolean(st.hasSubject.get(id, subject))
+        if (fits) {
+          if (!had) version++
+          st.learn.run(id, subject, now())
+          const over = st.subjectCount.get(id).n - CHANNEL_SUBJECTS_MAX
+          if (over > 0) st.subjectPrune.run(id, id, over)
+        } else if (had) { st.forgetSubject.run(id, subject); version++ }
+        // The total is shared: another channel's lesson that is no longer most of this subject's filings goes too.
+        for (const r of st.subjectChannels.all(who, subject, who, subject)) {
+          if (r.channel_id === id || !st.hasSubject.get(r.channel_id, subject)) continue
+          if (!holds(r.channel_id).ok) { st.forgetSubject.run(r.channel_id, subject); version++ }
+        }
+        return { here, all, learned: fits }
       })
     },
     // Covers (issue 702). -> {id, covers: [the owner's list, seeded entries included], learned: [...], not: [...]}
@@ -493,13 +542,16 @@ export function createChannelStore(path, { now = () => new Date().toISOString() 
     },
     // The agent's status-line `channel` with Tags on: one more tag, never one the owner removed from this chat, never on
     // a chat the owner took out of every channel, never an archived channel. -> true when added.
-    tagIfAllowed(agent, sessionId, channelId, by = 'agent') {
+    // `onlyFirst` (issue 803, James 2 Dec): automatic tagging gives a chat its one main tag only; a chat that already has
+    // any tag gets no second one from it (extra tags come from the owner).
+    tagIfAllowed(agent, sessionId, channelId, by = 'agent', { onlyFirst = false } = {}) {
       if (!validThreadId(sessionId) || typeof channelId !== 'string' || !CHANNEL_ID.test(channelId)) return false
       // Read first: a list rebuild asks for every row, and a refusal must not take the write lock each time.
       const who = agentOf(agent), refused = () => {
         const r = st.channel.get(channelId)
         if (!r || r.agent !== who || r.archived || st.removed.get(who, sessionId, r.id)) return true
         const member = st.member.get(who, sessionId)
+        if (onlyFirst && (member || st.tagsOf.all(who, sessionId).length)) return true
         return (!member && Boolean(st.tombstoned.get(who, sessionId))) || member?.channel_id === r.id || Boolean(st.tag.get(who, sessionId, r.id))
       }
       if (refused()) return false
@@ -509,6 +561,7 @@ export function createChannelStore(path, { now = () => new Date().toISOString() 
         if (!r || r.agent !== who || r.archived) return false
         if (st.removed.get(who, sessionId, r.id)) return false
         const member = st.member.get(who, sessionId)
+        if (onlyFirst && (member || st.tagsOf.all(who, sessionId).length)) return false
         if (!member && st.tombstoned.get(who, sessionId)) return false
         if (member?.channel_id === r.id || st.tag.get(who, sessionId, r.id)) return false
         const at = now()
@@ -522,13 +575,14 @@ export function createChannelStore(path, { now = () => new Date().toISOString() 
     tagMany(items) {
       if (!Array.isArray(items) || !items.length) return []
       if (!tagsLive) store.migrateTags()
-      return tx(() => items.map(({ agent, sessionId, channelId }) => {
+      return tx(() => items.map(({ agent, sessionId, channelId, onlyFirst = false }) => {
         if (!validThreadId(sessionId) || typeof channelId !== 'string' || !CHANNEL_ID.test(channelId)) return false
         let who
         try { who = agentOf(agent) } catch { return false }
         const r = st.channel.get(channelId)
         if (!r || r.agent !== who || r.archived || st.removed.get(who, sessionId, r.id)) return false
         const member = st.member.get(who, sessionId)
+        if (onlyFirst && (member || st.tagsOf.all(who, sessionId).length)) return false
         if (!member && st.tombstoned.get(who, sessionId)) return false
         if (member?.channel_id === r.id || st.tag.get(who, sessionId, r.id)) return false
         const at = now()

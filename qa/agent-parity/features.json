@@ -720,19 +720,22 @@
     },
     {
       "id": "chats-auto-tags",
-      "description": "Automatic chat tags (issue 702, on for everyone wherever Tags are; switch wizard/auto-tags removed): each channel has an owner-editable covers list (plain words and kind entries such as `kind: report`, seeded from its name, learned subjects and kinds for Reports/Reminders channels), and the Service tags every chat itself from its title, subject, app id and first owner message on each status line and list row; the status-line channel (and the new channels list) is a hint. Refusals are logged and told to the agent once in its next run note, a removed tag never comes back, owner tag edits teach the covers, child chats inherit their parent's tags, ambiguous chats go only to a private fast model, a nightly pass and a one-time 30-day backfill cover the main agent's chats, and PATCH /api/sessions/<id> {tags} lets the agent add a tag.",
+      "description": "Automatic chat tags (issue 702, on for everyone wherever Tags are; switch wizard/auto-tags removed): each channel has an owner-editable covers list (plain words and kind entries such as `kind: report`, seeded from its name, learned subjects and kinds for Reports/Reminders channels), and the Service gives every untagged chat one main tag itself (issue 803, James 2 Dec: never a second one; extra tags come only from the owner; the channel its subject names first) from its title, subject, app id and first owner message on each status line and list row; the status-line channel (and the new channels list) is a hint. A channel learns a subject only from 3+ owner-filed chats that are most of that subject's filings and never one another channel is named after; learned evidence counts only on a fresh status line; a pass that would add one tag to more than 5 chats adds none. Refusals are logged and told to the agent once in its next run note, a removed tag never comes back, owner tag edits teach the covers, child chats inherit their parent's main tag, ambiguous chats go only to a private fast model, a nightly pass and a one-time 30-day backfill cover the main agent's chats, and PATCH /api/sessions/<id> {tags} lets the agent add a tag.",
       "layer": "server",
-      "how_to_test": "Through each runtime's actual Service HTTP route (main, host-profile, container TCP, restricted Unix ingress) with a Pages root and no Look file: the list says autoTags, PUT covers on the Content channel, a clips roundup whose status names Reports with subject Content carries Content and Reports, a fact check carries Content only and the next run note says Reports was refused, an owner removal is never re-added by the classifier and the agent's PATCH tags is refused (409) for it, the agent's PATCH tags adds Reports by name to an untagged chat, editing covers tags the next decision, and an old wizard/auto-tags off value left in the Look file changes nothing (the route stays, a new clips chat still gets Content). tests/auto-tags.test.ts covers the classifier (the six clips chats, the five report chats, precision cases), the covers store, the private-model bar, the nightly pass leftovers and the list-rebuild cost. Synthetic HTTP fixture evidence, not live box proof.",
+      "how_to_test": "Through each runtime's actual Service HTTP route (main, host-profile, container TCP, restricted Unix ingress) with a Pages root and no Look file: the list says autoTags, PUT covers on the Content channel, a clips roundup whose status names Reports with subject Content carries Content only (one tag, also after a list rebuild), a fact check carries Content only and the next run note says Reports was refused, an owner removal is never re-added by the classifier and the agent's PATCH tags is refused (409) for it, the agent's PATCH tags adds Reports by name to an untagged chat, editing covers tags the next new chat while a tagged chat keeps its one tag, the owner's second tag stays, one owner filing of a Home chat into Reports does not tag the next Home chat, and an old wizard/auto-tags off value left in the Look file changes nothing (the route stays, a new clips chat still gets Content). tests/auto-tags.test.ts covers the classifier (the six clips chats, the five report chats, precision cases), the covers store, the private-model bar, the nightly pass leftovers and the list-rebuild cost. Synthetic HTTP fixture evidence, not live box proof.",
       "source_refs": [
         "server/auto-tags.mjs",
         "server/channel-store.mjs",
+        "server/thread-spaces.mjs",
+        "server/channel-tag-cleanup.mjs",
         "server/thread-status.mjs",
         "server/routed-presentation.mjs",
         "server/agents-http.mjs",
         "server/service.mjs"
       ],
       "reference_tests": [
-        "tests/auto-tags.test.ts"
+        "tests/auto-tags.test.ts",
+        "tests/one-filing-teaches-nothing.test.ts"
       ],
       "fixture": "chats-auto-tags",
       "policy_exemptions": []

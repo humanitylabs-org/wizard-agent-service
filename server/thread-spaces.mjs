@@ -13,7 +13,8 @@ export const SPACE_INSTRUCTIONS = 'Space filing is optional: add space (one exac
 export const CHANNEL_INSTRUCTIONS = 'Channels are on for this owner; this replaces the Space and title rules above. Channel filing is optional: add channel (one exact existing channel ID from the catalogue below) to the final WIZARD_STATUS_V1 JSON only when this chat clearly belongs to that channel. Omit it when uncertain or no channel fits; never invent channels or IDs. A chat is in one channel at a time: the service files only a chat that is in no channel yet and never moves one the owner already filed. In channels, title is this chat\u2019s post name: what this one chat is about, in two to five plain words and at most 32 characters ("Desk layout options", "Tokyo hotel booking", "Messenger sync bug"), not the project or app label, since the channel already names the project. It is a label, never a sentence: no leading verb, no trailing period, no emoji. Keep the same title while the chat stays on that topic. Owner-set titles stay fixed. A channel fits only when its name or its listed subjects cover this chat\u2019s subject; a chat about something no channel covers (for example an agent, Hermes or model chat when no channel is about that) gets no channel, never the closest-sounding one. The service refuses a channel that does not match the status subject, and never files a chat the owner took out of a channel.'
 // Tags (issue 608, on wherever the store is): `channel` adds a tag. A chat can carry several, so the
 // one-channel sentence above is replaced by this one.
-export const TAG_INSTRUCTIONS = 'Tags are on for this owner: a chat can carry several channels as tags. Your channel adds this chat\u2019s tag for that channel next to the ones it already has; it never moves the chat or removes a tag, and a tag the owner removed from a chat is never put back.'
+// Issue 803 (James, 2 Dec): automatic tagging gives a chat one main tag; extra tags come only from the owner.
+export const TAG_INSTRUCTIONS = 'Tags are on for this owner: a chat can carry several channels as tags, but only the owner adds a second one. Your channel gives a chat with no tag yet its one main tag; it never adds a tag next to the ones a chat already has, never moves the chat or removes a tag, and a tag the owner removed from a chat is never put back.'
 const ALERTS_KIND = 'alerts'
 // Issue 520: the server-side check that a status line's `subject` belongs in the channel it names. A channel covers a
 // subject when their names are the same, when every identifying word of the subject is in the channel name
@@ -32,6 +33,20 @@ export function subjectFitsChannel(subject, channel, learned = () => false) {
   const name = new Set(words(channel.name))
   const own = words(key).filter(w => !GENERIC.has(w) && !GENERIC.has(`${w}s`))
   return own.length > 0 && own.every(w => name.has(w))
+}
+// Issue 803: the channel another of the agent's channels is named after this subject, by name alone (\"wizardos\" ->
+// WizardOS). Such a subject is never learned by, and an old lesson never counts for, any other channel.
+export function subjectOwnerChannel(subject, channelId, list) {
+  if (!subject || !Array.isArray(list)) return null
+  return list.find(c => c && c.id !== channelId && c.kind !== ALERTS_KIND && subjectFitsChannel(subject, c)) || null
+}
+const channelsOfAgent = (channels, agent) => { try { return channels.list({ agent }).channels } catch { return [] } }
+// One owner filing (or a removal, `added` false) as evidence for what the channel covers; learns only past the bar.
+export function ownerFiledSubject(channels, agent, channelId, thread, subject, added = true) {
+  if (!channels || !subject || !channelId) return null
+  if (typeof channels.ownerFiled !== 'function') return null
+  const blocked = Boolean(subjectOwnerChannel(subject, channelId, channelsOfAgent(channels, agent)))
+  return channels.ownerFiled(channelId, agent, thread, subject, { added, blocked })
 }
 const SPACES_TOOLS_NOTE = 'Own Spaces tools are always available on the wizard MCP gateway: spaces_list, spaces_create(name), spaces_search_threads(query, offset, limit), spaces_add(space_id, thread_ids), spaces_remove(space_id, thread_ids), spaces_delete(space_id). Use their MCP-prefixed names as listed. When asked to fill a new Space, list first, search your own thread metadata (including archived), then add real canonical IDs to the exact requested Space; do not duplicate it. Page while has_more; omit uncertain matches. No other agent’s Spaces/history or preferences-write access is granted. The main agent may also use its wizard-spaces CLI.'
 // `agentFiling`: phase 3 above. `scheduledThread(agent, thread)`: a chat the scheduler opened; its filing is the
@@ -54,11 +69,12 @@ export function createSpaceFiling(path, channels = null, { agentFiling = false, 
       // Owner-filed only: migrated rows came from old Space filings, many made by the agent, so they would teach a
       // channel the very misfiles this guard exists to stop (Hermes chats in WizardOS Launch).
       if (!row || row.filed_by !== 'owner') return
-      const key = `${row.channel_id}\u0000${subject}`
+      const key = `${row.channel_id}\u0000${subject}\u0000${agent}\u0000${thread}`
       if (learned.has(key)) return
       if (learned.size > 5000) learned.clear()
       learned.add(key)
-      channels.learnSubject(row.channel_id, subject)
+      // Issue 803: one filing is evidence, not a lesson (channel-store ownerFiled holds the bar).
+      ownerFiledSubject(channels, agent, row.channel_id, thread, subject)
     } catch { /* learning is best effort */ }
   }
   return {
@@ -79,22 +95,24 @@ export function createSpaceFiling(path, channels = null, { agentFiling = false, 
         if (subject && member) learnFrom(agent, thread, subject, member)
         const id = normalizeSpaceId(status?.channel) || normalizeSpaceId(status?.space)
         if (!id) return false
-        // Already in a channel: filing never moves a chat, so a list rebuild stops here (issue 584). With Tags on it may
-        // add one more tag; a chat that already carries this one stops here after one indexed read.
-        if (member && !tagging) return false
-        if (member && (member.channel_id === id || channels.hasTag(agent, thread, id))) return false
+        // Already in a channel: filing never moves a chat, so a list rebuild stops here (issue 584). With Tags on too
+        // (issue 803, James 2 Dec): automatic tagging gives a chat its one main tag; a second one comes only from the owner.
+        if (member) return false
+        try { if (tagging && channels.tagsOf(agent, thread).length) return false } catch { return false }
         try { if (scheduledThread(agent, thread)) return false } catch { return false }
         let target
         try { target = (channels.peek || channels.get)(id) } catch { return false }
         if (target.kind === ALERTS_KIND) return false
-        if (!subjectFitsChannel(subject, target, (c, k) => channels.hasChannelSubject(c, k))) return false
+        // A learned subject never counts where another channel is named after it (an old lesson from one filing).
+        const learnedHere = (c, k) => channels.hasChannelSubject(c, k) && !subjectOwnerChannel(k, c, channelsOfAgent(channels, agent))
+        if (!subjectFitsChannel(subject, target, learnedHere)) return false
         if (tagging) {
           // One try per (chat, tag) per process: a refused tag (the owner removed it) is not asked again on every list.
           const key = `${agent}\u0000${thread}\u0000${id}`
           if (tried.has(key)) return false
           if (tried.size > 5000) tried.clear()
           tried.add(key)
-          return channels.tagIfAllowed(agent, thread, id, 'agent')
+          return channels.tagIfAllowed(agent, thread, id, 'agent', { onlyFirst: true })
         }
         return channels.fileIfUnfiled(agent, thread, id, 'agent')
       }
