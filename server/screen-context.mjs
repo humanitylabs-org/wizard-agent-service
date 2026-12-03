@@ -46,8 +46,17 @@ export function parseScreenPacket(raw) {
   } : null
   const text = block(raw.text, TEXT_MAX)
   const shot = typeof raw.screenshot_file_id === 'string' && FILE_ID.test(raw.screenshot_file_id) ? raw.screenshot_file_id : ''
+  // The phone's own lookup (wizard-ux YouTubeLookup): the video and its captions around the position, fetched from the
+  // phone's network, which YouTube asks to sign in far less often than a server's.
+  const y = raw.youtube && typeof raw.youtube === 'object' && !Array.isArray(raw.youtube) ? raw.youtube : null
+  const lines = y && Array.isArray(y.lines) ? y.lines.slice(0, 200).filter((l) => Array.isArray(l) && Number.isFinite(Number(l[0])) && Number(l[0]) >= 0 && typeof l[1] === 'string' && oneLine(l[1])) : []
+  const youtube = y && typeof y.video_id === 'string' && /^[\w-]{11}$/u.test(y.video_id) && lines.length ? {
+    video_id: y.video_id, title: oneLine(y.title), author: oneLine(y.author), length_ms: count(y.length_ms), description: block(y.description, 2000),
+    captions: y.captions === 'asr' ? 'asr' : 'captions',
+    cues: lines.map(([ms, words]) => ({ start: Math.floor(Number(ms)), end: Math.floor(Number(ms)), text: oneLine(words, 300) })),
+  } : null
   if (!app.package && !app.label && !media && !text && !shot) return null
-  return { app, media, text, screenshot_file_id: shot }
+  return { app, media, text, screenshot_file_id: shot, youtube }
 }
 
 export const isYouTube = (pkg) => YOUTUBE_PACKAGES.has(String(pkg ?? ''))
@@ -249,8 +258,9 @@ export function createScreenContextResolver({ fetchImpl = fetch, transcribeAudio
   async function youtube(packet, signal) {
     const media = packet.media
     const lines = [FRAME, appLine(packet), mediaLine(media)].filter(Boolean)
-    let video = null
-    try { video = await findYouTubeVideo(media, fetchImpl, signal) } catch (error) { log(`youtube lookup failed: ${error?.message ?? error}`) }
+    const phone = packet.youtube
+    let video = phone ? { id: phone.video_id, title: phone.title || media.title, author: phone.author || media.artist, lengthMs: phone.length_ms, snippet: phone.description } : null
+    if (!video) try { video = await findYouTubeVideo(media, fetchImpl, signal) } catch (error) { log(`youtube lookup failed: ${error?.message ?? error}`) }
     if (!video) return null
     let player = null
     try { player = await youTubePlayer(video.id, fetchImpl, signal) } catch (error) { log(`youtube player failed: ${error?.message ?? error}`) }
@@ -261,9 +271,9 @@ export function createScreenContextResolver({ fetchImpl = fetch, transcribeAudio
     const about = aboutVideo(video.description)
     if (about.summary) lines.push(`About the video (its own description): ${about.summary}`)
     if (about.chapters.length) lines.push(`Chapters: ${about.chapters.join(' · ')}`)
-    let heard = []
-    let how = ''
-    const track = pickTrack(video.tracks)
+    let heard = phone ? transcriptWindow(phone.cues, position) : []
+    let how = heard.length ? (phone.captions === 'asr' ? "YouTube's automatic captions, fetched by the phone" : 'captions, fetched by the phone') : ''
+    const track = heard.length ? null : pickTrack(video.tracks)
     if (track) {
       try { heard = transcriptWindow(await captionCues(track, fetchImpl, signal), position); how = track.kind === 'asr' ? "YouTube's automatic captions" : 'captions' } catch (error) { log(`captions failed: ${error?.message ?? error}`) }
     }

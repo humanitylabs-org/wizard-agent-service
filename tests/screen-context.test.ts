@@ -112,6 +112,29 @@ describe('resolver', () => {
     expect(r.note).toContain("(from the box's transcriber (the video has no captions))")
   })
 
+  it("the phone's own lookup is used when YouTube asks this box to sign in (the usual case on a server)", async () => {
+    const calls: string[] = []
+    const phone = { video_id: VIDEO, title: TITLE, author: 'Stanford', length_ms: 905000, captions: 'asr', description: 'Steve Jobs urged graduates to pursue their dreams.\n0:00 Intro',
+      lines: Array.from({ length: 9 }, (_, i) => [250_000 + i * 20_000, `phone line ${i}`]) }
+    const r = await createScreenContextResolver({ fetchImpl: fakeYouTube({ player: 'login' }, calls) as any })(parseScreenPacket(packet({ youtube: phone }))!)
+    expect(r.kind).toBe('youtube')
+    expect(calls).toEqual(['POST www.youtube.com/youtubei/v1/player', 'GET www.youtube.com/watch'])
+    expect(r.note).toContain("(from YouTube's automatic captions, fetched by the phone)")
+    // The phone sends a little more (150 s); the agent gets the two minutes up to 6:40, nothing after it.
+    expect(r.note).not.toContain('phone line 1')
+    expect(r.note).toContain('[4:50] phone line 2')
+    expect(r.note).toContain('[6:30] phone line 7')
+    expect(r.note).not.toContain('phone line 8')
+    expect(r.note).toContain('About the video (its own description): Steve Jobs urged graduates to pursue their dreams.')
+    expect(r.note).toContain(`watch?v=${VIDEO}&t=400s`)
+  })
+
+  it('a malformed phone lookup is ignored, never trusted', async () => {
+    const p = parseScreenPacket(packet({ youtube: { video_id: '../../x', lines: [[1, 'a']] } }))!
+    expect(p.youtube).toBeNull()
+    expect(parseScreenPacket(packet({ youtube: { video_id: VIDEO, lines: [['x', 1], [-5, 'neg']] } }))!.youtube).toBeNull()
+  })
+
   it('YouTube asks this network to sign in: the video and its description, and the agent says it could not hear that part', async () => {
     const r = await createScreenContextResolver({ fetchImpl: fakeYouTube({ player: 'login' }) as any })(parseScreenPacket(packet())!)
     expect(r.kind).toBe('youtube')
