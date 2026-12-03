@@ -22,7 +22,7 @@ test('voice transcribe and POST runs expose independent bounded rolling p95 rows
 })
 
 test('Wizard v1 fixed endpoints do not collapse bootstrap and workspace latency into one id bucket', () => {
-  for (const endpoint of ['bootstrap', 'workspaces', 'system-jobs', 'setup', 'skins', 'pages'])
+  for (const endpoint of ['bootstrap', 'workspaces', 'changes', 'system-jobs', 'setup', 'skins', 'pages'])
     assert.equal(routeTemplate(`/wizard/v1/${endpoint}`), `/wizard/v1/${endpoint}`)
   assert.equal(routeTemplate('/wizard/v1/owner-secret?token=discarded'), '/wizard/v1/:id')
   assert.equal(routeTemplate('/wizard/v1/pages/owner-secret'), '/wizard/v1/pages/:id')
