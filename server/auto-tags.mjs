@@ -23,6 +23,7 @@ const MODEL_CALLS_PER_HOUR = 30
 // Issue 803: one tagging pass (a list rebuild's batch, a nightly pass) that would add the same tag to more than this
 // many chats adds none of them and logs instead: that is a lesson gone wrong, not a filing.
 export const MASS_TAG_MAX = 5
+const ONE_TAG = 'the chat already has its tag; more come only from the owner'
 const FIRST_MAX = 400
 const NOTES_MAX = 2000
 const MEMO_MAX = 20000
@@ -352,7 +353,7 @@ export function createAutoTagger({ store = () => null, on = () => false, schedul
     /** The agent's note for this chat: what was refused since its last run (said once), and the nightly leftovers. */
     runNote(agent, thread) {
       if (!on()) return ''
-      const parts = ['Tags: the Service gives each untagged chat one main tag itself, from its title, subject, app and first owner message against each channel\u2019s covers; your channel is a hint, and further tags come from the owner. You may name several: "channels": ["<id>", ...] (channel still works). To add a tag to an existing chat: PATCH /wizard/hermes/api/sessions/<id> with {"tags": ["<channel id or name>"]}; a tag the owner removed is refused.']
+      const parts = ['Tags: the Service gives each untagged chat one main tag itself, from its title, subject, app and first owner message against each channel\u2019s covers; your channel is a hint, and further tags come from the owner. You may name several: "channels": ["<id>", ...] (channel still works). To give an existing untagged chat its tag: PATCH /wizard/hermes/api/sessions/<id> with {"tags": ["<channel id or name>"]}; a chat that already has a tag gets no second one, and a tag the owner removed is refused.']
       const k = pair(agent, thread || '')
       if (thread && notes.has(k)) { parts.push(`Tag refusals in this chat: ${notes.get(k).join('; ')}.`); notes.delete(k) }
       if (agent === 'hermes' && leftovers.length) {
@@ -390,7 +391,9 @@ export function createAutoTagger({ store = () => null, on = () => false, schedul
         const why = channels.tagRefusal?.(agent, thread, c.id) || ''
         if (why === 'already tagged') { added.push(c.id); continue }
         if (why) { refused.push({ channel: c.id, reason: why }); log(`[auto-tags] ${agent} ${thread}: agent's ${c.name} refused (${why})`); continue }
-        if (channels.tagIfAllowed(agent, thread, c.id, 'agent')) { added.push(c.id); log(`[auto-tags] ${agent} ${thread}: tagged ${c.name} (the agent asked)`) }
+        // Issue 803 (James, 2 Dec): the agent gives an untagged chat its one tag; a second one comes only from the owner.
+        if (channels.tagsOf(agent, thread).length) { refused.push({ channel: c.id, reason: ONE_TAG }); log(`[auto-tags] ${agent} ${thread}: agent's ${c.name} refused (${ONE_TAG})`); continue }
+        if (channels.tagIfAllowed(agent, thread, c.id, 'agent', { onlyFirst: true })) { added.push(c.id); log(`[auto-tags] ${agent} ${thread}: tagged ${c.name} (the agent asked)`) }
         else refused.push({ channel: c.id, reason: 'refused' })
       }
       return { sessionId: thread, agent, tags: channels.tagsOf(agent, thread), added, refused }

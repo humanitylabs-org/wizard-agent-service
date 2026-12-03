@@ -99,6 +99,31 @@ describe('one filing teaches nothing (issue 803)', () => {
     expect(b.store.channelSubjects(b.content.id)).toEqual([])
   })
 
+  it('a lesson follows the chats: moving them out, or more filings elsewhere, takes it away (Codex review)', () => {
+    const b = box()
+    for (let n = 0; n < 6; n++) b.apply(id(n), { subject: 'Gardening' }, { title: `Garden ${n}` })
+    for (const n of [0, 1, 2]) { b.store.move({ sessionId: id(n), channelId: b.notes.id, agent: 'hermes', filedBy: 'owner' }); b.apply(id(n), { subject: 'Gardening' }, { title: `Garden ${n}` }) }
+    expect(b.store.channelSubjects(b.notes.id)).toEqual(['gardening'])
+    // The owner moves all three to Content: Notebook keeps no evidence and no lesson.
+    for (const n of [0, 1, 2]) { b.store.move({ sessionId: id(n), channelId: b.content.id, agent: 'hermes', filedBy: 'owner' }); b.apply(id(n), { subject: 'Gardening', ask: 'moved' }, { title: `Garden ${n}` }) }
+    expect(b.store.channelSubjects(b.notes.id)).toEqual([])
+    expect(b.store.channelSubjects(b.content.id)).toEqual(['gardening'])
+    // Three more filed into Notebook: Content's 3 of 6 is no longer most, so its lesson goes; Notebook's 3 of 6 is not most either.
+    for (const n of [3, 4, 5]) { b.store.move({ sessionId: id(n), channelId: b.notes.id, agent: 'hermes', filedBy: 'owner' }); b.apply(id(n), { subject: 'Gardening' }, { title: `Garden ${n}` }) }
+    expect(b.store.channelSubjects(b.content.id)).toEqual([])
+    expect(b.store.channelSubjects(b.notes.id)).toEqual([])
+  })
+
+  it('the agent’s add-tag route gives an untagged chat its one tag and refuses a second', () => {
+    const b = box()
+    b.apply(id(1), { subject: 'Life', title: 'Fence paint' })
+    expect(b.store.tagsOf('hermes', id(1))).toEqual([])
+    expect(b.tagger.agentTags('hermes', id(1), [b.notes.id, b.content.id])).toMatchObject({ added: [b.notes.id], refused: [{ channel: b.content.id, reason: 'the chat already has its tag; more come only from the owner' }] })
+    expect(b.tagger.agentTags('hermes', id(1), [b.notes.id]).added).toEqual([b.notes.id])
+    expect(b.store.tagsOf('hermes', id(1))).toEqual([b.notes.id])
+    expect(b.tagger.runNote('hermes', id(1))).toContain('a chat that already has a tag gets no second one')
+  })
+
   it('a chat gets one automatic tag, its main one; a learned cover never tags a chat whose subject has its own channel', () => {
     const b = box()
     b.store.learnCover(b.content.id, 'Wisdom')

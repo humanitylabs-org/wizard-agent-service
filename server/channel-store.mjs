@@ -140,6 +140,8 @@ export function createChannelStore(path, { now = () => new Date().toISOString() 
     filingsHere: q('SELECT COUNT(*) AS n FROM subject_filings WHERE channel_id=? AND agent=? AND subject=?'),
     filingsAll: q('SELECT COUNT(DISTINCT session_id) AS n FROM subject_filings WHERE agent=? AND subject=?'),
     removeChannelFilings: q('DELETE FROM subject_filings WHERE channel_id=?'),
+    chatFilings: q('SELECT channel_id FROM subject_filings WHERE agent=? AND subject=? AND session_id=?'),
+    subjectChannels: q('SELECT DISTINCT channel_id FROM subject_filings WHERE agent=? AND subject=? UNION SELECT s.channel_id FROM channel_subjects s JOIN channels c ON c.id=s.channel_id WHERE c.agent=? AND s.subject=?'),
     forgetSubject: q('DELETE FROM channel_subjects WHERE channel_id=? AND subject=?'),
     reads: q('SELECT key, at FROM read_marks ORDER BY at DESC, key LIMIT ?'),
     readMark: q(`INSERT INTO read_marks(key,at,updated_at) VALUES(?,?,?)
@@ -328,8 +330,14 @@ export function createChannelStore(path, { now = () => new Date().toISOString() 
         if (!st.channel.get(id)) return { here: 0, all: 0, learned: false }
         if (added) st.noteFiling.run(id, who, subject, sessionId, now())
         else st.dropFiling.run(id, who, subject, sessionId)
-        const here = st.filingsHere.get(id, who, subject).n, all = st.filingsAll.get(who, subject).n
-        const fits = !blocked && here >= SUBJECT_LEARN_MIN && here * 2 > all
+        // A chat counts only where it still is: evidence left in a channel the owner moved it out of goes.
+        for (const r of st.chatFilings.all(who, subject, sessionId)) {
+          if (r.channel_id === id) continue
+          if (st.member.get(who, sessionId)?.channel_id !== r.channel_id && !st.tag.get(who, sessionId, r.channel_id)) st.dropFiling.run(r.channel_id, who, subject, sessionId)
+        }
+        const all = st.filingsAll.get(who, subject).n
+        const holds = ch => { const n = st.filingsHere.get(ch, who, subject).n; return { n, ok: n >= SUBJECT_LEARN_MIN && n * 2 > all } }
+        const here = holds(id).n, fits = !blocked && holds(id).ok
         const had = Boolean(st.hasSubject.get(id, subject))
         if (fits) {
           if (!had) version++
@@ -337,6 +345,11 @@ export function createChannelStore(path, { now = () => new Date().toISOString() 
           const over = st.subjectCount.get(id).n - CHANNEL_SUBJECTS_MAX
           if (over > 0) st.subjectPrune.run(id, id, over)
         } else if (had) { st.forgetSubject.run(id, subject); version++ }
+        // The total is shared: another channel's lesson that is no longer most of this subject's filings goes too.
+        for (const r of st.subjectChannels.all(who, subject, who, subject)) {
+          if (r.channel_id === id || !st.hasSubject.get(r.channel_id, subject)) continue
+          if (!holds(r.channel_id).ok) { st.forgetSubject.run(r.channel_id, subject); version++ }
+        }
         return { here, all, learned: fits }
       })
     },
