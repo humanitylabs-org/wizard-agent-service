@@ -85,7 +85,16 @@ function unescapeXml(text) {
 
 // Caption markup (srv3 <s> word spans) goes; the text is plain words for the agent, never HTML, so any < or > left
 // after that goes too.
-const stripTags = (text) => String(text).replace(/<[^>]*>/gu, '').replace(/[<>]/gu, ' ')
+function stripTags(text) {
+  let out = ''
+  let inTag = false
+  for (const c of String(text)) {
+    if (c === '<') inTag = true
+    else if (c === '>') inTag = false
+    else if (!inTag) out += c
+  }
+  return out
+}
 
 /** YouTube timed text (classic `<text start dur>` or srv3 `<p t d>`) -> [{ start, end, text }] in ms. */
 export function parseTimedText(xml) {
