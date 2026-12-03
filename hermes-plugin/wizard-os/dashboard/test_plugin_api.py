@@ -156,6 +156,16 @@ class RouteTests(unittest.TestCase):
         with patch.object(api._accounts, 'claude_model_cooldowns', return_value=None):
             self.assertEqual(self.client.get(PREFIX + '/provider-accounts/claude/model-cooldowns').status_code, 503)
 
+    def test_account_listing_with_full_addresses_is_never_cached(self):
+        # claude-connection#38: rows carry emailAddress, so the listing is no-store like the operation routes.
+        listing = {'provider': 'claude', 'accounts': [{'email': 'o***@e***', 'emailAddress': 'owner@example.com', 'actions': {}}],
+                   'actions': {'add': True}, 'management': {'status': 'available'}}
+        with patch.object(api._accounts, 'provider_accounts', return_value=listing):
+            response = self.client.get(PREFIX + '/provider-accounts/claude')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers.get('cache-control'), 'no-store')
+        self.assertEqual(response.json()['accounts'][0]['emailAddress'], 'owner@example.com')
+
     def test_exact_payload_effective_model_and_usage(self):
         response = self.post()
         self.assertEqual(response.status_code, 200, response.text)

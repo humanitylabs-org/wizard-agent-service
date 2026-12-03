@@ -411,6 +411,12 @@ def provider_accounts(provider, read=None, fetch=None, renew=None):
         if not raw and slug == 'anthropic' and row.get('access_token'):
             with _LOCK:
                 raw = _CACHE.get(('email', hashlib.sha256(row['access_token'].encode()).hexdigest()))
+            if not raw:
+                # The usage call failed but the profile (already read for the row's identity) still names the
+                # account: the owner can tell rows apart during a usage outage too.
+                prof = _claude_profile(row['access_token'])
+                given = str(((prof or {}).get('account') or {}).get('email') or '').strip() if isinstance(prof, dict) else ''
+                raw = given if re.fullmatch(r'[^@\s]{1,64}@[^@\s]{1,120}', given) else None
         email = _masked(raw or row.get('label'))
         extra = {}
         # A short one-way hash of the exact email lets the connection app tell "the same account" apart from two

@@ -142,6 +142,19 @@ class AccountsTest(unittest.TestCase):
         labelled = row(label='other@example.com'); labelled['access_token'] = 'opaque'
         self.assertNotIn('emailAddress', m.provider_accounts('claude', lambda _: [labelled], self.fetch)['accounts'][0])
 
+    def test_email_address_survives_a_usage_outage(self):
+        # Codex P2 on AS#807: the usage call fails, the profile still names the account.
+        original = m._anthropic_get
+        def fake(path, token):
+            if path == 'usage':
+                raise OSError('503')
+            return {'account': {'uuid': 'acc-55555555', 'email': 'outage@example.com'}, 'organization': {'uuid': 'org-66666666'}}
+        m._anthropic_get = fake
+        self.addCleanup(setattr, m, '_anthropic_get', original)
+        account = m.provider_accounts('claude', lambda _: [self.claude('a1', 'tok-x')], self.fetch)['accounts'][0]
+        self.assertIsNone(account['usage'])
+        self.assertEqual((account['email'], account['emailAddress']), ('o***@e***', 'outage@example.com'))
+
     def test_listing_declares_it_reports_email_hashes(self):
         # Connection apps fall back to comparing masked emails only for plugins that predate emailHash; this marker
         # tells them a row without a hash is not the same account, even when the masks match.
