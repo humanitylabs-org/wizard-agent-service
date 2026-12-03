@@ -3450,6 +3450,22 @@
       ],
       "fixture": null,
       "policy_exemptions": []
+    },
+    {
+      "id": "agent-build-previews",
+      "description": "humanitylabs-org/wizard-ux issue 2310 (Jan's agent-built app previews, switch wizard/agent-build-previews, off by default): an app the agent builds in a chat runs beside that chat as a preview; the chat ends with one row per app built in it (Open · Save to my apps while it is a preview, Open once saved, Open alone in a chat whose app is another chat's preview). A preview belongs to one chat: the main agent's thread id as is, a routed agent's thread as <agent>:<thread> (the App Manager's session), because thread ids are unique per agent only. With the switch off no row is drawn, nothing is started and the reply keeps its build link.",
+      "layer": "ux",
+      "how_to_test": "In wizard-ux run node --test tests/agent-build-previews.test.mjs (the real core/chats-threadpaint.js previewFor/pvBar in node:vm): for the main agent and a host-profile, container and restricted agent, each with a chat of the SAME thread id, each chat shows Open · Save to my apps only for its own preview (session sid or <agent>:sid) and the others' preview as 'preview in another chat' with Open only; a new preview from each chat starts for that agent's chat; switch off: no rows, nothing started, the reply unchanged. App Manager side: wizard-app-manager tests/test_store_install_agent_builds.py (the _previews routes through StoreHandler and GatewayStoreHandler, stale markers, Save during an update). Synthetic fixtures only; no browser or live evidence is claimed for routed threads.",
+      "source_refs": [
+        "wizard-ux/web/core/chats-threadpaint.js",
+        "wizard-ux/web/core/chats-attach.js",
+        "wizard-ux/web/core/apps.js"
+      ],
+      "reference_tests": [
+        "wizard-ux/tests/agent-build-previews.test.mjs"
+      ],
+      "fixture": null,
+      "policy_exemptions": []
     }
   ]
 }
