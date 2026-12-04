@@ -295,6 +295,13 @@ const APP_PERMISSIONS = new Set(['geolocation'])
 export function appPermissions(value) {
   return Array.isArray(value) ? [...new Set(value.filter(v => typeof v === 'string' && APP_PERMISSIONS.has(v)))] : []
 }
+// wizard.md short_name (wizard-ux issue 2363): the name a shell shows where space is tight (the bottom bar's tabs).
+// One line of 1-20 characters; apps.json is a file on disk, so it is checked again here and dropped when malformed.
+export function shortName(value) {
+  if (typeof value !== 'string' || /[\u0000-\u001f\u007f]/u.test(value)) return ''
+  const line = value.replace(/\s+/gu, ' ').trim()
+  return line && [...line].length <= 20 ? line : ''
+}
 export function readApps({ appsJsonPath, launcherPath, localPath = null }) {
   const out = []
   const seen = new Set()
@@ -315,6 +322,7 @@ export function readApps({ appsJsonPath, launcherPath, localPath = null }) {
     seen.add(id)
     out.push({
       id, name: cleanText(app.name, 60) || id, desc: cleanText(app.summary, 120),
+      ...(shortName(app.short_name) ? { short_name: shortName(app.short_name) } : {}),
       url: view, view: appView(appsJsonPath, id, view), status: cleanText(app.status, 24), system: app.system === true, source: 'apps.json',
       voice_routes: voiceRoutes(app.voice_routes),
       receives_voice_input: !!view && app.receives_voice_input === true,
