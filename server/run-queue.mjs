@@ -257,6 +257,11 @@ const HISTORY_COLUMNS = `public_run_id, runtime, session_id, agent_id, recovery_
   retry_order_at, provider_wait_deadline, provider_recovery_attempted, waiting_reason, retry_after, created_at, updated_at, terminal_at,
   merged_into, fold_body`
 
+// Admitted records in the order the queue keeps them (created_at, then public_run_id), the ledger's before the queue's on a tie.
+const byAdmission = (a, b) => a.createdAt - b.createdAt || (a.publicRunId < b.publicRunId ? -1 : a.publicRunId > b.publicRunId ? 1 : 0)
+// Threads whose admitted records are kept (issue 761, round 8): a Chats page asks for 200 at once.
+const ADMITTED_MEMO_THREADS = 512
+
 export class DurableRunQueue {
   constructor({
     statePath,
@@ -473,6 +478,37 @@ export class DurableRunQueue {
     // every run (retention spares schedule rows), so one Sent refresh read hundreds of MB on a box used for months.
     this.database.exec(`CREATE INDEX IF NOT EXISTS wizard_run_queue_session_turns ON wizard_run_queue(session_id, runtime, created_at,
       public_run_id, status, terminal_at, upstream_run_id, retry_source_id, idempotency_key)`)
+    // Issue 761, round 8: every queue row's revision, moved by triggers on any insert, update or delete (also writes
+    // that leave updated_at alone, and writes by another connection). `rev` comes from one counter that only grows, so
+    // a thread's (row count, highest rev) changes whenever any of its rows does. The Chats list's per-thread stamps and
+    // the admitted-turn reads check this small table instead of walking every row and its saved request: a scheduled
+    // thread keeps every run (retention spares `schedule:` rows), tens of thousands on a box used for weeks.
+    const revTable = this.database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wizard_run_queue_rev'").get()
+    this.database.exec(`CREATE TABLE IF NOT EXISTS wizard_run_queue_rev (public_run_id TEXT PRIMARY KEY, session_id TEXT NOT NULL,
+        runtime TEXT NOT NULL, rev INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS wizard_run_queue_rev_session ON wizard_run_queue_rev(session_id, runtime, rev, public_run_id);
+      CREATE TABLE IF NOT EXISTS wizard_run_queue_rev_seq (id INTEGER PRIMARY KEY CHECK (id = 1), n INTEGER NOT NULL);
+      INSERT OR IGNORE INTO wizard_run_queue_rev_seq (id, n) VALUES (1, 0);
+      CREATE TRIGGER IF NOT EXISTS wizard_run_queue_rev_insert AFTER INSERT ON wizard_run_queue BEGIN
+        UPDATE wizard_run_queue_rev_seq SET n = n + 1 WHERE id = 1;
+        INSERT OR REPLACE INTO wizard_run_queue_rev (public_run_id, session_id, runtime, rev)
+          VALUES (NEW.public_run_id, NEW.session_id, NEW.runtime, (SELECT n FROM wizard_run_queue_rev_seq WHERE id = 1));
+      END;
+      CREATE TRIGGER IF NOT EXISTS wizard_run_queue_rev_update AFTER UPDATE ON wizard_run_queue BEGIN
+        UPDATE wizard_run_queue_rev_seq SET n = n + 1 WHERE id = 1;
+        DELETE FROM wizard_run_queue_rev WHERE public_run_id = OLD.public_run_id AND OLD.public_run_id <> NEW.public_run_id;
+        INSERT OR REPLACE INTO wizard_run_queue_rev (public_run_id, session_id, runtime, rev)
+          VALUES (NEW.public_run_id, NEW.session_id, NEW.runtime, (SELECT n FROM wizard_run_queue_rev_seq WHERE id = 1));
+      END;
+      CREATE TRIGGER IF NOT EXISTS wizard_run_queue_rev_delete AFTER DELETE ON wizard_run_queue BEGIN
+        UPDATE wizard_run_queue_rev_seq SET n = n + 1 WHERE id = 1;
+        DELETE FROM wizard_run_queue_rev WHERE public_run_id = OLD.public_run_id;
+      END;`)
+    if (!revTable) {
+      this.database.exec(`INSERT OR REPLACE INTO wizard_run_queue_rev (public_run_id, session_id, runtime, rev)
+          SELECT public_run_id, session_id, runtime, rowid FROM wizard_run_queue;
+        UPDATE wizard_run_queue_rev_seq SET n = (SELECT COALESCE(MAX(rev), 0) FROM wizard_run_queue_rev) WHERE id = 1;`)
+    }
     })
     if (this.database.prepare('SELECT 1 FROM wizard_run_queue WHERE agent_id <> ? LIMIT 1').get(this.agentId)) throw new Error('Wizard run queue belongs to another agent')
     this.database.exec('CREATE TABLE IF NOT EXISTS wizard_provider_signin_seen (public_run_id TEXT PRIMARY KEY REFERENCES wizard_run_queue(public_run_id) ON DELETE CASCADE);')
@@ -604,65 +640,85 @@ export class DurableRunQueue {
 
   admittedForSession(runtime, sessionId) {
     if (!['direct', 'operator'].includes(runtime) || typeof sessionId !== 'string' || !sessionId || sessionId.length > 512) return []
-    return this._threadMemo('admitted', runtime, sessionId, () => this._admittedForSession(runtime, sessionId))
+    return this._admitted(runtime, [sessionId]).get(sessionId) ?? []
   }
 
-  _admittedForSession(runtime, sessionId) {
-    const live = this.database.prepare(`SELECT ${HISTORY_COLUMNS} FROM wizard_run_queue
-      WHERE runtime = ? AND session_id = ? AND upstream_run_id <> ''
-      ORDER BY created_at, public_run_id`).all(runtime, sessionId).map((row) => this._record(row))
-    if (!this.keepOwnerTurns) return live
-    const kept = this.database.prepare(`SELECT * FROM wizard_owner_turn_ledger WHERE runtime = ? AND session_id = ?
+  /** admittedForSession for many threads in one read (issue 446, Chats Channels posts): Map sessionId -> records,
+   *  each list exactly what admittedForSession(runtime, sessionId) returns. */
+  admittedForSessions(runtime, sessionIds) {
+    if (!['direct', 'operator'].includes(runtime)) return new Map()
+    return this._admitted(runtime, (Array.isArray(sessionIds) ? sessionIds : []).filter((id) => typeof id === 'string' && id && id.length <= 512))
+  }
+
+  // Issue 761, round 8: each thread's admitted records are kept per row with the row's revision (wizard_run_queue_rev).
+  // Before, they were kept against the whole queue's change mark, so any write anywhere (a running turn's 30 s
+  // heartbeat, another chat's turn) threw every thread's records away, and the Chats list's first posts re-read and
+  // parsed every saved request of each listed thread: 1.7 s for a scheduled chat with 30,000 runs (4 Dec live sample).
+  // Now an unchanged thread (same row count and highest revision, same kept owner turns) is answered from memory, and
+  // a changed one reads only its changed rows. Callers get their own array; the records in it are shared and read-only.
+  _admitted(runtime, sessionIds) {
+    const out = new Map(), ids = [...new Set(sessionIds)]
+    if (!ids.length) return out
+    const mark = this._changeMark()
+    this.admittedMemo ??= new Map()
+    const stamp = this._statement('SELECT count(*) AS n, max(rev) AS top FROM wizard_run_queue_rev WHERE session_id = ? AND runtime = ?')
+    const ledgerStamp = this.keepOwnerTurns ? this._statement(`SELECT count(*) AS n, min(created_at) AS first, max(created_at) AS last
+      FROM wizard_owner_turn_ledger WHERE runtime = ? AND session_id = ?`) : null
+    for (const id of ids) {
+      const key = `${runtime}\n${id}`
+      let held = this.admittedMemo.get(key)
+      if (held?.mark !== mark) {
+        const revs = stamp.get(id, runtime), kept = ledgerStamp?.get(runtime, id)
+        const rowsStamp = `${revs?.n ?? 0}:${revs?.top ?? 0}`, ledgerKey = kept ? `${kept.n}:${kept.first}:${kept.last}` : ''
+        if (!held || held.rowsStamp !== rowsStamp) held = this._admittedRows(runtime, id, held, rowsStamp)
+        if (this.keepOwnerTurns && held.ledgerKey !== ledgerKey) {
+          held.ledger = this._ledgerTurns(runtime, id)
+          held.ledgerKey = ledgerKey
+          held.value = null
+        }
+        if (!held.value) {
+          const live = [...held.rows.values()].map((row) => row.record).filter(Boolean).sort(byAdmission)
+          held.value = held.ledger?.length ? [...held.ledger, ...live].sort(byAdmission) : live
+        }
+        held.mark = mark
+      }
+      this.admittedMemo.delete(key); this.admittedMemo.set(key, held)
+      out.set(id, held.value.slice())
+    }
+    while (this.admittedMemo.size > ADMITTED_MEMO_THREADS) this.admittedMemo.delete(this.admittedMemo.keys().next().value)
+    return out
+  }
+
+  // One thread's rows against its kept entry: rows whose revision moved (or new ones) are read again, gone ones dropped.
+  _admittedRows(runtime, sessionId, held, rowsStamp) {
+    const revs = this._statement(`SELECT public_run_id, rev FROM wizard_run_queue_rev INDEXED BY wizard_run_queue_rev_session
+      WHERE session_id = ? AND runtime = ?`).all(sessionId, runtime)
+    const rows = new Map(), stale = []
+    for (const { public_run_id: id, rev } of revs) {
+      const kept = held?.rows.get(id)
+      if (kept && kept.rev === rev) rows.set(id, kept)
+      else { rows.set(id, { rev, record: null }); stale.push(id) }
+    }
+    const fill = (row) => { const entry = rows.get(row.public_run_id); if (entry) entry.record = row.upstream_run_id ? this._record(row) : null }
+    if (stale.length > 200) {
+      const wanted = new Set(stale)
+      for (const row of this._statement(`SELECT ${HISTORY_COLUMNS} FROM wizard_run_queue INDEXED BY wizard_run_queue_session_latest
+        WHERE session_id = ? AND runtime = ?`).all(sessionId, runtime)) if (wanted.has(row.public_run_id)) fill(row)
+    } else if (stale.length) {
+      const marks = stale.map(() => '?').join(',')
+      for (const row of this.database.prepare(`SELECT ${HISTORY_COLUMNS} FROM wizard_run_queue WHERE public_run_id IN (${marks})`).all(...stale)) fill(row)
+    }
+    return { rows, rowsStamp, ledger: held?.ledger ?? null, ledgerKey: held?.ledgerKey, value: null, mark: '' }
+  }
+
+  _ledgerTurns(runtime, sessionId) {
+    return this._statement(`SELECT * FROM wizard_owner_turn_ledger WHERE runtime = ? AND session_id = ?
       ORDER BY created_at, public_run_id`).all(runtime, sessionId).map((row) => ({
       ...ledgerFold(row), publicRunId: row.public_run_id, runtime: row.runtime, sessionId: row.session_id, idempotencyKey: '',
       continuation: null, status: row.status, upstreamRunId: row.upstream_run_id,
       payload: { created_at: Number(row.admitted_at), ...(row.admission_id ? { admission_id: row.admission_id } : {}) },
       retrySourceId: row.retry_source_id || '', retryOrderAt: Number(row.retry_order_at) || 0,
       createdAt: Number(row.created_at), updatedAt: Number(row.created_at), terminalAt: Number(row.created_at), ownerTurnLedger: true }))
-    if (!kept.length) return live
-    return [...kept, ...live].sort((a, b) => a.createdAt - b.createdAt || (a.publicRunId < b.publicRunId ? -1 : a.publicRunId > b.publicRunId ? 1 : 0))
-  }
-
-  /** admittedForSession for many threads in one read (issue 446, Chats Channels posts): Map sessionId -> records,
-   *  each list exactly what admittedForSession(runtime, sessionId) returns. Uses the session index: the planner
-   *  otherwise picks the (runtime, idempotency_key) index and walks every record of the runtime. */
-  admittedForSessions(runtime, sessionIds) {
-    const out = new Map()
-    if (!['direct', 'operator'].includes(runtime)) return out
-    const all = [...new Set((Array.isArray(sessionIds) ? sessionIds : []).filter((id) => typeof id === 'string' && id && id.length <= 512))]
-    // Issue 761: threads whose records the per-thread memo holds for the current queue are answered from it; a
-    // scheduled thread keeps thousands of runs, and every list page re-read them all for each new reply in it.
-    const mark = this._changeMark(), memos = this.threadMemos?.get('admitted'), ids = []
-    for (const id of all) {
-      const held = memos?.get(`${runtime}\n${id}`)
-      out.set(id, held?.mark === mark ? held.value.slice() : [])
-      if (held?.mark !== mark) ids.push(id)
-    }
-    for (let start = 0; start < ids.length; start += 200) {
-      const chunk = ids.slice(start, start + 200), marks = chunk.map(() => '?').join(',')
-      const live = this.database.prepare(`SELECT ${HISTORY_COLUMNS} FROM wizard_run_queue INDEXED BY wizard_run_queue_session_latest
-        WHERE session_id IN (${marks}) AND runtime = ? AND upstream_run_id <> ''
-        ORDER BY created_at, public_run_id`).all(...chunk, runtime)
-      for (const row of live) out.get(row.session_id)?.push(this._record(row))
-      if (!this.keepOwnerTurns) continue
-      const kept = this.database.prepare(`SELECT * FROM wizard_owner_turn_ledger WHERE runtime = ? AND session_id IN (${marks})
-        ORDER BY created_at, public_run_id`).all(runtime, ...chunk)
-      const ledger = new Map()
-      for (const row of kept) {
-        if (!ledger.has(row.session_id)) ledger.set(row.session_id, [])
-        ledger.get(row.session_id).push({
-          ...ledgerFold(row), publicRunId: row.public_run_id, runtime: row.runtime, sessionId: row.session_id, idempotencyKey: '',
-          continuation: null, status: row.status, upstreamRunId: row.upstream_run_id,
-          payload: { created_at: Number(row.admitted_at), ...(row.admission_id ? { admission_id: row.admission_id } : {}) },
-          retrySourceId: row.retry_source_id || '', retryOrderAt: Number(row.retry_order_at) || 0,
-          createdAt: Number(row.created_at), updatedAt: Number(row.created_at), terminalAt: Number(row.created_at), ownerTurnLedger: true })
-      }
-      for (const [id, records] of ledger) {
-        out.set(id, [...records, ...out.get(id)].sort((a, b) => a.createdAt - b.createdAt || (a.publicRunId < b.publicRunId ? -1 : a.publicRunId > b.publicRunId ? 1 : 0)))
-      }
-    }
-    for (const id of ids) this._threadMemoPut('admitted', runtime, id, mark, out.get(id).slice())
-    return out
   }
 
   /** For each [sessionId, at]: how many sends (any runtime, also kept owner turns) the queue holds for that thread
@@ -1044,22 +1100,16 @@ export class DurableRunQueue {
     return `${newest?.id ?? 0}:${newest?.n ?? 0}:${rows.map((row) => `${row.public_run_id}=${row.status}`).sort().join(',')}`
   }
 
-  // Per-thread fingerprint of every queue row (rowid/id/status/update), for the Chats list cache: a thread
-  // whose rows were added, changed or pruned by retention must be re-projected. Reads status
-  // from the index and session_id from the row head, never the body (~10 ms for ~1,800 rows).
+  // Per-thread fingerprint of every queue row, for the Chats list cache: a thread whose rows were added, changed or
+  // pruned by retention must be re-projected. Issue 761, round 8: one aggregate per thread over the row revisions
+  // (wizard_run_queue_rev: any insert, update or delete moves it), instead of a string per row built from every row
+  // of the queue (~250 ms on a queue with a 30,000-run scheduled chat, after every queue write).
   sessionStamps() { return new Map(this._memo('sessionStamps', () => this._sessionStamps())) }
 
   _sessionStamps() {
-    const rows = this.database.prepare(`
-      SELECT rowid, session_id, public_run_id, status, updated_at FROM wizard_run_queue INDEXED BY wizard_run_queue_fifo
-    `).all()
-    const parts = new Map()
-    for (const row of rows) {
-      const id = String(row.session_id)
-      if (!parts.has(id)) parts.set(id, [])
-      parts.get(id).push(`${row.rowid}:${row.public_run_id}=${row.status}:${row.updated_at}`)
-    }
-    return new Map([...parts].map(([id, list]) => [id, list.sort().join(',')]))
+    const rows = this._statement(`SELECT session_id, count(*) AS n, max(rev) AS top FROM wizard_run_queue_rev INDEXED BY wizard_run_queue_rev_session
+      GROUP BY session_id`).all()
+    return new Map(rows.map((row) => [String(row.session_id), `${row.n}:${row.top}`]))
   }
 
   // Sessions whose newest queued send is recent and never produced a finished answer here.

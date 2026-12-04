@@ -110,7 +110,8 @@ test('a Sent page of many threads is answered from the per-thread memo, and admi
     const prepare = queue.database.prepare.bind(queue.database)
     queue.database.prepare = sql => {
       if (sql.includes('wizard_run_queue_session_turns')) reads.turns++
-      if (sql.includes('INDEXED BY wizard_run_queue_session_latest') && sql.includes('IN (')) reads.latest++
+      // Issue 761 round 8: a thread's admitted records are read by session or by changed row ids.
+      if (sql.includes('SELECT public_run_id, runtime, session_id, agent_id')) reads.latest++
       return prepare(sql)
     }
     const threads = Array.from({ length: 150 }, (_, i) => `wizard_s${i}`)
@@ -121,6 +122,7 @@ test('a Sent page of many threads is answered from the per-thread memo, and admi
     assert.equal(reads.turns, 150)
 
     const one = queue.admittedForSession('direct', 'wizard_s3')
+    reads.latest = 0
     const batch = queue.admittedForSessions('direct', ['wizard_s3', 'wizard_s4'])
     assert.equal(reads.latest, 1, 'one batched read for the thread the memo did not hold')
     assert.deepEqual(batch.get('wizard_s3'), one)
