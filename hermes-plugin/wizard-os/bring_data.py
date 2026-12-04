@@ -81,7 +81,9 @@ MAX_SKILL_FILE = 1024 * 1024
 MAX_SKILL_TOTAL = 10 * 1024 * 1024
 MAX_ATTACHMENT_CHARS = 4000
 MAX_PROFILE = 20000
-MAX_FACT = 300
+# One fact on the "What I know about you" card. A sanity bound, not a style rule: a real Hermes memory entry is often
+# 300-500 characters, and the stock memory tool enforces its own budget (what doesn't fit goes to the fact store).
+MAX_FACT = 1000
 MAX_FACTS = 60
 MAX_STORE_FACTS = 20000              # holographic fact store rows brought in one import
 FACT_DB = "memory_store.db"
@@ -1411,8 +1413,9 @@ def _topics(chats: list[dict]) -> list[str]:
 
 
 def _clip(text: str, n: int) -> str:
+    """At most n characters, the ellipsis included (a draft fact must pass the same length check it is saved with)."""
     text = str(text or "").strip()
-    return text if len(text) <= n else text[:n].rstrip() + "…"
+    return text if len(text) <= n else text[:n - 1].rstrip() + "…"
 
 
 def _existing_skill_names() -> set[str]:
@@ -1753,14 +1756,19 @@ def draft_facts(data: dict) -> list[str]:
     """The starting text of the "What I know about you" card: facts already in the export, one per line.
     The owner edits and approves it; nothing here becomes memory by itself."""
     facts, seen = [], set()
+    total = [0]  # the card saves "- fact" lines as About me.md, which must stay within MAX_PROFILE
 
     def add(text: str) -> None:
         text = re.sub(r"\s+", " ", re.sub(r"^\s*(\d+[.)]|[-*•])\s*", "", str(text or ""))).strip()
         text = re.sub(r"^\[\d{4}-\d{2}-\d{2}\]\.?\s*", "", text)  # ChatGPT memory date stamps
         key = text.lower()
         if len(text) >= 3 and key not in seen and len(facts) < MAX_FACTS:
+            fact = _clip(text, MAX_FACT)
+            if total[0] + len(fact) + 3 > MAX_PROFILE:
+                return
             seen.add(key)
-            facts.append(_clip(text, MAX_FACT))
+            total[0] += len(fact) + 3
+            facts.append(fact)
 
     if data.get("account_name"):
         add(f"My name is {data['account_name']}.")
