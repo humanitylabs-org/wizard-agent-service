@@ -131,3 +131,17 @@ it('a box diagnostics receiver gets the report instead of the shell, with its Or
   expect(s.seen).toEqual([])
   expect((await (await fetch(`${s.base}/wizard/v1/devices`, { headers: owner })).json()).devices).toHaveLength(1)
 })
+
+it('a phone report through the real route keeps its restart reasons on the box, also when no receiver takes it (wizard-messenger 620)', async () => {
+  const s = await stack()
+  const hangs = [{ at: Date.parse('2026-12-04T05:06:24Z'), kind: 'touch', ms: 3317, frames: ['ignored taps reported, page not rebuilt', 'main window', 'missed tap at div.dv-scrim'] },
+    { at: Date.parse('2026-12-04T05:06:03Z'), kind: 'renderer', ms: 0, frames: ['renderer ended by Android'] }]
+  const body = JSON.stringify({ schema: 1, session: { ...session, hangs }, events: [{ method: 'arm', data: { reason: 'hang' } }] })
+  const res = await fetch(`${s.base}/wizard-os-home/api/diagnostics/scroll-capture`, post(body))
+  expect(res.status).toBe(404) // the shell behind it has no receiver: the box still keeps why the phone restarted
+  const devices = (await (await fetch(`${s.base}/wizard/v1/devices`, { headers: owner })).json()).devices
+  expect(devices[0].restarts.map((r: any) => [r.kind, r.ms, r.why[0]])).toEqual([['touch', 3317, 'ignored taps reported, page not rebuilt'], ['renderer', 0, 'renderer ended by Android']])
+  expect(readFileSync(join(root, 'devices.json'), 'utf8')).toContain('missed tap at div.dv-scrim')
+  const rpc = async (method: string, params = {}) => (await (await fetch(`${s.base}/wizard/mcp`, post(JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }), { authorization: 'Bearer fixture-devices-gateway' } as any))).json()).result
+  expect((await rpc('tools/call', { name: 'wizard_devices', arguments: {} })).content[0].text).toContain('page ignored taps')
+})
