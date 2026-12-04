@@ -40,7 +40,7 @@ test('the history memo keeps a running chat\'s answer while its own queue rows a
 test('a thread\'s queue stamp moves with its own rows and steers only', () => {
   const root = temp()
   try {
-    const queue = new DurableRunQueue({ statePath: join(root, 'queue.sqlite3'), pollIntervalMs: 0, launch: async () => { throw Error('no dispatch') }, lookup: async () => ({}) })
+    const queue = new DurableRunQueue({ statePath: join(root, 'queue.sqlite3'), pollIntervalMs: 0, keepOwnerTurns: true, launch: async () => { throw Error('no dispatch') }, lookup: async () => ({}) })
     const put = (n, session, status) => queue.database.prepare(`INSERT INTO wizard_run_queue (public_run_id, runtime, session_id, idempotency_key, request_hash, body, status, upstream_run_id, created_at, updated_at, agent_id)
       VALUES (?, 'direct', ?, ?, 'hash', ?, ?, 'run_up', ?, ?, 'hermes')`).run(runId(n), session, `key_${n}`, JSON.stringify({ input: `Synthetic ${n}` }), status, 1_800_000_000 + n, 1_800_000_000 + n)
     put(1, 'wizard_a', 'running'); put(2, 'wizard_b', 'running')
@@ -61,6 +61,13 @@ test('a thread\'s queue stamp moves with its own rows and steers only', () => {
     queue._update(runId(3), { body: JSON.stringify({ input: 'Synthetic 3 plus guidance' }) }); moved('guidance added to the waiting turn')
     queue._update(runId(3), { waitingReason: 'capacity' }); moved('reason')
     queue.database.prepare('INSERT INTO wizard_accepted_steers(session_id, public_run_id, text, at) VALUES(?, ?, ?, ?)').run('wizard_a', runId(1), 'Synthetic steer', Date.now() / 1000); moved('steer')
+    // A pruned owner turn of this thread kept in the ledger (or evicted from it once the ledger is full): moves it too.
+    const ledger = queue.database.prepare(`INSERT INTO wizard_owner_turn_ledger (public_run_id, runtime, session_id, body, status, upstream_run_id, admitted_at, created_at)
+      VALUES (?, 'direct', 'wizard_a', '{}', 'completed', 'run_old', 1_700_000_000, 1_700_000_000)`)
+    ledger.run(runId(9)); moved('ledger row kept')
+    const kept = queue.sessionStamp('direct', 'wizard_a')
+    queue.database.prepare('DELETE FROM wizard_owner_turn_ledger WHERE public_run_id = ?').run(runId(9))
+    assert.notEqual(queue.sessionStamp('direct', 'wizard_a'), kept, 'ledger row evicted')
     queue.close()
   } finally { rmSync(root, { recursive: true, force: true }) }
 })

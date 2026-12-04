@@ -739,8 +739,8 @@ export class DurableRunQueue {
 
   /** Issue 761, round 6: one string that moves whenever anything an open chat's history shows from this thread's queue
    *  rows can have moved: each row's state, reason, retry and fold links, a queued row's last write (guidance is added
-   *  only while queued, and changes its saved request), an unfinished row's status payload, and the thread's accepted
-   *  steers. Rows of other threads never move it, and neither does a running turn's 30 s heartbeat (it rewrites
+   *  only while queued, and changes its saved request), an unfinished row's status payload, the thread's accepted
+   *  steers and its pruned owner turns kept in the ledger. Rows of other threads never move it, and neither does a running turn's 30 s heartbeat (it rewrites
    *  `updated_at` only), so a chat whose own turn is still running keeps its kept answer while the queue changes. */
   sessionStamp(runtime, sessionId) {
     if (!['direct', 'operator'].includes(runtime) || typeof sessionId !== 'string' || !sessionId || sessionId.length > 512) return ''
@@ -752,7 +752,11 @@ export class DurableRunQueue {
         FROM wizard_run_queue WHERE session_id = ? AND runtime = ? ORDER BY created_at, public_run_id`).all(sessionId, runtime)
       const steers = this._statement('SELECT count(*) AS n, max(id) AS last FROM wizard_accepted_steers WHERE session_id = ? AND at > ?')
         .get(sessionId, nowSeconds() - 6 * 3600)
-      return [JSON.stringify([rows.map((row) => Object.values(row)), steers?.n ?? 0, steers?.last ?? 0])]
+      // Pruned owner turns kept for the history (admittedForSession reads them too): pruning anywhere can evict this
+      // thread's oldest ones once the ledger is full (Codex P2).
+      const ledger = this.keepOwnerTurns ? this._statement(`SELECT count(*) AS n, min(created_at) AS first, max(created_at) AS last
+        FROM wizard_owner_turn_ledger WHERE runtime = ? AND session_id = ?`).get(runtime, sessionId) : null
+      return [JSON.stringify([rows.map((row) => Object.values(row)), steers?.n ?? 0, steers?.last ?? 0, ledger ? Object.values(ledger) : null])]
     })[0]
   }
 
