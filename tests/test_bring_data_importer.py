@@ -599,6 +599,25 @@ class ImporterTests(unittest.TestCase):
         self.assertEqual([p for p in self.files.rglob('*') if p.is_file()], [])
 
     # ------------------------------------------------------------------ memory card + personality
+    def test_card_takes_long_memory_entries_whole_and_saves_what_it_drafted(self):
+        """A real Hermes memory entry of 424 characters was clipped to 300 + '…' by the draft and then refused by
+        the save step ("Keep it to 60 facts of up to 300 characters each."), so no fact came in at all."""
+        self.memory.limit = 5000
+        other = self.base / 'user/.hermes'
+        (other / 'memories').mkdir(parents=True)
+        long_entry = 'Goals: ' + ', '.join(f'goal {i} linked to its indicators and routines' for i in range(9)) + '.'
+        huge_entry = 'Notes: ' + 'x y ' * 600
+        (other / 'memories/USER.md').write_text(f'Lives in Lisbon.\n§\n{long_entry}\n§\n{huge_entry}\n', 'utf-8')
+        self.assertGreater(len(long_entry), 400)
+        scan = call('scan', path=str(other))
+        self.assertTrue(scan['success'], scan)
+        self.assertIn(long_entry, scan['draft_facts'])  # whole, not cut at 300
+        self.assertTrue(all(len(f) <= bd.MAX_FACT for f in scan['draft_facts']), [len(f) for f in scan['draft_facts']])
+        result = call('import', import_id=scan['import_id'], about={'facts': scan['draft_facts'], 'text': ''})
+        self.assertTrue(result['success'], result)
+        self.assertNotIn('about', result['errors'])
+        self.assertIn(long_entry, self.memory.entries)
+
     def test_card_respects_memory_budget_and_keeps_owner_entries(self):
         self.memory.entries = ['Owner wrote this']
         cc = claude_code_home(self.base)
