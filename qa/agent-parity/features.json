@@ -3266,7 +3266,8 @@
         "wizard-ux/tests/chat-channel-store.test.mjs",
         "wizard-ux/tests/qa-chat-tags.cjs",
         "wizard-ux/tests/tag-lists.test.mjs",
-        "wizard-ux/tests/qa-tag-lists.cjs"
+        "wizard-ux/tests/qa-tag-lists.cjs",
+        "wizard-ux/tests/ai-chats-pill-bar.test.mjs"
       ],
       "fixture": null,
       "policy_exemptions": []
