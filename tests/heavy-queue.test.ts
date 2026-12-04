@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { DurableHeavyQueue } from '../server/heavy-queue.mjs'
 import { DurableRunQueue, queueRequestHash, retryAfterSeconds } from '../server/run-queue.mjs'
 import { createHeavyIntegration } from '../server/heavy-integration.mjs'
-import { wizardInteractiveHealthy } from '../server/service.mjs'
+import { interactiveFloorKiB, wizardInteractiveHealthy } from '../server/service.mjs'
 
 const paths: string[] = []
 const queues: any[] = []
@@ -102,6 +102,18 @@ it('gates conversational admission on memory rather than local CPU load', () => 
   expect(wizardInteractiveHealthy({ memoryText: 'MemAvailable: 1048576 kB', pressureText: 'full avg10=0.00' })).toBe(true)
   expect(wizardInteractiveHealthy({ memoryText: 'MemAvailable: 1000 kB', pressureText: 'full avg10=0.00' })).toBe(false)
   expect(wizardInteractiveHealthy({ memoryText: 'MemAvailable: 1048576 kB', pressureText: 'full avg10=30.00' })).toBe(false)
+})
+
+it('lets a small Wizard start chat turns with the free memory it idles at', () => {
+  // A 4 GB Wizard for Mac with its usual apps: 3.8 GB RAM, ~300 MB free. A flat 512 MB floor kept every message queued.
+  const mac = 'MemTotal:        4012680 kB\nMemAvailable:     316612 kB\n'
+  expect(wizardInteractiveHealthy({ memoryText: mac, pressureText: 'full avg10=0.57' })).toBe(true)
+  expect(wizardInteractiveHealthy({ memoryText: mac, pressureText: 'full avg10=30.00' })).toBe(false)
+  expect(wizardInteractiveHealthy({ memoryText: 'MemTotal:        4012680 kB\nMemAvailable:     200000 kB\n', pressureText: 'full avg10=0.00' })).toBe(false)
+  // 8 GB and larger keep 512 MB.
+  expect(interactiveFloorKiB('MemTotal:        8388608 kB\n')).toBe(512 * 1024)
+  expect(interactiveFloorKiB('MemTotal:       33554432 kB\n')).toBe(512 * 1024)
+  expect(wizardInteractiveHealthy({ memoryText: 'MemTotal:        8388608 kB\nMemAvailable:     316612 kB\n', pressureText: 'full avg10=0.00' })).toBe(false)
 })
 
 it('integrates origin route, generation fencing, continuation idempotency, and authenticated tools', async () => {
