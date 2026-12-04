@@ -148,6 +148,7 @@ import { OwnerDoneStore, openItems as ownerDoneOpenItems } from './owner-done.mj
 import { createPhoneReplyNotes, CHATS_APP, CHAT_REPLY_TAG } from './phone-reply-notes.mjs'
 import { ATTENTION_TRIAGE_SWITCH, createAttentionTriage } from './attention-triage.mjs'
 import { privatePushes, contentFreePing } from './private-edges.mjs'
+import { createHistoryMemo, etagMatches, historyMemoStats } from './history-memo.mjs'
 export { readArchivedSessions }
 
 export const BODY_LIMIT = 12 * 1024 * 1024
@@ -4222,6 +4223,8 @@ function buildWizardServer(options, lifetime) {
     }
   } catch (error) { console.warn(`[status-never] upgrade pass skipped: ${error?.message || error}`) }
   const agentInboxOn = () => channelOn(options.agentInbox)
+  // Issue 761, round 4: the main agent's open-chat history answers, kept while what they were built from is unchanged.
+  const historyMemo = options.historyMemo === false ? null : createHistoryMemo()
   // Alert rules (issue 552, same switch): fixed rules, the owner's examples, then the fast private model decide which
   // candidate events reach Alerts; everything else waits for the sweep. The rules file sits next to the inbox store.
   const alertRules = new AlertRulesFile(options.alertRulesPath ? resolve(String(options.alertRulesPath))
@@ -6600,7 +6603,9 @@ function buildWizardServer(options, lifetime) {
           if (!operator) result = projectFollowUps(result, scheduler, { agent: 'main' })
           if (agents && !operator) {
             const ids = []
-            result = decorateThreadAgent(result, row => { ids.push(row.id); return agents.threadAgent(MAIN_AGENT_ID) })
+            // Read once per list, not once per row (issue 761, round 4: each read stats three files and clones the agent).
+            const mainThreadAgent = agents.threadAgent(MAIN_AGENT_ID)
+            result = decorateThreadAgent(result, row => { ids.push(row.id); return mainThreadAgent })
             agents.observeSessions(MAIN_AGENT_ID, ids)
           }
     recordProjectionSlice(sliceStarted)
@@ -7935,7 +7940,7 @@ function buildWizardServer(options, lifetime) {
       }
       if (url.pathname === '/wizard/list-cache' && request.method === 'GET') {
         if (requireAccess && !await accessVerified(request, accessVerifier)) { sendJson(response, 403, { error: 'access_required' }); return }
-        sendJson(response, 200, { ...listCache.stats(), state_reads: hermesStateLane.stats(), speed: speedMeter.stats() })
+        sendJson(response, 200, { ...listCache.stats(), state_reads: hermesStateLane.stats(), speed: speedMeter.stats(), history_memo: { ...historyMemoStats, held: historyMemo?.size ?? 0 } })
         return
       }
       if (url.pathname === '/wizard/background-results' && request.method === 'GET') {
@@ -10540,6 +10545,28 @@ function buildWizardServer(options, lifetime) {
           const completions = (await Promise.all(records.map(workerCompletion))).filter(Boolean)
           result = projectOperatorMessages(result, completions, records)
         }
+        // Issue 761, round 4: an open chat is re-read every few seconds by each open window. When Hermes answers the same
+        // page and nothing else this answer is built from has changed, the kept answer is sent again (304 to its ETag)
+        // instead of running every history projection below over the whole page once more.
+        const historyKey = historyMemo && upstream.ok && responseStatus === 200 && !operator && !queuedProxyRecord && request.method === 'GET'
+          && url.searchParams.get('view') === 'wizard' && /^\/api\/sessions\/[^/]+\/messages$/.test(upstreamPath)
+          && contentType.includes('application/json') && (!runQueue || typeof runQueue.changeMark === 'function')
+          ? `${upstreamPath}?${url.searchParams}` : ''
+        const historyThread = historyKey ? decodeURIComponent(upstreamPath.split('/')[3]) : ''
+        const historyQueue = historyKey && runQueue ? { mark: () => runQueue.changeMark(), turns: () => sessionTurnsOf(runQueue, historyThread) } : null
+        let historyExtra = ''
+        if (historyKey) {
+          const sweep = agentInboxOn() ? agentInbox.latestSweep({ thread: historyThread, agent: MAIN_AGENT_ID }) : null
+          historyExtra = JSON.stringify([trackerOn(), agentInboxOn(), sweep ? agentInbox.sweepView(sweep) : null, inboxTrustedRoots, trustedPaths])
+        }
+        const keptHistory = historyKey ? historyMemo.get(historyKey, result, { queue: historyQueue, extra: historyExtra }) : null
+        if (keptHistory) {
+          if (etagMatches(request, keptHistory.etag)) { response.writeHead(304, { ...responseHeaders, ETag: keptHistory.etag }); response.end() }
+          else { response.writeHead(200, { ...responseHeaders, ETag: keptHistory.etag, 'Content-Length': keptHistory.body.length }); response.end(keptHistory.body) }
+          if (chatPhotos) chatPhotos.kick('delivered_history')
+          return
+        }
+        const upstreamHistory = historyKey ? result : null
         if (contentType.includes('application/json')) {
           const messageHistory = request.method === 'GET' && /^\/api\/sessions\/[^/]+\/messages$/.test(upstreamPath)
           if (messageHistory && !operator && url.searchParams.get('view') === 'wizard' && upstream.status === 404) {
@@ -10591,6 +10618,15 @@ function buildWizardServer(options, lifetime) {
         // Also while Channels are off: a store opened earlier keeps no membership for a deleted thread.
         if ((channelStore || openedChannelStore) && !operator && upstream.ok && request.method === 'DELETE' && /^\/api\/sessions\/[^/]+$/.test(upstreamPath)) {
           try { (channelStore || openedChannelStore).forget(MAIN_AGENT_ID, decodeURIComponent(upstreamPath.split('/')[3])) } catch { /* membership is pruned on next boot */ }
+        }
+        if (historyKey && responseStatus === 200) {
+          const kept = historyMemo.set(historyKey, upstreamHistory, result, { queue: historyQueue, extra: historyExtra })
+          responseHeaders.ETag = kept.etag
+          if (etagMatches(request, kept.etag)) {
+            response.writeHead(304, responseHeaders); response.end()
+            if (chatPhotos) chatPhotos.kick('delivered_history')
+            return
+          }
         }
         response.writeHead(responseStatus, { ...responseHeaders, 'Content-Length': result.length })
         response.end(result)

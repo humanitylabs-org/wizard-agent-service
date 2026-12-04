@@ -239,6 +239,10 @@ export function scheduledThreadOf(scheduler, agent, thread, mainId = 'hermes') {
   if (!owners) return false
   return agent === mainId ? owners.has('main') || owners.has(mainId) : owners.has(agent)
 }
+const NOTIFY_RETRY_ERROR = 'Notification not delivered; will retry'
+// The occurrence row already holds exactly these values (an UPDATE writing them again changes nothing but the mark).
+const sameOutcome = (row, started, finished, outcome, error) => (row.started_at ?? null) === (started ?? null)
+  && (row.finished_at ?? null) === (finished ?? null) && (row.outcome ?? null) === (outcome ?? null) && (row.error ?? null) === (error ?? null)
 export class Scheduler {
   get channels() { try { return this.channelsOn() === true } catch { return false } }
   // Daily channel (issue 527): `{on(), thread(agent, instant) -> {thread, title, channel} | null, isDaily(agent, channel)}`.
@@ -366,12 +370,19 @@ export class Scheduler {
     if (!row) throw fail('schedule not found', 404)
     return JSON.parse(row.data)
   }
+  // Prepared once per connection (issue 761, round 4: a Schedules read prepared two statements for every job).
+  statement(sql) {
+    this.statements ??= new Map()
+    let prepared = this.statements.get(sql)
+    if (!prepared) { prepared = this.db.prepare(sql); this.statements.set(sql, prepared) }
+    return prepared
+  }
   latest(jobId) {
-    return this.db.prepare('SELECT * FROM schedule_occurrences WHERE job_id=? ORDER BY instant DESC, key DESC LIMIT 1').get(jobId)
+    return this.statement('SELECT * FROM schedule_occurrences WHERE job_id=? ORDER BY instant DESC, key DESC LIMIT 1').get(jobId)
   }
   project(job) {
     const row = this.latest(job.id)
-    const onceClaimed = job.when.once && this.db.prepare('SELECT 1 FROM schedule_occurrences WHERE key=?').get(`schedule:${job.id}:${job.when.once}`)
+    const onceClaimed = job.when.once && this.statement('SELECT 1 FROM schedule_occurrences WHERE key=?').get(`schedule:${job.id}:${job.when.once}`)
     return { ...job, nextRun: job.enabled && job.nextAt !== null && !onceClaimed ? iso(job.nextAt) : null,
       lastRun: row ? { scheduledFor: iso(row.instant), startedAt: row.started_at ?? null, finishedAt: row.finished_at ?? null,
         outcome: row.outcome || (row.error ? 'failed' : 'running'), error: row.error || null } : null }
@@ -437,7 +448,7 @@ export class Scheduler {
                 outcome = 'notified'
               } catch {
                 // Stay unfinished so the next refresh retries (notification rows are observed for 7 days).
-                this.db.prepare("UPDATE schedule_occurrences SET outcome='failed', error=? WHERE key=?").run('Notification not delivered; will retry', row.key)
+                if (row.outcome !== 'failed' || row.error !== NOTIFY_RETRY_ERROR) this.db.prepare("UPDATE schedule_occurrences SET outcome='failed', error=? WHERE key=?").run(NOTIFY_RETRY_ERROR, row.key)
                 return
               }
             } else outcome = 'silent'
@@ -462,13 +473,15 @@ export class Scheduler {
                   .run(started, finished, outcome, row.key)
               })
             } catch {
-              this.db.prepare("UPDATE schedule_occurrences SET started_at=?, finished_at=NULL, outcome='restoring', error=? WHERE key=?")
+              if (!sameOutcome(row, started, null, 'restoring', 'Thread restoration pending')) this.db.prepare("UPDATE schedule_occurrences SET started_at=?, finished_at=NULL, outcome='restoring', error=? WHERE key=?")
                 .run(started, 'Thread restoration pending', row.key)
               console.error('[scheduler] watcher result restoration pending retry')
             }
             return
           }
-          this.db.prepare('UPDATE schedule_occurrences SET started_at=?, finished_at=?, outcome=?, error=? WHERE key=?')
+          // Issue 761, round 4: a run still going is seen again on every refresh (each Schedules read and tick). Writing
+          // the same values back moved the file's change mark every time, so the kept Schedules answer was never reused.
+          if (!sameOutcome(row, started, finished, outcome, error)) this.db.prepare('UPDATE schedule_occurrences SET started_at=?, finished_at=?, outcome=?, error=? WHERE key=?')
             .run(started, finished, outcome, error, row.key)
         } catch { /* A lookup outage is not a failed run. Keep the last durable observation. */ }
       }))
