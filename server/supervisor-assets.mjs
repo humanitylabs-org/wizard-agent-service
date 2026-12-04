@@ -1,4 +1,4 @@
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -14,7 +14,12 @@ export const SUPERVISOR_ASSET_HASH = createHash('sha256').update(supervisorAsset
 
 /** Install only the three Service-owned namespaces, never config or owner memory.
  * Called for managed agents; for host/main profiles it is an explicit release step. */
-export function installSupervisorAssets(home) {
+// Issue 811: beside the plugin copy of an agent the Service made for the owner. The plugin then replaces stock
+// Hermes's seeded SOUL.md ("You are Hermes Agent, built by Nous Research") with the Wizard persona, and only while
+// it is still that untouched stock text (hermes-plugin/wizard-supervisor-tools/wizard_persona.py).
+export const PERSONA_MARKER = 'plugins/wizard-supervisor-tools/wizard-agent.json'
+
+export function installSupervisorAssets(home, { wizardPersona = false } = {}) {
   for (const [source, target] of supervisorAssets) {
     const path = join(home, target)
     // Never traverse agent-planted symlinks in a managed home (restricted homes use managed/).
@@ -28,5 +33,6 @@ export function installSupervisorAssets(home) {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
     cpSync(join(root, source), path, { recursive: true, force: true, filter: p => !p.includes('__pycache__') && !p.endsWith('.pyc') })
   }
+  if (wizardPersona) writeFileSync(join(home, PERSONA_MARKER), `${JSON.stringify({ persona: 'wizard', issue: 'wizard-agent-service#811' })}\n`, { mode: 0o600 })
   return { home, hash: SUPERVISOR_ASSET_HASH, assets: supervisorAssets.map(([, dest]) => dest) }
 }

@@ -1,5 +1,5 @@
 name: wizard-supervisor-tools
-version: 0.1.0
+version: 0.1.1
 description: Report feedback, ask workers and close durable Supervisor reviews.
 provides_tools:
   - supervisor_report
