@@ -1756,14 +1756,19 @@ def draft_facts(data: dict) -> list[str]:
     """The starting text of the "What I know about you" card: facts already in the export, one per line.
     The owner edits and approves it; nothing here becomes memory by itself."""
     facts, seen = [], set()
+    total = [0]  # the card saves "- fact" lines as About me.md, which must stay within MAX_PROFILE
 
     def add(text: str) -> None:
         text = re.sub(r"\s+", " ", re.sub(r"^\s*(\d+[.)]|[-*•])\s*", "", str(text or ""))).strip()
         text = re.sub(r"^\[\d{4}-\d{2}-\d{2}\]\.?\s*", "", text)  # ChatGPT memory date stamps
         key = text.lower()
         if len(text) >= 3 and key not in seen and len(facts) < MAX_FACTS:
+            fact = _clip(text, MAX_FACT)
+            if total[0] + len(fact) + 3 > MAX_PROFILE:
+                return
             seen.add(key)
-            facts.append(_clip(text, MAX_FACT))
+            total[0] += len(fact) + 3
+            facts.append(fact)
 
     if data.get("account_name"):
         add(f"My name is {data['account_name']}.")
