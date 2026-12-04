@@ -954,6 +954,9 @@ export class DurableRunQueue {
   // Issue 761: the queue file changed since the last call? Every write on this connection moves total_changes() and
   // every commit by another connection moves PRAGMA data_version, so an unchanged pair means unchanged rows. Both are
   // O(1); the reads below walk every row (a 20,000-row queue: ~300 ms per Chats list build, every 30 s per open window).
+  // The same mark for callers outside the queue (the open-chat history memo, issue 761 round 4).
+  changeMark() { return this._changeMark() }
+
   _changeMark() {
     return `${this.database.prepare('SELECT total_changes() AS n').get().n}:${this.database.prepare('PRAGMA data_version').get().data_version}`
   }

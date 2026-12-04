@@ -66,15 +66,42 @@ export const STALL_NAMES = 8
 export const LAG_LOG_DELAY_MS = 1000
 export const LAG_LOG_UTILIZATION = 0.9
 export const lagWorthy = window => window.delay_max_ms >= LAG_LOG_DELAY_MS || window.utilization >= LAG_LOG_UTILIZATION
-export function lagLine(window, windowRoutes, inFlight, { top = 5, stalls = [], waiting = 0, blocking = [] } = {}) {
+export function lagLine(window, windowRoutes, inFlight, { top = 5, stalls = [], waiting = 0, blocking = [], hot = null, cpuPct = null } = {}) {
   if (!lagWorthy(window)) return ''
   const busiest = [...windowRoutes].sort((a, b) => b[1].total_ms - a[1].total_ms).slice(0, top)
     .map(([key, row]) => { const [method, route] = JSON.parse(key === '[overflow]' ? '["","[overflow]"]' : key); return { method, route, count: row.count, total_ms: Math.round(row.total_ms) } })
   const round = value => Math.round(value * 10) / 10
   return `[event-loop] ${JSON.stringify({ window_ms: window.window_ms, delay_p99_ms: round(window.delay_p99_ms),
-    delay_max_ms: round(window.delay_max_ms), utilization: Math.round(window.utilization * 100) / 100, in_flight: inFlight, ...(waiting > 0 ? { waiting } : {}), busiest,
+    delay_max_ms: round(window.delay_max_ms), utilization: Math.round(window.utilization * 100) / 100, ...(Number.isFinite(cpuPct) ? { cpu_pct: round(cpuPct) } : {}),
+    in_flight: inFlight, ...(waiting > 0 ? { waiting } : {}), busiest,
     ...(stalls.length ? { stalls: stalls.map(stall => ({ blocked_ms: Math.round(stall.blocked_ms), running: stall.running })) } : {}),
-    ...(blocking.length ? { blocking } : {}) })}`
+    ...(blocking.length ? { blocking } : {}), ...(hot && (hot.self?.length || hot.under?.length) ? { hot } : {}) })}`
+}
+
+// Issue 761, round 4: `blocking` names only stretches of 250 ms or more, but a box kept busy by many short requests
+// (an open chat re-read 160 times a minute) has none, so its log said what was slow, never what used the core. `hot` is
+// the whole window's profile: the functions that ran longest (`self`) and the Service frames they ran under (`under`),
+// in ms of the window. Names, file basenames and line numbers only, as for `blocking`.
+export function windowHot(profile, { top = 6 } = {}) {
+  if (!profile?.nodes?.length || !profile.samples?.length) return null
+  const nodes = new Map(profile.nodes.map(node => [node.id, node])), parent = new Map()
+  for (const node of profile.nodes) for (const child of node.children || []) parent.set(child, node.id)
+  const self = new Map(), service = new Map()
+  profile.samples.forEach((id, index) => {
+    const node = nodes.get(id), delta = Number(profile.timeDeltas?.[index]) || 0
+    if (!node || IDLE_FRAMES.has(node.callFrame.functionName)) return
+    const own = frameName(node.callFrame)
+    self.set(own, (self.get(own) || 0) + delta)
+    const seen = new Set()
+    for (let at = id; at !== undefined; at = parent.get(at)) {
+      const frame = nodes.get(at).callFrame
+      if (!/\/server\/[^/]+\.mjs$/.test(String(frame.url || ''))) continue
+      const name = frameName(frame)
+      if (!seen.has(name)) { seen.add(name); service.set(name, (service.get(name) || 0) + delta) }
+    }
+  })
+  const ranked = map => [...map].sort((a, b) => b[1] - a[1]).slice(0, top).filter(([, us]) => us >= 1000).map(([name, us]) => `${Math.round(us / 1000)}ms ${name}`)
+  return { self: ranked(self), under: ranked(service) }
 }
 
 // A stall's route names say what was waiting, not what held the thread: the list read is always in flight, so four
@@ -140,7 +167,8 @@ export function createStallProfiler({ samplingUs = STALL_PROFILE_SAMPLING_US, Se
     rotate(summarise) {
       if (closed) return []
       let stretches = []
-      try { const profile = post('Profiler.stop')?.profile; if (summarise) stretches = blockingStretches(profile) } catch { /* observational only */ }
+      this.hot = null
+      try { const profile = post('Profiler.stop')?.profile; if (summarise) { stretches = blockingStretches(profile); this.hot = windowHot(profile) } } catch { /* observational only */ }
       try { post('Profiler.start') } catch { /* next window unprofiled */ }
       return stretches
     },
@@ -181,7 +209,7 @@ export function createSpeedMeter({ windowMs = 60_000, maxRoutes = 256, stallChec
   }
   const stallTimer = stallCheckMs > 0 ? setInterval(checkStall, stallCheckMs) : null
   stallTimer?.unref?.()
-  let started = now(), previous = performance.eventLoopUtilization(), completed = null
+  let started = now(), previous = performance.eventLoopUtilization(), completed = null, cpuBefore = process.cpuUsage()
   const sample = () => {
     const current = performance.eventLoopUtilization()
     const elapsed = now() - started
@@ -194,9 +222,12 @@ export function createSpeedMeter({ windowMs = 60_000, maxRoutes = 256, stallChec
     completed = sample()
     try {
       const blocking = profiler?.rotate(lagWorthy(completed)) ?? []
-      const line = lagLine(completed, windowRoutes, inFlight, { stalls, waiting, blocking }); if (line) log(line)
+      // The whole process's CPU in the window (every thread: GC and workers too), next to the main thread's utilization,
+      // which also counts time blocked on disk or a throttled host (issue 761).
+      const cpu = process.cpuUsage(cpuBefore), cpuPct = completed.window_ms > 0 ? (cpu.user + cpu.system) / 10 / completed.window_ms : null
+      const line = lagLine(completed, windowRoutes, inFlight, { stalls, waiting, blocking, hot: profiler?.hot ?? null, cpuPct }); if (line) log(line)
     } catch { /* observational only */ }
-    previous = performance.eventLoopUtilization(); started = now(); delay.reset(); windowRoutes = new Map(); stalls = []
+    previous = performance.eventLoopUtilization(); started = now(); delay.reset(); windowRoutes = new Map(); stalls = []; cpuBefore = process.cpuUsage()
   }, windowMs)
   timer.unref?.()
   return {

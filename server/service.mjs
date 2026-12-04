@@ -148,6 +148,8 @@ import { OwnerDoneStore, openItems as ownerDoneOpenItems } from './owner-done.mj
 import { createPhoneReplyNotes, CHATS_APP, CHAT_REPLY_TAG } from './phone-reply-notes.mjs'
 import { ATTENTION_TRIAGE_SWITCH, createAttentionTriage } from './attention-triage.mjs'
 import { privatePushes, contentFreePing } from './private-edges.mjs'
+import { createHistoryMemo, etagMatches, historyMemoStats } from './history-memo.mjs'
+import { createReadOnlySqlite, preparedRead } from './read-only-sqlite.mjs'
 export { readArchivedSessions }
 
 export const BODY_LIMIT = 12 * 1024 * 1024
@@ -4222,6 +4224,30 @@ function buildWizardServer(options, lifetime) {
     }
   } catch (error) { console.warn(`[status-never] upgrade pass skipped: ${error?.message || error}`) }
   const agentInboxOn = () => channelOn(options.agentInbox)
+  // Issue 761, round 4: the main agent's open-chat history answers, kept while what they were built from is unchanged.
+  const historyMemo = options.historyMemo === false ? null : createHistoryMemo()
+  // The thread's own rows in Hermes' state.db, as one O(index) mark: a new, removed or compacted row moves it.
+  const historyStateDb = hermesStatePath ? createReadOnlySqlite(hermesStatePath) : null
+  const historyThreadMark = (sessionId) => {
+    const db = historyStateDb?.get()
+    if (!db) return ''
+    try {
+      const row = preparedRead(db, 'SELECT count(*) AS n, max(id) AS last, total(active) AS live, max(timestamp) AS at FROM messages WHERE session_id = ?').get(sessionId)
+      if (!row) return ''
+      // Hermes running a turn in this thread (from any surface): its page is always asked for.
+      try { if (preparedRead(db, 'SELECT 1 FROM session_turn_leases WHERE conversation_id = ? AND expires_at > ? LIMIT 1').get(sessionId, Date.now() / 1000)) return '' } catch { /* no lease table */ }
+      return `${row.n}:${row.last}:${row.live}:${row.at}`
+    } catch { return '' }
+  }
+  const historyMemoAsk = (upstreamPath, searchParams, trustedPaths) => {
+    const thread = decodeURIComponent(upstreamPath.split('/')[3])
+    const sweep = agentInboxOn() ? agentInbox.latestSweep({ thread, agent: MAIN_AGENT_ID }) : null
+    return {
+      key: `${upstreamPath}?${searchParams}`, thread, threadMark: historyThreadMark(thread),
+      queue: runQueue ? { mark: () => runQueue.changeMark(), turns: () => sessionTurnsOf(runQueue, thread) } : null,
+      extra: JSON.stringify([trackerOn(), agentInboxOn(), sweep ? agentInbox.sweepView(sweep) : null, inboxTrustedRoots, trustedPaths]),
+    }
+  }
   // Alert rules (issue 552, same switch): fixed rules, the owner's examples, then the fast private model decide which
   // candidate events reach Alerts; everything else waits for the sweep. The rules file sits next to the inbox store.
   const alertRules = new AlertRulesFile(options.alertRulesPath ? resolve(String(options.alertRulesPath))
@@ -6600,7 +6626,9 @@ function buildWizardServer(options, lifetime) {
           if (!operator) result = projectFollowUps(result, scheduler, { agent: 'main' })
           if (agents && !operator) {
             const ids = []
-            result = decorateThreadAgent(result, row => { ids.push(row.id); return agents.threadAgent(MAIN_AGENT_ID) })
+            // Read once per list, not once per row (issue 761, round 4: each read stats three files and clones the agent).
+            const mainThreadAgent = agents.threadAgent(MAIN_AGENT_ID)
+            result = decorateThreadAgent(result, row => { ids.push(row.id); return mainThreadAgent })
             agents.observeSessions(MAIN_AGENT_ID, ids)
           }
     recordProjectionSlice(sliceStarted)
@@ -7935,7 +7963,7 @@ function buildWizardServer(options, lifetime) {
       }
       if (url.pathname === '/wizard/list-cache' && request.method === 'GET') {
         if (requireAccess && !await accessVerified(request, accessVerifier)) { sendJson(response, 403, { error: 'access_required' }); return }
-        sendJson(response, 200, { ...listCache.stats(), state_reads: hermesStateLane.stats(), speed: speedMeter.stats() })
+        sendJson(response, 200, { ...listCache.stats(), state_reads: hermesStateLane.stats(), speed: speedMeter.stats(), history_memo: { ...historyMemoStats, held: historyMemo?.size ?? 0 } })
         return
       }
       if (url.pathname === '/wizard/background-results' && request.method === 'GET') {
@@ -10280,6 +10308,21 @@ function buildWizardServer(options, lifetime) {
             }
           } catch { titlePatch = null }
         }
+        // Issue 761, round 4: an open chat is re-read every few seconds by each open window. What this answer is built from
+        // (the thread's queue turns, switches, the sweep card, and the thread's rows in Hermes' state.db) is checked here;
+        // when none of it moved, the kept answer is sent without asking Hermes for the page again (304 to its ETag).
+        const historyAsk = historyMemo && !operator && !queuedProxyRecord && request.method === 'GET' && url.searchParams.get('view') === 'wizard'
+          && /^\/api\/sessions\/[^/]+\/messages$/.test(upstreamPath) && (!runQueue || typeof runQueue.changeMark === 'function')
+          ? historyMemoAsk(upstreamPath, url.searchParams, trustedPaths) : null
+        const unchangedHistory = historyAsk ? historyMemo.peek(historyAsk.key, historyAsk) : null
+        if (unchangedHistory) {
+          if (agents) agents.observeSessions(MAIN_AGENT_ID, [historyAsk.thread])
+          const headers = { 'Content-Type': unchangedHistory.contentType, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ETag: unchangedHistory.etag }
+          if (etagMatches(request, unchangedHistory.etag)) { response.writeHead(304, headers); response.end() }
+          else { response.writeHead(200, { ...headers, 'Content-Length': unchangedHistory.body.length }); response.end(unchangedHistory.body) }
+          if (chatPhotos) chatPhotos.kick('delivered_history')
+          return
+        }
         const upstreamQuery = new URLSearchParams(url.searchParams)
         upstreamQuery.delete('view')
         upstreamQuery.delete('snapshot')
@@ -10540,6 +10583,19 @@ function buildWizardServer(options, lifetime) {
           const completions = (await Promise.all(records.map(workerCompletion))).filter(Boolean)
           result = projectOperatorMessages(result, completions, records)
         }
+        // Issue 761, round 4: an open chat is re-read every few seconds by each open window. When Hermes answers the same
+        // page and nothing else this answer is built from has changed, the kept answer is sent again (304 to its ETag)
+        // instead of running every history projection below over the whole page once more.
+        const keptHistory = historyAsk && upstream.ok && responseStatus === 200 && contentType.includes('application/json')
+          ? historyMemo.get(historyAsk.key, result, historyAsk) : null
+        if (keptHistory) {
+          if (etagMatches(request, keptHistory.etag)) { response.writeHead(304, { ...responseHeaders, ETag: keptHistory.etag }); response.end() }
+          else { response.writeHead(200, { ...responseHeaders, ETag: keptHistory.etag, 'Content-Length': keptHistory.body.length }); response.end(keptHistory.body) }
+          if (chatPhotos) chatPhotos.kick('delivered_history')
+          return
+        }
+        const historyKey = historyAsk && upstream.ok && responseStatus === 200 && contentType.includes('application/json') ? historyAsk.key : ''
+        const upstreamHistory = historyKey ? result : null
         if (contentType.includes('application/json')) {
           const messageHistory = request.method === 'GET' && /^\/api\/sessions\/[^/]+\/messages$/.test(upstreamPath)
           if (messageHistory && !operator && url.searchParams.get('view') === 'wizard' && upstream.status === 404) {
@@ -10591,6 +10647,15 @@ function buildWizardServer(options, lifetime) {
         // Also while Channels are off: a store opened earlier keeps no membership for a deleted thread.
         if ((channelStore || openedChannelStore) && !operator && upstream.ok && request.method === 'DELETE' && /^\/api\/sessions\/[^/]+$/.test(upstreamPath)) {
           try { (channelStore || openedChannelStore).forget(MAIN_AGENT_ID, decodeURIComponent(upstreamPath.split('/')[3])) } catch { /* membership is pruned on next boot */ }
+        }
+        if (historyKey && responseStatus === 200) {
+          const kept = historyMemo.set(historyKey, upstreamHistory, result, { ...historyAsk, contentType })
+          responseHeaders.ETag = kept.etag
+          if (etagMatches(request, kept.etag)) {
+            response.writeHead(304, responseHeaders); response.end()
+            if (chatPhotos) chatPhotos.kick('delivered_history')
+            return
+          }
         }
         response.writeHead(responseStatus, { ...responseHeaders, 'Content-Length': result.length })
         response.end(result)

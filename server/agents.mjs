@@ -180,7 +180,7 @@ function cleanLabel(value, fallback = '') {
 const jsonCache = new Map()
 function readJson(path) {
   let stamp
-  try { const st = statSync(path); stamp = `${st.ino}:${st.size}:${st.mtimeMs}` } catch { jsonCache.delete(path); return null }
+  try { const st = statSync(path, { throwIfNoEntry: false }); if (!st) { jsonCache.delete(path); return null } stamp = `${st.ino}:${st.size}:${st.mtimeMs}` } catch { jsonCache.delete(path); return null }
   const hit = jsonCache.get(path)
   if (hit && hit.stamp === stamp) return hit.value === null ? null : structuredClone(hit.value)
   let value = null
@@ -635,7 +635,8 @@ export function createAgentRegistry(options = {}) {
   // ---- #58: new apps join standard agents, never private ones ----
   let appsSignature = null
   function appsJsonSignature() {
-    try { const st = statSync(appsJsonPath); return `${st.mtimeMs}:${st.size}:${st.ino}` } catch { return 'missing' }
+    // Asked on every agent read, several per request: a missing apps.json must not cost a thrown error each time (issue 761).
+    try { const st = statSync(appsJsonPath, { throwIfNoEntry: false }); return st ? `${st.mtimeMs}:${st.size}:${st.ino}` : 'missing' } catch { return 'missing' }
   }
   function appKinds() {
     const { wizardApps, agentApps } = installedApps()
