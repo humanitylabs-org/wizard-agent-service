@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { post, png, scene } from './fixture.mjs'
-import { PRESETS } from '../../server/agents.mjs'
+import { PRESETS, SYSTEM_SKILLS_DIR } from '../../server/agents.mjs'
 import { sameWords as sameWordsOf } from '../../server/sent-log.mjs'
 import { createChannelStore } from '../../server/channel-store.mjs'
 import { createArchiveLog } from '../../server/archive-log.mjs'
@@ -3867,6 +3867,18 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     const fixed = await tips({ action: 'start' })
     assert.equal(fixed.started, true); assert.equal(fixed.pick, undefined, 'no pick'); assert.equal(fixed.tips.length, 5, 'no pick: the five fixed tips')
     assert.equal((await tips({ action: 'stop' })).stopped, 5)
+    // Issue 810: the note's skill must be loadable. A Service-managed container agent's config lists the box's system
+    // skills (the runtime helper mounts them read-only there); a restricted one keeps its sealed filesystem (no host
+    // path) and the main / host-profile config is the App Manager's own (it lists them already).
+    if (['container', 'restricted'].includes(s.kind)) {
+      const own = join(s.root, 'os', 'agents', s.id, s.kind === 'restricted' ? 'managed' : 'home')
+      mkdirSync(own, { recursive: true }) // a restricted agent's managed/ (its home belongs to its container user)
+      const saved = await fetch(`${s.origin()}/wizard/v1/agents/${s.id}`, { method: 'PATCH', headers: { ...s.ownerHeaders, 'Content-Type': 'application/json' }, body: JSON.stringify({ label: 'Parity synthetic agent' }) })
+      assert.equal(saved.status, 200, `${s.kind}: the agent is saved through its owner route`)
+      const config = readFileSync(join(own, 'config.yaml'), 'utf8')
+      const listed = config.includes(`skills:\n  external_dirs:\n    - "${SYSTEM_SKILLS_DIR}"\n`)
+      assert.equal(listed, s.kind === 'container', `${s.kind}: system skills ${s.kind === 'container' ? 'listed' : 'not listed'} in its config.yaml`)
+    }
   },
   'catch-me-up': async s => {
     // Issue 668 (on for everyone; the wizard/catch-me-up switch was removed, and a stored off value changes nothing).
