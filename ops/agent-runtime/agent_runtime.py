@@ -75,6 +75,31 @@ _AGENT_LOCKS_GUARD = threading.Lock()
 # and that agent's apply may run together; one at a time, so both never create the same keeper.
 IMAGES_LOCK = threading.Lock()
 PREPARE_PROVIDERS = ("tinfoil",)
+# Issue 810: the App Manager's builder bundle (~/.wizard-os/builder, `current` -> releases/<rev>, relative) holds the
+# box's system skills (wizard-guide, wizard-builder). The main agent mounts it read-only here and lists
+# BUILDER_MOUNT/current/system-skills in skills.external_dirs (wam builder_bundle.fresh); every container agent gets the
+# same mount, so the first-chat run note's `wizard-guide` loads for the private agent too. Mounting the folder, not
+# current/, keeps a bundle update visible without a remount. Twin: SYSTEM_SKILLS_DIR in server/agents.mjs.
+BUILDER_MOUNT = "/opt/wizard-builder"
+
+
+def builder_source(path) -> Path | None:
+    """The host builder folder to mount, or None when this box has no usable bundle (never let Docker create it)."""
+    try:
+        path = Path(path)
+        if path.is_symlink() or not (path / "current" / "system-skills").is_dir():
+            return None
+        return path.resolve()
+    except (OSError, TypeError, ValueError):
+        return None
+
+
+def has_builder_mount(volumes) -> bool:
+    for v in volumes or []:
+        target = v.get("target") if isinstance(v, dict) else (str(v).split(":")[1] if ":" in str(v) else "")
+        if target == BUILDER_MOUNT:
+            return True
+    return False
 
 
 def agent_lock(agent_id: str) -> threading.Lock:
@@ -328,7 +353,8 @@ def wants_private_search(agent: dict) -> bool:
     return agent.get("privacy") == "private" and (agent.get("model") or {}).get("provider") == "tinfoil"
 
 
-def compose_doc(agent: dict, *, image: str, proxy_image: str, home_source: str, uid: int, gid: int, ports: bool) -> str:
+def compose_doc(agent: dict, *, image: str, proxy_image: str, home_source: str, uid: int, gid: int, ports: bool,
+                builder: Path | None = None) -> str:
     """Miguel's hermes-agent package shape (stock image, HERMES_HOME at /opt/data), API server instead of the
     dashboard, plus the Tinfoil attestation proxy as a sidecar the agent reaches by service name."""
     main, proxy = service_names(agent)
@@ -337,7 +363,7 @@ def compose_doc(agent: dict, *, image: str, proxy_image: str, home_source: str, 
         "command": ["gateway", "run"],
         "stop_grace_period": "1m",
         "restart": "unless-stopped",   # a running agent comes back after a host reboot; `compose stop` keeps it stopped
-        "volumes": [f"{home_source}:/opt/data"],
+        "volumes": [f"{home_source}:/opt/data"] + ([f"{builder}:{BUILDER_MOUNT}:ro"] if builder else []),
         "environment": {"HERMES_UID": str(uid), "HERMES_GID": str(gid)},
         "x-runtipi": {"is_main": True, "internal_port": 8642},
     }
@@ -419,8 +445,9 @@ def wizard_md(agent: dict) -> str:
 # ---------------------------------------------------------------- drivers
 
 class ComposeDriver:
-    def __init__(self, agents: Agents, image: str, proxy_image: str):
+    def __init__(self, agents: Agents, image: str, proxy_image: str, builder_dir: Path | None = None):
         self.agents, self.image, self.proxy_image = agents, image, proxy_image
+        self.builder_dir = builder_dir
 
     def project(self, agent_id: str) -> str:
         return f"agent-{agent_id}"
@@ -431,7 +458,8 @@ class ComposeDriver:
         path = self.agents.root / agent["id"] / "runtime" / "docker-compose.yml"
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         path.write_text(compose_doc(agent, image=self.image, proxy_image=self.proxy_image, home_source=str(home),
-                                    uid=st.st_uid, gid=st.st_gid, ports=True))
+                                    uid=st.st_uid, gid=st.st_gid, ports=True,
+                                    builder=builder_source(self.builder_dir) if getattr(self, "builder_dir", None) else None))
         return path
 
     def apply(self, agent: dict) -> dict:
@@ -773,6 +801,7 @@ class RuntipiDriver:
     def __init__(self, agents: Agents, image: str, proxy_image: str, wam_path: Path, home_mount: str):
         self.agents, self.image, self.proxy_image = agents, image, proxy_image
         self.home_mount = home_mount
+        self.builder_dir = None   # None: wam's own home/builder (issue 810)
         sys.path.insert(0, str(wam_path))
         from wam import cli, private  # noqa: PLC0415  (wam is Miguel's; imported, never edited)
         self.cli, self.private = cli, private
@@ -809,6 +838,19 @@ class RuntipiDriver:
         except Exception:  # noqa: BLE001  (no readable recipe: treat it as a legacy one, as before)
             return False
 
+    def _builder_source(self) -> Path | None:
+        """This box's builder bundle folder (wam's home/builder), or None (issue 810)."""
+        given = getattr(self, "builder_dir", None)
+        if given is None:
+            cli = getattr(self, "cli", None)
+            if cli is None:
+                return None
+            try:
+                given = Path(cli.Config().home) / "builder"
+            except Exception:  # noqa: BLE001  (no wam config: no system skills to share)
+                return None
+        return builder_source(given)
+
     def _override(self, agent: dict, rt) -> None:
         doc = {"services": {}}
         main, _ = service_names(agent)
@@ -816,6 +858,10 @@ class RuntipiDriver:
             home = self.agents.home(agent["id"])
             st = home.stat()
             doc["services"][main] = {"volumes": [f"{home}:/opt/data"], "environment": {"HERMES_UID": str(st.st_uid), "HERMES_GID": str(st.st_gid)}}
+        builder = None if restricted(agent) else self._builder_source()
+        if builder:
+            # Issue 810: the box's system skills, read-only, at the main agent's path (config.yaml lists them).
+            doc["services"].setdefault(main, {}).setdefault("volumes", []).append(f"{builder}:{BUILDER_MOUNT}:ro")
         if wants_private_search(agent) and not self._recipe_has(agent, f"{main}-search"):
             # Installed legacy recipes are not regenerated by start/apply. Add
             # the same reviewed service through Runtipi's final owner override.
@@ -1015,6 +1061,62 @@ class RuntipiDriver:
         rt.req("POST", f"/app-lifecycle/{self.urn(agent)}/stop", {}, timeout=300)
         status = rt.wait_status(self.urn(agent), {"stopped"}, timeout=300)
         return {"ok": status == "stopped", "status": status}
+
+    def reconcile_builder_mounts(self, lock: threading.Lock = LOCK) -> dict:
+        """Issue 810: agents installed before this helper had the system-skills mount get it once, when the helper
+        starts (an update brings a new helper). The Agent Service may have updated first, so its config change alone
+        can't be relied on to apply it. A running agent is restarted once; a stopped one only gets the override.
+        Returns {agent id: outcome}; 'retry' means Runtipi did not answer yet."""
+        done: dict = {}
+        if not self._builder_source():
+            return done
+        try:
+            ids = sorted(p.name for p in self.agents.root.iterdir() if p.is_dir() and ID_RE.match(p.name))
+        except OSError:
+            return done
+        for agent_id in ids:
+            try:
+                agent = self.agents.read(agent_id)
+            except RuntimeFailure:
+                continue
+            if restricted(agent) or agent.get("imported") or agent["runtime"].get("admission") == "importing":
+                continue
+            try:
+                with lock:
+                    rt = self.cli.Config().runtipi()
+                    if not self._installed(rt, agent):
+                        continue
+                    text = (rt.req("GET", f"/user-config/{self.urn(agent)}") or {}).get("dockerCompose") or ""
+                    loads, _ = _override_codec(text)
+                    services = ((loads(text) if text.strip() else {}) or {}).get("services") or {}
+                    main, _ = service_names(agent)
+                    if has_builder_mount((services.get(main) or {}).get("volumes")):
+                        done[agent_id] = "kept"
+                        continue
+                    status = ((rt.app(self.urn(agent)) or {}).get("app") or {}).get("status")
+                    self._override(agent, rt)
+                    if status == "running":
+                        self._stopped(agent)
+                        self.start(agent)
+                    done[agent_id] = "restarted" if status == "running" else "added"
+            except RuntimeFailure as failure:
+                done[agent_id] = f"failed:{failure.code}"
+            except Exception as error:  # noqa: BLE001  (Runtipi not up yet after a reboot: try again later)
+                sys.stderr.write(f"[agent-runtime] system skills mount for {agent_id}: {str(error)[:200]}\n")
+                done[agent_id] = "retry"
+        if done:
+            sys.stderr.write(f"[agent-runtime] system skills mount: {json.dumps(done, sort_keys=True)}\n")
+        return done
+
+    def reconcile_in_background(self, tries: int = 10, wait_s: float = 60.0) -> threading.Thread:
+        def run():
+            for attempt in range(tries):
+                if "retry" not in self.reconcile_builder_mounts().values():
+                    return
+                time.sleep(wait_s)
+        thread = threading.Thread(target=run, name="builder-mounts", daemon=True)
+        thread.start()
+        return thread
 
 
 # ---------------------------------------------------------------- stopped runtime history authority
@@ -2062,6 +2164,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--tinfoil-key-file", type=Path)
     ap.add_argument("--tinfoil-key-volume", default="",
                     help="read the Tinfoil key the owner saved in the Tinfoil app from this Docker volume (issue 582)")
+    ap.add_argument("--builder-dir", type=Path, help="the App Manager's builder bundle folder whose system skills every "
+                    "container agent mounts read-only (default: the runtipi driver's wam home/builder; none for compose)")
     ap.add_argument("--image", default=DEFAULT_IMAGE)
     ap.add_argument("--proxy-image", default=DEFAULT_PROXY_IMAGE)
     ap.add_argument("--main-container", default="", help="main Hermes container name (default: found on its own)")
@@ -2084,8 +2188,9 @@ def main(argv: list[str] | None = None) -> int:
         if not args.wam:
             raise SystemExit("--wam is required for the runtipi driver")
         driver = RuntipiDriver(agents, args.image, args.proxy_image, args.wam, args.home_mount)
+        driver.builder_dir = args.builder_dir
     else:
-        driver = ComposeDriver(agents, args.image, args.proxy_image)
+        driver = ComposeDriver(agents, args.image, args.proxy_image, args.builder_dir)
     restricted_driver = None
     if (args.restricted_runtime_dir / "compose.yml").exists():
         restricted_driver = RestrictedDriver(agents, args.restricted_runtime_dir, os.environ.get("WIZARD_RESTRICTED_AGENT_IMAGE", ""))
@@ -2100,6 +2205,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         server, where = serve(args.port, args.socket, handler)
         sys.stderr.write(f"[agent-runtime] {args.driver} driver on {where}, agents in {agents.root}\n")
+        if isinstance(driver, RuntipiDriver):
+            driver.reconcile_in_background()   # issue 810: earlier agents get the system-skills mount once
         server.serve_forever()
     finally:
         incognito.close()

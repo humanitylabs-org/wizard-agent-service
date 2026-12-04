@@ -840,18 +840,22 @@
     },
     {
       "id": "first-chat-goals",
-      "description": "Five-choice first chat (issue 650, on for everyone; the wizard/first-chat-goals switch was removed and a stored off value changes nothing): every run of every agent carries one run-note line (server/first-chat.mjs FIRST_CHAT_NOTE) that sends a first chat or a 'what can you do?' to the wizard-guide section 'First chat: five choices' (wizard-app-manager), and wizard_tips start {pick, about} builds four day 2-5 tips from the owner's pick and words (a business or job pick may get a Goals app offered in tip 4, only when one is installed) instead of the five fixed topics. The tap-to-pick buttons are the reply marker [WIZARD_CHOICES_V1]{\"choices\":[...]}[/WIZARD_CHOICES_V1], drawn by wizard-ux and kept out of the Chats list preview here (session-list-view.mjs). Without a pick wizard_tips starts the five fixed tips.",
+      "description": "Five-choice first chat (issue 650, on for everyone; the wizard/first-chat-goals switch was removed and a stored off value changes nothing): every run of every agent carries one run-note line (server/first-chat.mjs FIRST_CHAT_NOTE) that sends a first chat or a 'what can you do?' to the wizard-guide section 'First chat: five choices' (wizard-app-manager), and wizard_tips start {pick, about} builds four day 2-5 tips from the owner's pick and words (a business or job pick may get a Goals app offered in tip 4, only when one is installed) instead of the five fixed topics. The tap-to-pick buttons are the reply marker [WIZARD_CHOICES_V1]{\"choices\":[...]}[/WIZARD_CHOICES_V1], drawn by wizard-ux and kept out of the Chats list preview here (session-list-view.mjs). Without a pick wizard_tips starts the five fixed tips. The skill must be loadable (issue 810): a Service-managed container agent (the private agent included) lists /opt/wizard-builder/current/system-skills in skills.external_dirs and the runtime helper (ops/agent-runtime/agent_runtime.py) mounts the box's builder bundle there read-only; a restricted agent keeps its sealed filesystem; main and host-profile configs are the App Manager's.",
       "layer": "server",
-      "how_to_test": "Through each runtime's actual Service HTTP routes with an old stored off value in <root>/Pages/wizard-look/look.json and the scheduler timer on: a new chat's first message carries the note naming 'First chat: five choices', wizard_tips start with a pick (through that agent's own gateway credential) builds four tips from the pick ('find a JOB' kept as 'Find a job'), and start without a pick starts the five fixed tips. tests/first-chat.test.ts covers the choices, the pick, the day 2-5 schedule, the Goals-app rule and the no-pick fallback; tests/session-list-view.node.mjs keeps the marker out of the list preview for main and every routed kind. Synthetic HTTP fixture evidence, not live box proof: the agent's wording comes from the wizard-guide skill.",
+      "how_to_test": "Through each runtime's actual Service HTTP routes with an old stored off value in <root>/Pages/wizard-look/look.json and the scheduler timer on: a new chat's first message carries the note naming 'First chat: five choices', wizard_tips start with a pick (through that agent's own gateway credential) builds four tips from the pick ('find a JOB' kept as 'Find a job'), and start without a pick starts the five fixed tips; after saving the agent through its owner route, the container kind's config.yaml lists the system skills and the restricted kind's does not. tests/first-chat.test.ts covers the choices, the pick, the day 2-5 schedule, the Goals-app rule and the no-pick fallback; tests/session-list-view.node.mjs keeps the marker out of the list preview for main and every routed kind. Synthetic HTTP fixture evidence, not live box proof: the agent's wording comes from the wizard-guide skill.",
       "source_refs": [
         "server/first-chat.mjs",
         "server/onboarding.mjs",
         "server/service.mjs",
-        "server/session-list-view.mjs"
+        "server/session-list-view.mjs",
+        "server/agents.mjs",
+        "ops/agent-runtime/agent_runtime.py"
       ],
       "reference_tests": [
         "tests/first-chat.test.ts",
-        "tests/session-list-view.node.mjs"
+        "tests/session-list-view.node.mjs",
+        "tests/system-skills-mount.test.ts",
+        "ops/agent-runtime/test_agent_runtime.py"
       ],
       "fixture": "first-chat-goals",
       "policy_exemptions": []
