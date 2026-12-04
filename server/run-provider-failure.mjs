@@ -84,7 +84,12 @@ export function normalizeProviderPreflightFailure(payload) {
 // service-owned receipt on the newest page, with a stable assistant identity/time.
 // Never invent an owner message here: the original request remains in the durable queue, which shows it in the
 // thread marked Not sent (service.mjs projectInFlightOwnerTurns).
+// Every whole-message notice above names `auth add` or `re-authenticate`; a receipt row's id starts with the prefix.
+// Issue 761, round 5: a page holding none of them is answered as it came, without parsing and re-writing it (an open
+// chat's page is ~0.3 MB, re-read every few seconds while a turn runs).
+const SIGN_IN_HISTORY_MARKS = ['wizard-provider-auth:', 'auth add', 're-authenticate']
 export function projectProviderSignInHistory(result, record, params = new URLSearchParams()) {
+  if (Buffer.isBuffer(result) && !SIGN_IN_HISTORY_MARKS.some(mark => result.includes(mark))) return result
   let payload
   try { payload = JSON.parse(result.toString('utf8')) } catch { return result }
   const key = ['data', 'messages', 'items'].find(key => Array.isArray(payload?.[key]))

@@ -23,7 +23,7 @@ import { applyScreenContext, createScreenContextResolver, screenContextInstructi
 import { collapseSpeechRepeats } from './speech-repeats.mjs'
 import { projectOpenAskSession, backgroundHelperStatus, threadBackground, liveWorker, ENDED_WITH_ERROR, replyEpoch } from './open-ask.mjs'
 import { searchHermesSessionTextAsync } from './session-text-search-worker.mjs'
-import { indexedSearchWords, readHermesFirstRequests, LEGACY_RECOVERY_REQUEST_MARKER, RECOVERY_REQUEST_MARKER, readHelmActivitySessionIds, readHermesListRevision, readHermesMessageDelta, readHermesSessionTruth, createHermesSessionTruthReader, readRecentHermesRootIds, readWizardAssistantRevision, readWizardAssistantRunReferences } from './session-truth.mjs'
+import { indexedSearchWords, readHermesFirstRequests, LEGACY_RECOVERY_REQUEST_MARKER, RECOVERY_REQUEST_MARKER, readHelmActivitySessionIds, readHermesListRevision, readHermesMessageDelta, createHermesSessionTruthReader, readRecentHermesRootIds, readWizardAssistantRevision, readWizardAssistantRunReferences } from './session-truth.mjs'
 import { createHybridProjector, createSharedSnapshot, diffProjectedRows, directRunStamps, heavyJobStamps, listCacheMode, mergeStamps, projectListSlices, createJoinedListCheck } from './session-list-cache.mjs'
 import { createListEvidenceLane } from './list-evidence-lane.mjs'
 import { readAgentEvidence } from './list-evidence.mjs'
@@ -3141,13 +3141,20 @@ function buildWizardServer(options, lifetime) {
   // Hermes' history API omits display_metadata/platform_message_id; read them by primary key (read-only) so an owner
   // row can be tied to its queued run by Hermes' submission id.
   // Routed agents (WIZARD_ROUTED_OWNER_TURNS, off by default) use the same reader on their own state.db.
+  // Issue 761, round 5: one Service-owned read-only connection to the main Hermes state.db for the small per-request
+  // reads (an open chat's detail, its owner rows, a chat's first request for tags). Opening state.db for each of them
+  // parsed Hermes' schema and prepared every statement again, on every detail read and every decorated list row.
+  const hermesReadDb = hermesStatePath ? createReadOnlySqlite(hermesStatePath) : null
+  lifetime.own(() => hermesReadDb?.close())
   const ownerTurnRowMetaAt = (statePath) => !statePath ? null : (sessionId, ids) => {
     const found = new Map()
     const keys = [...new Set((Array.isArray(ids) ? ids : []).filter(Number.isInteger))].slice(0, 500)
     if (!keys.length || !existsSync(statePath)) return found
-    const db = new DatabaseSync(statePath, { readOnly: true })
+    const shared = statePath === hermesStatePath ? hermesReadDb?.get() : null
+    const db = shared ?? new DatabaseSync(statePath, { readOnly: true })
     try {
-      const rows = db.prepare(`SELECT id, display_metadata, platform_message_id FROM messages WHERE id IN (${keys.map(() => '?').join(',')}) AND session_id = ?`).all(...keys, String(sessionId))
+      const sql = `SELECT id, display_metadata, platform_message_id FROM messages WHERE id IN (${keys.map(() => '?').join(',')}) AND session_id = ?`
+      const rows = (shared ? preparedRead(db, sql) : db.prepare(sql)).all(...keys, String(sessionId))
       for (const row of rows) {
         let metadata = {}
         try { metadata = JSON.parse(row.display_metadata || '{}') } catch { /* no metadata */ }
@@ -3156,7 +3163,7 @@ function buildWizardServer(options, lifetime) {
           platform_message_id: typeof row.platform_message_id === 'string' ? row.platform_message_id : '',
         })
       }
-    } catch { /* older state.db without these columns: text matching still applies */ } finally { db.close() }
+    } catch { /* older state.db without these columns: text matching still applies */ } finally { if (!shared) db.close() }
     return found
   }
   const ownerTurnRowMeta = ownerTurnRowMetaAt(hermesStatePath)
@@ -3632,7 +3639,7 @@ function buildWizardServer(options, lifetime) {
   const autoTagsOn = () => channelTagsOn()
   const autoTagger = createAutoTagger({
     store: () => channelStoreNow(), on: autoTagsOn, scheduled: (agent, thread) => scheduledThread(agent, thread),
-    firstMessage: (agent, thread) => agent === MAIN_AGENT_ID && hermesStatePath ? readHermesFirstRequests(hermesStatePath, [thread], { max: 400 }).get(thread) || '' : '',
+    firstMessage: (agent, thread) => agent === MAIN_AGENT_ID && hermesStatePath ? readHermesFirstRequests(hermesStatePath, [thread], { max: 400, db: hermesReadDb.get() }).get(thread) || '' : '',
     // Only a PRIVATE fast router ever sees a chat (the Alert rules rule, issue 552); none: ambiguous chats wait.
     router: () => { try { const fast = resolveFastRouter(readSettings(settingsPath).settings, router); return fast && privateRouter(fast) ? fast : null } catch { return null } },
     fetchImpl: options.autoTagsFetch ?? fetch, defer: true,
@@ -4227,7 +4234,7 @@ function buildWizardServer(options, lifetime) {
   // Issue 761, round 4: the main agent's open-chat history answers, kept while what they were built from is unchanged.
   const historyMemo = options.historyMemo === false ? null : createHistoryMemo()
   // The thread's own rows in Hermes' state.db, as one O(index) mark: a new, removed or compacted row moves it.
-  const historyStateDb = hermesStatePath ? createReadOnlySqlite(hermesStatePath) : null
+  const historyStateDb = hermesReadDb
   const historyThreadMark = (sessionId) => {
     const db = historyStateDb?.get()
     if (!db) return ''
@@ -10515,7 +10522,8 @@ function buildWizardServer(options, lifetime) {
           const payload = JSON.parse(result.toString('utf8'))
           const row = payload.session || payload
           if (row?.id) {
-            const truth = readHermesSessionTruth(hermesStatePath, [row.id]).get(row.id)
+            // Issue 761, round 5: on the Service's own connection (prepared statements, transcript walk memo) like the list.
+            const truth = listTruthReader.read([row.id]).get(row.id)
             const wrapped = await enrichSessionListMessages(Buffer.from(JSON.stringify({ data: [row] })), false)
             const detailed = JSON.parse(decorateSessionTitles(wrapped, false).toString('utf8')).data[0]
             const saved = runQueue?.savedRetry(row.id)

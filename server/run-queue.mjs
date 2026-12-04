@@ -810,6 +810,14 @@ export class DurableRunQueue {
     return this.get(publicRunId)
   }
 
+  // Why a queued turn still waits. Issue 761, round 5: every queue tick (1.5 s) wrote each waiting turn's reason back,
+  // also when it had not changed, so its updated_at and the queue's change mark moved on every tick while any turn
+  // waited. Everything kept against that mark (the open chat's history, Sent, the Chats list's queue stamps and
+  // revision) was then rebuilt on every read, all day on a busy Wizard. Write only a reason that changed.
+  _wait(record, reason) {
+    if (record.waitingReason !== reason) this._update(record.publicRunId, { waitingReason: reason })
+  }
+
   // Issue 804: every message folded into a turn shows that turn's state (Working, the reply, a failure), so each
   // owner send's own run id reads and streams the one reply.
   _syncFolded(publicRunId) {
@@ -2006,7 +2014,7 @@ export class DurableRunQueue {
     await this._replayPendingSteers()
     if (this._held()) {
       for (const record of this._rows("status = 'queued' AND waiting_reason <> 'provider_access'")) {
-        if (record.waitingReason !== RESTART_PENDING) this._update(record.publicRunId, { waitingReason: RESTART_PENDING })
+        this._wait(record, RESTART_PENDING)
       }
       return
     }
@@ -2014,11 +2022,11 @@ export class DurableRunQueue {
     let external
     try { external = await this.activeSessionIds() }
     catch {
-      for (const record of this._rows("status = 'queued' AND waiting_reason <> 'provider_access'")) this._update(record.publicRunId, { waitingReason: 'liveness_unavailable' })
+      for (const record of this._rows("status = 'queued' AND waiting_reason <> 'provider_access'")) this._wait(record, 'liveness_unavailable')
       return
     }
     if (!Array.isArray(external)) {
-      for (const record of this._rows("status = 'queued' AND waiting_reason <> 'provider_access'")) this._update(record.publicRunId, { waitingReason: 'liveness_unavailable' })
+      for (const record of this._rows("status = 'queued' AND waiting_reason <> 'provider_access'")) this._wait(record, 'liveness_unavailable')
       return
     }
     const activeSessions = new Set(external.filter((value) => typeof value === 'string' && value))
@@ -2033,7 +2041,7 @@ export class DurableRunQueue {
     try { dispatchHealthy = Boolean(await this.canDispatch()) }
     catch { dispatchHealthy = false }
     if (!dispatchHealthy) {
-      for (const record of this._rows("status = 'queued' AND waiting_reason <> 'provider_access'")) this._update(record.publicRunId, { waitingReason: 'system_busy' })
+      for (const record of this._rows("status = 'queued' AND waiting_reason <> 'provider_access'")) this._wait(record, 'system_busy')
       return
     }
 
@@ -2052,13 +2060,13 @@ export class DurableRunQueue {
       // Existing turns are never preempted; two slots stay reachable by people.
       if (this.reservedInteractive && isBackgroundContinuation(record)
           && slotsUsed() >= this.maxActive - this.reservedInteractive) {
-        this._update(record.publicRunId, { waitingReason: 'interactive_reserve' })
+        this._wait(record, 'interactive_reserve')
         if (record.retrySourceId) blockedRecoveryProviders.add(recoveryProvider)
         continue
       }
       const cooldown = this.database.prepare('SELECT retry_after FROM wizard_provider_backoff WHERE scope=? AND failures>=0').get(providerScope(record))
       if (Number(cooldown?.retry_after || 0) > nowSeconds()) {
-        this._update(record.publicRunId, { waitingReason: 'provider_busy' })
+        this._wait(record, 'provider_busy')
         if (record.retrySourceId) blockedRecoveryProviders.add(recoveryProvider)
         continue
       }
@@ -2068,7 +2076,7 @@ export class DurableRunQueue {
       }
       // Unknown holds only its session, not a global slot or the interactive reserve.
       if (activeSessions.has(record.sessionId) || fenced.has(record.sessionId)) {
-        this._update(record.publicRunId, { waitingReason: 'capacity' })
+        this._wait(record, 'capacity')
         if (record.retrySourceId) blockedRecoveryProviders.add(recoveryProvider)
         continue
       }

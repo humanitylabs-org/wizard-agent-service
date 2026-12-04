@@ -13,7 +13,9 @@
 // back gets 304 with no body.
 import { createHash } from 'node:crypto'
 
-export const HISTORY_MEMO_TTL_MS = 20_000
+// Issue 761, round 5: 60 s, the same as the shell's own safety re-read of a quiet chat. At 20 s each open long chat was
+// rebuilt three times a minute with nothing new in it.
+export const HISTORY_MEMO_TTL_MS = 60_000
 export const historyMemoStats = { hits: 0, misses: 0, unchanged: 0 }
 
 const digest = (bytes) => createHash('sha256').update(bytes).digest('base64url')
