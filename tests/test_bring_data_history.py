@@ -637,6 +637,32 @@ class LargeHistoryTests(unittest.TestCase):
         self.assertIn('ran low on memory', out['error'])
         self.assertIn('scan stopped after 3 chats', out['error'])
 
+    def machine_memory(self, free_mb, total_gb=3.8):
+        total = int(total_gb * 1024 ** 3)
+        real = bd._memory_use
+        bd._memory_use = lambda: (total - free_mb * 1024 ** 2, total, 'machine')
+        self.addCleanup(setattr, bd, '_memory_use', real)
+
+    def test_a_small_wizard_that_idles_above_90_percent_still_imports(self):
+        # A 4 GB Mac VM with its usual apps: 3.6 of 3.8 GB in use, 285 MB free, no limit on the agent itself.
+        big_history_zip(self.base, sessions=20, per=2, size=50)
+        self.machine_memory(285)
+        scan = self.scan('big-backup.zip')
+        self.assertTrue(scan['success'], scan)
+        done = call('import', import_id=scan['import_id'], chats=True)
+        self.assertTrue(done['success'], done)
+        self.assertNotIn('chats', done['errors'])
+        self.assertEqual(len(list((self.files / 'Imported/Hermes/Chats').rglob('*.md'))), 20)
+
+    def test_a_wizard_almost_out_of_memory_stops_and_names_the_wizard(self):
+        big_history_zip(self.base, sessions=20, per=2, size=50)
+        self.machine_memory(100)
+        out = self.scan('big-backup.zip')
+        self.assertFalse(out['success'])
+        self.assertIn('Your Wizard is almost out of memory (100 MB free of 3.8 GB)', out['error'])
+        self.assertIn('scan stopped after 0 chats', out['error'])
+        self.assertNotIn('your agent', out['error'])
+
     def test_memory_use_reads_a_number(self):
         use = bd._memory_use()
         if use is not None:  # Linux: (in use, limit), both positive
