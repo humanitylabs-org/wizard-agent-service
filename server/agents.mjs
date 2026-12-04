@@ -392,6 +392,9 @@ export function agentAppIds(agent) {
  */
 /** What a restricted agent's harness calls: its edge sidecar, forwarding only to its own Service socket. */
 export const RESTRICTED_GATEWAY_URL = 'http://edge:8923/wizard/mcp'
+// Issue 810: where every non-restricted container agent finds the box's system skills (wam's builder bundle, mounted
+// read-only by ops/agent-runtime/agent_runtime.py BUILDER_MOUNT; the main agent uses the same path).
+export const SYSTEM_SKILLS_DIR = '/opt/wizard-builder/current/system-skills'
 
 /**
  * The restricted runtime has no Tinfoil attestation sidecar yet, so an agent on Tinfoil cannot run there. Refuse the
@@ -498,6 +501,9 @@ export function hermesConfigYaml(agent, { tinfoilUrl = '', contextLength = 0, ga
   lines.push('memory:', '  provider: holographic', '  memory_enabled: true', '  user_profile_enabled: true')
   if (agent.memory?.user_chars) lines.push(`  user_char_limit: ${agent.memory.user_chars}`)
   if (agent.memory?.notes_chars) lines.push(`  memory_char_limit: ${agent.memory.notes_chars}`)
+  // Issue 810: the box's system skills (wizard-guide: the first chat's five choices, tips, reminders), read-only,
+  // mounted by the runtime helper at the main agent's path. Hermes skips the folder when it isn't mounted.
+  if (agent.runtime?.isolation !== 'restricted') lines.push('skills:', '  external_dirs:', `    - ${yamlString(SYSTEM_SKILLS_DIR)}`)
   // Stock Hermes ships this provider in the pinned runtime image. Keep state in
   // this agent's persisted home, never the image layer or the Service's home.
   lines.push('plugins:', '  enabled: [holographic, wizard-supervisor-tools]', '  hermes-memory-store:',

@@ -929,5 +929,109 @@ class RuntipiFirstInstallRetryTest(unittest.TestCase):
         self.assertEqual(order, ["install"])
 
 
+class SystemSkillsMountTest(unittest.TestCase):
+    """Issue 810: every non-restricted container agent mounts the box's builder bundle (system skills) read-only."""
+
+    def bundle(self, d):
+        base = Path(d) / "wizard-os" / "builder"
+        (base / "releases" / "r1" / "system-skills" / "wizard-guide").mkdir(parents=True)
+        (base / "current").symlink_to(Path("releases") / "r1", target_is_directory=True)
+        return base
+
+    def driver(self, d, builder):
+        driver = object.__new__(ar.RuntipiDriver)
+        driver.home_mount = "alongside"; driver.proxy_image = ar.DEFAULT_PROXY_IMAGE
+        driver.agents = ar.Agents(Path(d) / "agents", None)
+        driver.builder_dir = builder
+        return driver
+
+    def agent(self, d, agent_id="private", **extra):
+        (Path(d) / "agents" / agent_id / "home").mkdir(parents=True, exist_ok=True)
+        agent = {"schema": 1, "id": agent_id, "label": "Private", "privacy": "private", "model": {"provider": "anthropic"},
+                 "runtime": {"app_id": f"agent-{agent_id}", "kind": "container", "port": 7801}, **extra}
+        (Path(d) / "agents" / agent_id / "agent.json").write_text(json.dumps(agent))
+        return agent
+
+    def runtipi(self, state):
+        def req(method, path, payload=None):
+            if method == "PUT":
+                state.update(payload)
+            return dict(state)
+        rt = mock.Mock(); rt.req.side_effect = req
+        return rt
+
+    def test_builder_source_needs_a_real_bundle(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(ar.builder_source(Path(d) / "nothing"))   # never let Docker create a missing folder
+            base = self.bundle(d)
+            self.assertEqual(ar.builder_source(base), base.resolve())
+            link = Path(d) / "link"; link.symlink_to(base)
+            self.assertIsNone(ar.builder_source(link))
+
+    def test_the_override_mounts_the_bundle_read_only_and_keeps_the_home(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = self.bundle(d)
+            driver = self.driver(d, base)
+            agent = self.agent(d)
+            main, _ = ar.service_names(agent)
+            state = {"dockerCompose": "", "appEnv": ""}
+            driver._override(agent, self.runtipi(state))
+            vols = json.loads(state["dockerCompose"])["services"][main]["volumes"]
+            home = Path(d) / "agents" / "private" / "home"
+            self.assertEqual(vols, [f"{home}:/opt/data", f"{base.resolve()}:{ar.BUILDER_MOUNT}:ro"])
+            driver._override(agent, self.runtipi(state))   # idempotent
+            self.assertEqual(json.loads(state["dockerCompose"])["services"][main]["volumes"], vols)
+            driver.builder_dir = Path(d) / "missing"   # a box without the bundle: no mount at all
+            state2 = {"dockerCompose": "", "appEnv": ""}
+            driver._override(agent, self.runtipi(state2))
+            self.assertFalse(ar.has_builder_mount(json.loads(state2["dockerCompose"])["services"][main]["volumes"]))
+
+    def test_compose_doc_and_compose_driver_mount_it_too(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = self.bundle(d)
+            agent = self.agent(d)
+            main, _ = ar.service_names(agent)
+            doc = json.loads(ar.compose_doc(agent, image="i", proxy_image="p", home_source="/h", uid=1, gid=1, ports=False,
+                                            builder=base))
+            self.assertIn(f"{base}:{ar.BUILDER_MOUNT}:ro", doc["services"][main]["volumes"])
+            plain = json.loads(ar.compose_doc(agent, image="i", proxy_image="p", home_source="/h", uid=1, gid=1, ports=False))
+            self.assertEqual(plain["services"][main]["volumes"], ["/h:/opt/data"])
+            path = ar.ComposeDriver(ar.Agents(Path(d) / "agents", None), "i", "p", base)._file(agent)
+            self.assertIn(f"{base.resolve()}:{ar.BUILDER_MOUNT}:ro", json.loads(path.read_text())["services"][main]["volumes"])
+
+    def test_agents_from_before_get_the_mount_once_when_the_helper_starts(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = self.bundle(d)
+            driver = self.driver(d, base)
+            running = self.agent(d, "private")
+            stopped = self.agent(d, "work")
+            self.agent(d, "sealed", runtime={"app_id": "agent-sealed", "kind": "container", "port": 7802, "isolation": "restricted"})
+            states = {a: {"dockerCompose": "", "appEnv": ""} for a in ("agent-private", "agent-work")}
+            status = {"agent-private": "running", "agent-work": "stopped"}
+            order = []
+            rt = mock.Mock()
+            def req(method, path, payload=None):
+                state = states[path.rsplit("/", 1)[-1].split(":")[0]]
+                if method == "PUT":
+                    state.update(payload)
+                return dict(state)
+            rt.req.side_effect = req
+            rt.app.side_effect = lambda urn: {"app": {"status": status[urn.split(":")[0]]}}
+            driver.cli = mock.Mock(); driver.cli.Config.return_value.runtipi.return_value = rt
+            driver._installed = lambda rt_, a: a["id"] in ("private", "work")
+            driver._stopped = lambda a: order.append(("stop", a["id"]))
+            driver.start = lambda a: (order.append(("start", a["id"])), {"ok": True})[1]
+            done = driver.reconcile_builder_mounts()
+            self.assertEqual(done, {"private": "restarted", "work": "added"})
+            self.assertEqual(order, [("stop", "private"), ("start", "private")])
+            for app in ("agent-private", "agent-work"):
+                self.assertTrue(ar.has_builder_mount(json.loads(states[app]["dockerCompose"])["services"][app]["volumes"]))
+            order.clear()
+            self.assertEqual(driver.reconcile_builder_mounts(), {"private": "kept", "work": "kept"})   # once only
+            self.assertEqual(order, [])
+            driver.builder_dir = Path(d) / "missing"
+            self.assertEqual(driver.reconcile_builder_mounts(), {})
+
+
 if __name__ == "__main__":
     unittest.main()
