@@ -51,18 +51,42 @@ export const voteView = row => ({ ...(row.agent ? { agent: row.agent } : {}), th
   attention_state: row.attention_state, subject: row.subject, title: row.title, ask: row.ask, at: row.at })
 
 /** The newest vote of each thread (wizard-ux issue 2182: a vote moves the thread between Inbox and Sent, so every
- *  device's lists need it, not only the open thread's), newest first, at most `limit`. Only what the lists need. */
+ *  device's lists need it, not only the open thread's), newest first, at most `limit`. Only what the lists need: since
+ *  wizard-ux issue 2340 (Smart inbox learns from the votes: later threads of the same kind follow them) also what the
+ *  voted thread was, so the shell can tell its kind after the thread left its list: its title when he voted and
+ *  `said(row)`, his newest words in that thread up to the vote (the Sent log), each only when there is one. */
 export const LATEST_VOTES_LIMIT = 300
-export function latestVotes(rows = [], limit = LATEST_VOTES_LIMIT) {
+export function latestVotes(rows = [], limit = LATEST_VOTES_LIMIT, { said = null } = {}) {
   const seen = new Set(), out = []
   for (const row of [...rows].sort((a, b) => (b.at || 0) - (a.at || 0))) {
     const key = `${row.agent || ''}\n${row.thread_id}`
     if (seen.has(key)) continue
     seen.add(key)
-    out.push({ ...(row.agent ? { agent: row.agent } : {}), thread_id: row.thread_id, turn: row.turn_id, vote: row.vote, at: row.at })
+    const title = clip(row.title, 120), words = typeof said === 'function' ? clip(said(row), 280) : ''
+    out.push({ ...(row.agent ? { agent: row.agent } : {}), thread_id: row.thread_id, turn: row.turn_id, vote: row.vote, at: row.at,
+      ...(title ? { title } : {}), ...(words ? { said: words } : {}) })
     if (out.length >= limit) break
   }
   return out
+}
+
+/** `said` for latestVotes from the Sent log's rows (any order): his newest send in the vote's thread at or before the
+ *  vote, by the agent it went to (the log names the main agent by its id `main`, a vote by ''). */
+export function saidBefore(sentRows = [], main = 'hermes') {
+  const by = new Map()
+  for (const r of sentRows) {
+    if (!r || typeof r.thread_id !== 'string' || typeof r.text !== 'string' || !r.text.trim()) continue
+    // A privately routed send keeps agent: main and names where it went in agent_id (wizard-ux issue 2254).
+    const dest = typeof r.agent_id === 'string' && r.agent_id ? r.agent_id : r.agent
+    const key = `${dest && dest !== main ? dest : ''}\n${r.thread_id}`
+    if (!by.has(key)) by.set(key, [])
+    by.get(key).push(r)
+  }
+  for (const list of by.values()) list.sort((a, b) => (b.at || 0) - (a.at || 0))
+  return row => {
+    const list = by.get(`${row.agent || ''}\n${row.thread_id}`) || []
+    return list.find(r => !row.at || (r.at || 0) <= row.at)?.text || ''
+  }
 }
 
 /** One vote as a reader example line. */
