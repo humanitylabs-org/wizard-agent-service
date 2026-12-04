@@ -14,7 +14,7 @@ import { createHash } from 'node:crypto'
 export const HISTORY_MEMO_TTL_MS = 30_000
 export const historyMemoStats = { hits: 0, misses: 0, notModified: 0 }
 
-const digest = (bytes) => createHash('sha1').update(bytes).digest('base64url')
+const digest = (bytes) => createHash('sha256').update(bytes).digest('base64url')
 const turnsSignature = (turns) => JSON.stringify((Array.isArray(turns) ? turns : []).map((turn) => [turn?.publicRunId, turn?.status, turn?.terminalAt ?? null,
   turn?.upstreamRunId ?? '', turn?.retrySourceId ?? '', turn?.idempotencyKey ?? '']))
 const allFinished = (turns) => (Array.isArray(turns) ? turns : []).every((turn) => turn?.terminalAt != null)
