@@ -4245,15 +4245,19 @@ function buildWizardServer(options, lifetime) {
     if (sql) return sql
     const columns = (table) => { try { return new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name)) } catch { return new Set() } }
     const messageColumns = columns('messages'), sessionColumns = columns('sessions')
-    const parts = ['count(*) AS n', 'max(id) AS last', 'total(active) AS live', 'max(timestamp) AS at', 'total(timestamp) AS times']
-    for (const column of ['content', 'tool_calls', 'reasoning', 'reasoning_content', 'display_kind', 'display_metadata']) {
-      if (messageColumns.has(column)) parts.push(`total(octet_length(${column}) * (id % 9973 + 1)) AS size_${column}`)
+    const parts = (m) => {
+      const out = ['count(*) AS n', `max(${m}id) AS last`, `total(${m}active) AS live`, `max(${m}timestamp) AS at`, `total(${m}timestamp) AS times`]
+      for (const column of ['content', 'tool_calls', 'reasoning', 'reasoning_content', 'display_kind', 'display_metadata']) {
+        if (messageColumns.has(column)) out.push(`total(octet_length(${m}${column}) * (${m}id % 9973 + 1)) AS size_${column}`)
+      }
+      for (const column of ['compacted', 'display_order']) if (messageColumns.has(column)) out.push(`total(${m}${column} * (${m}id % 9973 + 1)) AS sum_${column}`)
+      return out.join(', ')
     }
-    for (const column of ['compacted', 'display_order']) if (messageColumns.has(column)) parts.push(`total(${column} * (id % 9973 + 1)) AS sum_${column}`)
     sql = {
-      own: `SELECT ${parts.join(', ')} FROM messages WHERE session_id = ?`,
+      own: `SELECT ${parts('')} FROM messages WHERE session_id = ?`,
+      // The same over its child sessions' rows (a compressed chat goes on in a child, and Hermes edits those in place too).
       children: sessionColumns.has('parent_session_id')
-        ? 'SELECT count(*) AS n, max(m.id) AS last FROM sessions s JOIN messages m ON m.session_id = s.id WHERE s.parent_session_id = ?' : '',
+        ? `SELECT ${parts('m.')} FROM sessions s JOIN messages m ON m.session_id = s.id WHERE s.parent_session_id = ?` : '',
     }
     historyMarkSql.set(db, sql)
     return sql

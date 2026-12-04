@@ -189,5 +189,9 @@ test('a Working chat with Hermes\' state.db skips the page fetch while nothing i
   next = await keptRead()
   assert.equal(next.asked, 1); assert.match(next.text, /Synthetic reply after compression/)
   assert.equal((await keptRead()).asked, 0)
+  // Hermes edits that child's row in place: it shows on the next read too.
+  db.prepare("UPDATE messages SET content = 'Synthetic reply after compression, edited' WHERE session_id = 'wizard_open_tip'").run()
+  next = await keptRead()
+  assert.equal(next.asked, 1); assert.match(next.text, /after compression, edited/)
   db.close()
 })
