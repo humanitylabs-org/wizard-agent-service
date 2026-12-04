@@ -74,6 +74,34 @@ export const attentionNotifier = kind => ({ available: () => true, send: async n
 // Issue 532: the synthetic loopback capability of the main agent's schedule tool in the Daily scene.
 export const dailyScheduleToken = crypto.randomUUID() + crypto.randomUUID() // generated per run, never a fixed value
 export const serverChecks = {
+  // Issue 761, round 4: an open chat is re-read every few seconds by each open window, and the main agent's answer is
+  // now kept while nothing it is built from changed (ETag/304). On every kind: an unchanged chat reads the same, a new
+  // message shows on the very next read even to a window holding the old ETag, and a kept answer is never served for a
+  // changed chat. A kind that sends an ETag answers 304 to it while nothing changed.
+  'open-chat-history-memo': async s => {
+    const id = 'wizard_parity_memo'
+    assert.equal((await s.request('/api/sessions', post({ id, source: 'wizard-mobile' }))).status, 201)
+    const row = s.sessions.get(id), at = Math.floor(Date.now() / 1000) - 60
+    for (let i = 0; i < 6; i++) row.messages.push({ id: `memo-${i}`, role: i % 2 ? 'assistant' : 'user', content: `Synthetic memo words ${i}`, timestamp: at + i })
+    const path = `/api/sessions/${id}/messages?order=oldest&limit=500&offset=0&include_compacted=true&view=wizard`
+    const read = async (headers = {}) => { const r = await s.request(path, { headers }); return { status: r.status, etag: r.headers.get('etag'), text: await r.text() } }
+    const first = await read(), second = await read()
+    assert.equal(first.status, 200)
+    assert.match(first.text, /Synthetic memo words 5/)
+    assert.equal(second.text, first.text, 'an unchanged chat reads the same')
+    if (s.kind === 'main') assert.ok(first.etag, 'the main agent\u2019s open-chat answer carries an ETag')
+    if (first.etag) {
+      const again = await read({ 'If-None-Match': first.etag })
+      assert.equal(again.status, 304)
+      assert.equal(again.text, '')
+    }
+    row.messages.push({ id: 'memo-new', role: 'assistant', content: 'Synthetic brand new memo reply', timestamp: at + 30 })
+    const third = await read(first.etag ? { 'If-None-Match': first.etag } : {})
+    assert.equal(third.status, 200)
+    assert.match(third.text, /Synthetic brand new memo reply/)
+    if (third.etag) assert.notEqual(third.etag, first.etag)
+    assert.equal((await read()).text, third.text)
+  },
   // Issue 764: who archived a chat. Every archive change through this kind's sessions PATCH names its source (body
   // `source` or the X-Wizard-Archive-Source header, else unknown), `source` never reaches Hermes (it refuses unknown
   // session fields), the record is kept in archive-log.jsonl across a restart, and the Service's own run-return

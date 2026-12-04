@@ -3573,6 +3573,21 @@
       "policy_exemptions": []
     },
     {
+      "id": "open-chat-history-memo",
+      "description": "Issue 761 round 4 (idle CPU): an open chat is re-read every few seconds by each open window. The main agent's finished view=wizard history answer is kept while Hermes' page (or, with state.db, the thread's own rows and no live turn lease), the thread's run-queue turns (all finished), the switches and the sweep card are unchanged, for 20 s at most; it carries an ETag and a matching If-None-Match gets 304. Routed kinds are read as before. On every kind an unchanged chat reads the same and a new message shows on the very next read.",
+      "layer": "server",
+      "how_to_test": "On each agent kind, create a synthetic thread with six messages and read its view=wizard history twice through the real Service: the same body both times; the main agent sends an ETag and answers 304 to it. Add a reply upstream and read with the old ETag: 200 with the new reply (and a new ETag where one is sent). Unit and HTTP coverage: node --test tests/idle-cpu-round4.node.mjs. Synthetic fixture evidence.",
+      "source_refs": [
+        "server/history-memo.mjs",
+        "server/service.mjs"
+      ],
+      "reference_tests": [
+        "tests/idle-cpu-round4.node.mjs"
+      ],
+      "fixture": "open-chat-history-memo",
+      "policy_exemptions": []
+    },
+    {
       "id": "agent-build-previews",
       "description": "humanitylabs-org/wizard-ux issue 2310 (Jan's agent-built app previews, switch wizard/agent-build-previews, off by default): an app the agent builds in a chat runs beside that chat as a preview; the chat ends with one row per app built in it (Open · Save to my apps while it is a preview, Open once saved, Open alone in a chat whose app is another chat's preview). A preview belongs to one chat: the main agent's thread id as is, a routed agent's thread as <agent>:<thread> (the App Manager's session), because thread ids are unique per agent only. With the switch off no row is drawn, nothing is started and the reply keeps its build link.",
       "layer": "ux",
