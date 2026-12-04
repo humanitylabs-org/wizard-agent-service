@@ -10,13 +10,20 @@
 // - whatever else the caller names in `extra` (switches, the sweep card);
 // - at most `ttlMs` old, so anything read from disk along the way (media files, markers) is checked again soon.
 // `peek` serves it without asking Hermes at all when the thread's own rows in state.db (count, newest id, live rows,
-// newest time: `threadMark`) are also unchanged since it was built. An answer carries an ETag; a client that sends it
-// back gets 304 with no body.
+// newest time, their sizes: `threadMark`) are also unchanged since it was built. An answer carries an ETag; a client
+// that sends it back gets 304 with no body.
+// Issue 761, round 7: Hermes builds this page from state.db only (GET /api/sessions/:id/messages reads the stored
+// transcript; nothing a running turn holds in memory is in it), so a chat whose turn is still going (`live`: a queued,
+// running or steered turn of ours, or a Hermes turn lease) may skip Hermes too, but only for `liveMs` after Hermes last
+// answered the same page. That caps anything the mark can't see (a same-size edit of an old row) at 15 s on a chat
+// that is busy, where before every 3.5 s re-read of every Working chat fetched and hashed the whole page.
 import { createHash } from 'node:crypto'
 
 // Issue 761, round 5: 60 s, the same as the shell's own safety re-read of a quiet chat. At 20 s each open long chat was
 // rebuilt three times a minute with nothing new in it.
 export const HISTORY_MEMO_TTL_MS = 60_000
+// Issue 761, round 7: the shell's re-read pace for a chat with any unfinished status.
+export const HISTORY_LIVE_PEEK_MS = 15_000
 export const historyMemoStats = { hits: 0, misses: 0, unchanged: 0 }
 
 const digest = (bytes) => createHash('sha256').update(bytes).digest('base64url')
@@ -48,7 +55,7 @@ function sameQueue(entry, queue) {
   return true
 }
 
-export function createHistoryMemo({ max = 48, maxBytes = 4 * 1024 * 1024, ttlMs = HISTORY_MEMO_TTL_MS, now = Date.now } = {}) {
+export function createHistoryMemo({ max = 48, maxBytes = 4 * 1024 * 1024, ttlMs = HISTORY_MEMO_TTL_MS, liveMs = HISTORY_LIVE_PEEK_MS, now = Date.now } = {}) {
   const held = new Map()
   return {
     /** The kept answer for `key` when `upstream` and the thread's state are unchanged, else null. */
@@ -58,23 +65,27 @@ export function createHistoryMemo({ max = 48, maxBytes = 4 * 1024 * 1024, ttlMs 
       if (!sameQueue(entry, queue)) { historyMemoStats.misses++; return null }
       // The page itself is unchanged: from here the thread's rows as they are now stand for it.
       entry.threadMark = threadMark
+      entry.checkedAt = now()
       held.delete(key); held.set(key, entry)
       historyMemoStats.hits++
       return entry
     },
     /** The kept answer for `key` without the page: only when the thread's state.db rows are unchanged too. */
-    peek(key, { queue = null, extra = '', threadMark = '' } = {}) {
+    peek(key, { queue = null, extra = '', threadMark = '', live = false } = {}) {
       const entry = held.get(key)
       if (!entry || !threadMark || entry.threadMark !== threadMark || now() - entry.at > ttlMs || entry.extra !== extra || !sameQueue(entry, queue)) return null
-      // A turn still going may show what Hermes holds in memory only: its page is always asked for.
-      try { if (queue && !allFinished(queue.turns())) return null } catch { return null }
+      // A turn still going (round 7): served only while Hermes answered this same page in the last `liveMs`.
+      let going = live
+      try { going ||= Boolean(queue) && !allFinished(queue.turns()) } catch { return null }
+      if (going && now() - (entry.checkedAt ?? entry.at) > liveMs) return null
       held.delete(key); held.set(key, entry)
       historyMemoStats.unchanged++
       return entry
     },
     /** Keeps `body` (the finished answer) for `key`. Returns the entry, with its ETag. */
     set(key, upstream, body, { queue = null, extra = '', threadMark = '', contentType = 'application/json' } = {}) {
-      const entry = { at: now(), upstream: digest(upstream), extra, threadMark, contentType, mark: '-', turns: '[]', stamp: '', body, etag: `"h${digest(body)}"` }
+      const at = now()
+      const entry = { at, checkedAt: at, upstream: digest(upstream), extra, threadMark, contentType, mark: '-', turns: '[]', stamp: '', body, etag: `"h${digest(body)}"` }
       if (body.length > maxBytes) return entry
       try {
         if (queue) {

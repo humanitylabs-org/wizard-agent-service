@@ -9,6 +9,7 @@ import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHistoryMemo, historyMemoStats } from '../server/history-memo.mjs'
+import { DatabaseSync } from 'node:sqlite'
 import { DurableRunQueue } from '../server/run-queue.mjs'
 import { createWizardServer, listen } from '../server/service.mjs'
 
@@ -32,9 +33,14 @@ test('the history memo keeps a running chat\'s answer while its own queue rows a
   memo.set('b', page, body, { queue: bare })
   mark = 'm4'
   assert.equal(memo.get('b', page, { queue: bare }), null)
-  // A turn still going never skips asking Hermes for the page (peek), stamp or not.
-  memo.set('p', page, body, { queue, threadMark: 't1' })
-  assert.equal(memo.peek('p', { queue, threadMark: 't1' }), null)
+  // A turn still going skips asking Hermes for the page (peek) only within 15 s of Hermes last answering it (round 7).
+  let wall = 1_000_000
+  const timed = createHistoryMemo({ now: () => wall })
+  timed.set('p', page, body, { queue, threadMark: 't1' })
+  assert.equal(timed.peek('p', { queue, threadMark: 't1' })?.body, body)
+  assert.equal(timed.peek('p', { queue, threadMark: 't2' }), null, 'its rows in state.db moved: Hermes is asked')
+  wall += 15_001
+  assert.equal(timed.peek('p', { queue, threadMark: 't1' }), null, '15 s since Hermes answered: Hermes is asked')
 })
 
 test('a thread\'s queue stamp moves with its own rows and steers only', () => {
@@ -116,4 +122,72 @@ test('a running chat read while other chats\' turns move is served from the memo
   const fourth = await read(a.port)
   assert.match(fourth, /provider_access/)
   assert.equal(fourth, await read(b.port))
+})
+
+// Issue 761, round 7: Hermes builds a chat's page from state.db only, so a Working chat (re-read every 3.5 s by each
+// window) is answered without fetching the page while its rows in state.db and its own queue rows are as they were,
+// for at most 15 s after Hermes last answered. Every change still shows on the next read.
+test('a Working chat with Hermes\' state.db skips the page fetch while nothing in it moved, and every change shows', { timeout: 30000 }, async (t) => {
+  const root = temp(); const servers = []
+  t.after(async () => { for (const s of servers.reverse()) await close(s); rmSync(root, { recursive: true, force: true }) })
+  const state = join(root, 'state.db'), db = new DatabaseSync(state)
+  db.exec(`PRAGMA journal_mode=WAL; CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, started_at REAL, message_count INTEGER, parent_session_id TEXT);
+    CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, role TEXT, content TEXT, tool_calls TEXT, timestamp REAL, active INTEGER DEFAULT 1,
+      compacted INTEGER DEFAULT 0, display_kind TEXT, display_metadata TEXT, display_order INTEGER);
+    CREATE INDEX idx_messages_session ON messages(session_id, timestamp); CREATE INDEX idx_sessions_parent ON sessions(parent_session_id);
+    CREATE TABLE session_turn_leases (conversation_id TEXT, expires_at REAL);
+    INSERT INTO sessions (id, source, started_at, message_count) VALUES ('wizard_open', 'api_server', 1800000000, 0);`)
+  let clock = 0
+  const add = (session, role, content) => db.prepare('INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, ?, ?, ?)').run(session, role, content, 1_800_000_000 + ++clock)
+  for (let i = 0; i < 20; i++) add('wizard_open', i % 2 ? 'assistant' : 'user', `Synthetic ${i} words`)
+  let pages = 0
+  const up = createServer((req, res) => {
+    res.setHeader('Content-Type', 'application/json'); const url = new URL(req.url, 'http://fixture')
+    if (url.pathname === '/api/sessions/wizard_open/messages') {
+      pages++
+      // Like Hermes: the thread and its compression continuation, from state.db.
+      const data = db.prepare(`SELECT id, session_id, role, content, timestamp, display_kind FROM messages WHERE active = 1 AND (session_id = ? OR session_id IN (SELECT id FROM sessions WHERE parent_session_id = ?))
+        ORDER BY timestamp, id`).all('wizard_open', 'wizard_open')
+      res.end(JSON.stringify({ object: 'list', data, has_more: false, pagination: { limit: 500, offset: 0, order: 'oldest', returned: data.length } })); return
+    }
+    res.end(JSON.stringify({ data: [], has_more: false }))
+  }); servers.push(up); const u = await listen(up)
+  const base = { upstreamOrigin: `http://127.0.0.1:${u.port}`, hermesKey: 'synthetic-api-key', requireAccess: false, agents: false, agentBridge: false, followThrough: false,
+    joinedDelegation: 'off', hermesStatePath: state, archivedSessionReader: () => [], pendingFirstSendReader: () => [], runQueuePollIntervalMs: 0, activeSessionReader: async () => [],
+    dispatchHealthReader: () => false, canonicalSessionReader: () => [] }
+  const write = (dir, fn) => { const queue = new DurableRunQueue({ statePath: join(root, dir, 'queue.sqlite3'), pollIntervalMs: 0, launch: async () => { throw Error('no dispatch') }, lookup: async () => ({}) }); try { fn(queue) } finally { queue.close() } }
+  for (const dir of ['a', 'b']) {
+    mkdirSync(join(root, dir))
+    write(dir, (queue) => queue.database.prepare(`INSERT INTO wizard_run_queue (public_run_id, runtime, session_id, idempotency_key, request_hash, body, status, upstream_run_id, created_at, updated_at, agent_id)
+      VALUES (?, 'direct', 'wizard_open', 'key_1', 'hash', ?, 'running', 'run_up_1', 1800000050, 1800000050, 'hermes')`).run(runId(1), JSON.stringify({ input: 'Synthetic running request' })))
+  }
+  const kept = createWizardServer({ ...base, wizardOsHome: join(root, 'a'), runQueueStatePath: join(root, 'a', 'queue.sqlite3') }); servers.push(kept)
+  const fresh = createWizardServer({ ...base, wizardOsHome: join(root, 'b'), runQueueStatePath: join(root, 'b', 'queue.sqlite3'), historyMemo: false }); servers.push(fresh)
+  const [a, b] = [await listen(kept), await listen(fresh)]
+  const path = '/wizard/hermes/api/sessions/wizard_open/messages?order=oldest&limit=500&offset=0&include_compacted=true&view=wizard'
+  const read = async (port) => (await fetch(`http://127.0.0.1:${port}${path}`)).text()
+  // Reads of the kept server only count its own page fetches: the fresh server is read after counting.
+  const keptRead = async () => { const before = pages; const text = await read(a.port); const asked = pages - before; assert.equal(text, await read(b.port), 'the same as a fresh build'); return { text, asked } }
+  assert.equal((await keptRead()).asked, 1)
+  for (let i = 0; i < 3; i++) assert.equal((await keptRead()).asked, 0, 'a Working chat with nothing new: Hermes is not asked')
+  // A new message lands while the turn runs.
+  add('wizard_open', 'assistant', 'Synthetic progress mid-turn')
+  let next = await keptRead()
+  assert.equal(next.asked, 1); assert.match(next.text, /Synthetic progress mid-turn/)
+  assert.equal((await keptRead()).asked, 0)
+  // Hermes rewrites a row in place (its display kind and metadata), no new row.
+  db.prepare("UPDATE messages SET display_kind = 'hidden', display_metadata = '{}' WHERE id = 3").run()
+  next = await keptRead()
+  assert.equal(next.asked, 1); assert.match(next.text, /hidden/)
+  // The owner steers the running turn: the thread's own queue rows move, so it is built again.
+  for (const dir of ['a', 'b']) write(dir, (queue) => queue.database.prepare('INSERT INTO wizard_accepted_steers(session_id, public_run_id, text, at) VALUES(?, ?, ?, ?)').run('wizard_open', runId(1), 'Synthetic steer words', 1_800_000_100))
+  next = await keptRead()
+  assert.equal(next.asked, 1)
+  // Compression continues the chat in a child session: its new messages show too.
+  db.exec(`INSERT INTO sessions (id, source, started_at, message_count, parent_session_id) VALUES ('wizard_open_tip', 'api_server', 1800000200, 0, 'wizard_open')`)
+  add('wizard_open_tip', 'assistant', 'Synthetic reply after compression')
+  next = await keptRead()
+  assert.equal(next.asked, 1); assert.match(next.text, /Synthetic reply after compression/)
+  assert.equal((await keptRead()).asked, 0)
+  db.close()
 })

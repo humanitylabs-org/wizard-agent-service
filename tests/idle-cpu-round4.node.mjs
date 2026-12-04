@@ -48,7 +48,18 @@ test('the history memo keeps an answer only while its page, its thread\'s queue 
   assert.equal(memo.get('k', page, { queue, extra: 'x', threadMark: 't2' }).body, body, 'the same page under a new mark')
   assert.ok(memo.peek('k', { queue, extra: 'x', threadMark: 't2' }), 'and that mark stands for it from then on')
   turns = [...turns, { publicRunId: 'r3', status: 'running', terminalAt: null }]
-  assert.equal(memo.peek('k', { queue, extra: 'x', threadMark: 't2' }), null, 'a turn still going is always asked for')
+  // Round 7: a turn still going skips Hermes too, but only within 15 s of Hermes last answering the same page.
+  assert.ok(memo.peek('k', { queue, extra: 'x', threadMark: 't2' }), 'a turn still going, Hermes answered just now')
+  wall += 15_001
+  assert.equal(memo.peek('k', { queue, extra: 'x', threadMark: 't2' }), null, 'a turn still going: Hermes is asked again after 15 s')
+  assert.ok(memo.get('k', page, { queue, extra: 'x', threadMark: 't2' }), 'Hermes answered the same page')
+  assert.ok(memo.peek('k', { queue, extra: 'x', threadMark: 't2' }), 'and the next 15 s are served again')
+  turns = turns.slice(0, 2)
+  // A Hermes turn lease counts as a turn going: the same 15 s.
+  wall += 10_000
+  assert.ok(memo.peek('k', { queue, extra: 'x', threadMark: 't2', live: true }), 'a Hermes lease, checked 10 s ago')
+  wall += 5_001
+  assert.equal(memo.peek('k', { queue, extra: 'x', threadMark: 't2', live: true }), null, 'a Hermes lease: asked again after 15 s')
   // Anything read from disk along the way is looked at again after the TTL.
   mark = 'm3'; turns = turns.slice(0, 2); memo.set('k', page, body, { queue, extra: 'x' })
   wall += 30_001
@@ -189,9 +200,15 @@ test('with Hermes\' state.db, an unchanged open chat is answered without asking 
   assert.equal(pages, asked + 1)
   assert.equal(fourth.status, 200)
   assert.match(fourth.text, /A brand new synthetic reply/)
-  // Hermes holds a turn on this thread: its page is asked for every time.
+  // Hermes holds a turn on this thread (round 7): its page comes from state.db, so it is asked once and the next read
+  // within 15 s is served while the rows are as they were.
   db.prepare('INSERT INTO session_turn_leases VALUES (?, ?)').run('wizard_open', Date.now() / 1000 + 60)
   await read(); await read()
+  assert.equal(pages, asked + 2)
+  // Hermes edits a row in place (no new row): the next read asks Hermes and shows it.
+  db.prepare("UPDATE messages SET content = 'Synthetic 3 words, edited in place' WHERE id = 4").run()
+  const edited = await read()
   assert.equal(pages, asked + 3)
+  assert.match(edited.text, /edited in place/)
   db.close()
 })

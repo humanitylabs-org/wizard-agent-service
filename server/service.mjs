@@ -4235,22 +4235,50 @@ function buildWizardServer(options, lifetime) {
   const historyMemo = options.historyMemo === false ? null : createHistoryMemo()
   // The thread's own rows in Hermes' state.db, as one O(index) mark: a new, removed or compacted row moves it.
   const historyStateDb = hermesReadDb
+  // Issue 761, round 7: the mark also counts the rows' sizes, order and compaction (Hermes edits rows in place: display
+  // metadata, a merged or cleared message, a compaction) and the messages of the thread's child sessions (a compression
+  // continues the chat in a child), so a chat whose turn is running can skip Hermes while its rows are as they were.
+  // Columns a state.db lacks are left out. `live`: Hermes holds a turn lease on the thread.
+  const historyMarkSql = new WeakMap()
+  const historyMarkQueries = (db) => {
+    let sql = historyMarkSql.get(db)
+    if (sql) return sql
+    const columns = (table) => { try { return new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name)) } catch { return new Set() } }
+    const messageColumns = columns('messages'), sessionColumns = columns('sessions')
+    const parts = ['count(*) AS n', 'max(id) AS last', 'total(active) AS live', 'max(timestamp) AS at', 'total(timestamp) AS times']
+    for (const column of ['content', 'tool_calls', 'reasoning', 'reasoning_content', 'display_kind', 'display_metadata']) {
+      if (messageColumns.has(column)) parts.push(`total(octet_length(${column}) * (id % 9973 + 1)) AS size_${column}`)
+    }
+    for (const column of ['compacted', 'display_order']) if (messageColumns.has(column)) parts.push(`total(${column} * (id % 9973 + 1)) AS sum_${column}`)
+    sql = {
+      own: `SELECT ${parts.join(', ')} FROM messages WHERE session_id = ?`,
+      children: sessionColumns.has('parent_session_id')
+        ? 'SELECT count(*) AS n, max(m.id) AS last FROM sessions s JOIN messages m ON m.session_id = s.id WHERE s.parent_session_id = ?' : '',
+    }
+    historyMarkSql.set(db, sql)
+    return sql
+  }
   const historyThreadMark = (sessionId) => {
+    const none = { mark: '', live: false }
     const db = historyStateDb?.get()
-    if (!db) return ''
+    if (!db) return none
     try {
-      const row = preparedRead(db, 'SELECT count(*) AS n, max(id) AS last, total(active) AS live, max(timestamp) AS at FROM messages WHERE session_id = ?').get(sessionId)
-      if (!row) return ''
-      // Hermes running a turn in this thread (from any surface): its page is always asked for.
-      try { if (preparedRead(db, 'SELECT 1 FROM session_turn_leases WHERE conversation_id = ? AND expires_at > ? LIMIT 1').get(sessionId, Date.now() / 1000)) return '' } catch { /* no lease table */ }
-      return `${row.n}:${row.last}:${row.live}:${row.at}`
-    } catch { return '' }
+      const sql = historyMarkQueries(db)
+      const row = preparedRead(db, sql.own).get(sessionId)
+      if (!row) return none
+      const children = sql.children ? preparedRead(db, sql.children).get(sessionId) : null
+      // Hermes running a turn in this thread (from any surface).
+      let live = false
+      try { live = Boolean(preparedRead(db, 'SELECT 1 FROM session_turn_leases WHERE conversation_id = ? AND expires_at > ? LIMIT 1').get(sessionId, Date.now() / 1000)) } catch { /* no lease table */ }
+      return { mark: JSON.stringify([...Object.values(row), ...(children ? Object.values(children) : []), live]), live }
+    } catch { return none }
   }
   const historyMemoAsk = (upstreamPath, searchParams, trustedPaths) => {
     const thread = decodeURIComponent(upstreamPath.split('/')[3])
     const sweep = agentInboxOn() ? agentInbox.latestSweep({ thread, agent: MAIN_AGENT_ID }) : null
+    const { mark: threadMark, live } = historyThreadMark(thread)
     return {
-      key: `${upstreamPath}?${searchParams}`, thread, threadMark: historyThreadMark(thread),
+      key: `${upstreamPath}?${searchParams}`, thread, threadMark, live,
       queue: runQueue ? { mark: () => runQueue.changeMark(), turns: () => sessionTurnsOf(runQueue, thread),
         ...(typeof runQueue.sessionStamp === 'function' ? { stamp: () => runQueue.sessionStamp('direct', thread) } : {}) } : null,
       extra: JSON.stringify([trackerOn(), agentInboxOn(), sweep ? agentInbox.sweepView(sweep) : null, inboxTrustedRoots, trustedPaths]),
