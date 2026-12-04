@@ -167,3 +167,10 @@ it('routed agents share normalization, assistant notice and complete saved Retry
   const detail = await (await routed.fetch(agent, '/api/sessions/wizard_signin?view=detail')).json()
   expect(detail.wizard_retry_input).toBe(JSON.parse(body).input)
 })
+it('answers a history page with no sign-in notice as it came, without re-writing it (issue 761)', () => {
+  const record = { status: 'completed', payload: { status: 'completed' }, publicRunId: 'q', sessionId: 'wizard_quiet', updatedAt: 100 }
+  const input = Buffer.from('{"data": [{"role": "user", "content": "Synthetic question"}, {"role": "assistant", "content": "Synthetic answer"}]}')
+  expect(projectProviderSignInHistory(input, record)).toBe(input)
+  const notice = Buffer.from(JSON.stringify({ data: [{ role: 'assistant', content: `⚠️ Provider authentication failed: ${INCIDENT}` }] }))
+  expect(JSON.parse(projectProviderSignInHistory(notice, record).toString()).data).toHaveLength(0)
+})
