@@ -3604,6 +3604,22 @@
       ],
       "fixture": null,
       "policy_exemptions": []
+    },
+    {
+      "id": "chat-search-newest",
+      "description": "humanitylabs-org/wizard-ux issue 2446 (bug fix, on for everyone): Chats search lists its hits by last activity, newest first (the row's own card clock), for the main agent and every routed agent alike. Which threads match (titles, previews, message bodies, server-indexed snippets) is unchanged; hits that arrive later from the server index or the background body scan take their date place.",
+      "layer": "ux",
+      "how_to_test": "In wizard-ux run node --test tests/chats-search-rank.test.mjs (the real core/chat-search.js rank and the real Chats list renderer in node:vm): for the main agent and a host-profile, container and restricted agent, each searching only its own scope, the same rows (old title hits, an archived title hit, today's body-only hit) render newest first with today's body-only hit on top. Browser: node tests/qa-chats-search-newest.cjs (main agent, phone and Classic desktop, synthetic box). Synthetic fixtures only; no browser or live evidence is claimed for routed threads.",
+      "source_refs": [
+        "wizard-ux/web/core/chat-search.js",
+        "wizard-ux/web/core/chats-listpaint.js"
+      ],
+      "reference_tests": [
+        "wizard-ux/tests/chats-search-rank.test.mjs",
+        "wizard-ux/tests/qa-chats-search-newest.cjs"
+      ],
+      "fixture": null,
+      "policy_exemptions": []
     }
   ]
 }
