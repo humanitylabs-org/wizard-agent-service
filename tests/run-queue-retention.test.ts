@@ -54,7 +54,9 @@ describe('run queue retention', () => {
       queue.database.prepare(`INSERT INTO wizard_run_queue (public_run_id, runtime, session_id, idempotency_key, request_hash, body,
         trusted_paths_json, status, upstream_run_id, payload_json, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
         .run('wizardq_0123456789abcdef0123456789abcdef', 'hermes', 's', 'k', 'h', 'x'.repeat(2_000_000), '[]', 'running', 'run_up', JSON.stringify(payload), now - 5, now - 5)
-      const changes = () => queue.database.prepare('SELECT total_changes() AS n').get().n
+      // Writes to the queue's rows (issue 761 round 8: each one moves the row-revision counter once; total_changes()
+      // also counts the revision triggers' own bookkeeping rows).
+      const changes = () => queue.database.prepare('SELECT n FROM wizard_run_queue_rev_seq WHERE id = 1').get().n
       const before = changes()
       const same = await queue._refresh(queue.get('wizardq_0123456789abcdef0123456789abcdef'), true)
       expect(same.status).toBe('running')
