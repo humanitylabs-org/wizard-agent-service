@@ -7751,6 +7751,9 @@ function buildWizardServer(options, lifetime) {
       workspaces: fileSignature(resolve(home, 'workspaces.json')),
       agents: agentsSig,
       channels: sqliteSignature(resolve(home, 'channels.sqlite')),
+      // A graceful restart hold (restart-gate.mjs): its phase and counts move the part, so the shell reads /wizard/health
+      // when a hold starts, goes overdue or ends instead of polling it every 30 s.
+      restart: restartGate?.holding() ? (sum => [sum.phase, sum.active, sum.held, sum.restart_now ? 'now' : '', sum.requested_at].join('|'))(restartGate.summary()) : '-',
     }
   }
   const changeFeed = createChangeFeed({ parts: changeSignatures, checkMs: options.changesCheckMs ?? 2000 })

@@ -10,7 +10,7 @@
 import { createHash } from 'node:crypto'
 import { statSync } from 'node:fs'
 
-export const CHANGE_PARTS = Object.freeze(['sessions', 'seen', 'inbox', 'schedules', 'preferences', 'workspaces', 'agents', 'channels'])
+export const CHANGE_PARTS = Object.freeze(['sessions', 'seen', 'inbox', 'schedules', 'preferences', 'workspaces', 'agents', 'channels', 'restart'])
 export const CHANGES_MAX_WAIT_S = 30
 export const CHANGES_SINCE_MAX = 64
 

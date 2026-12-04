@@ -163,3 +163,21 @@ test('HTTP: a caller without verified access is refused like workspaces', async 
     assert.equal(r.status, 403)
   } finally { await svc.close() }
 })
+
+test('HTTP: a graceful restart hold moves the restart part, so the shell reads health only then', async () => {
+  const svc = await startService({ gracefulRestart: true })
+  try {
+    const first = await (await fetch(`${svc.base}/wizard/v1/changes`)).json()
+    const held = fetch(`${svc.base}/wizard/v1/changes?since=${first.rev}&wait=20`).then(r => r.json())
+    await sleep(150)
+    const hold = await fetch(`${svc.base}/wizard/v1/restart`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason: 'update' }) })
+    assert.equal(hold.status, 200, await hold.clone().text())
+    const next = await held
+    assert.notEqual(next.parts.restart, first.parts.restart)
+    assert.equal(next.parts.sessions, first.parts.sessions)
+    const gone = fetch(`${svc.base}/wizard/v1/changes?since=${next.rev}&wait=20`).then(r => r.json())
+    await sleep(150)
+    assert.equal((await fetch(`${svc.base}/wizard/v1/restart`, { method: 'DELETE' })).status, 200)
+    assert.equal((await gone).parts.restart, first.parts.restart, 'no hold hashes like before it')
+  } finally { await svc.close() }
+})

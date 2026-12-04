@@ -12,7 +12,7 @@ local callers get 403). GET only (405 with `Allow: GET`). Answers carry `Cache-C
 ```json
 { "rev": "3f9c0a7d12e45b60",
   "parts": { "sessions": "9b1e…", "seen": "…", "inbox": "…", "schedules": "…",
-             "preferences": "…", "workspaces": "…", "agents": "…", "channels": "…" } }
+             "preferences": "…", "workspaces": "…", "agents": "…", "channels": "…", "restart": "…" } }
 ```
 
 - `since`: the `rev` the client last saw; opaque, at most 64 characters (missing = `''`).
@@ -26,7 +26,8 @@ local callers get 403). GET only (405 with `Allow: GET`). Answers carry `Cache-C
 
 ## What each part watches
 
-Signatures are file stats only (`mtimeMs:size`, `-` when missing), plus the `-wal` file for SQLite stores.
+Signatures are file stats only (`mtimeMs:size`, `-` when missing), plus the `-wal` file for SQLite stores, and the
+restart gate's in-memory hold.
 
 | Part | Sources |
 |---|---|
@@ -38,6 +39,7 @@ Signatures are file stats only (`mtimeMs:size`, `-` when missing), plus the `-wa
 | `workspaces` | `workspaces.json` |
 | `agents` | every `agents/<id>/agent.json`, `.main-agent.json`, `.agent-grants.json`, `app-bindings.json` |
 | `channels` | `channels.sqlite` |
+| `restart` | a graceful restart hold (`restart-gate.mjs`): its phase, active and held counts, Restart now and request time; `-` with no hold |
 
 A part may move without a visible change (a SQLite checkpoint, an unchanged rewrite); the client then re-reads that
 part once and finds nothing new.
