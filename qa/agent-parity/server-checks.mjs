@@ -2486,7 +2486,7 @@ export const serverChecks = {
       // "signal sweep" typed to the main agent is catch me up's alias (issue 668): the built catch-up, no new card.
       const typed = await admit(s, { session_id: card2.thread_id, input: 'Signal sweep' })
       const dispatched = await until(async () => s.seen.filter(r => r.method === 'POST' && r.path.endsWith('/v1/runs') && r.body?.session_id === card2.thread_id).at(-1), Boolean, 'the turn is dispatched')
-      assert.ok(String(dispatched.body.instructions || '').includes('Reply clear or clear except N.'), 'typed "signal sweep" starts the catch-up')
+      assert.ok(String(dispatched.body.instructions || '').includes('End step one with this one button row'), 'typed "signal sweep" starts the catch-up')
       assert.doesNotMatch(String(dispatched.body.instructions || ''), /Signal sweep: the owner asked for a signal sweep/u)
       assert.equal((await latestCard())?.id, card2.id, 'typing signal sweep posts no card')
       const fresh = card2
@@ -2509,7 +2509,7 @@ export const serverChecks = {
       const lastCard = (await latestCard()).id
       await admit(s, { session_id: card2.thread_id, input: 'signal sweep' })
       const refused = await until(async () => s.seen.filter(r => r.method === 'POST' && r.path.endsWith('/v1/runs') && r.body?.session_id === card2.thread_id && r.body?.input === 'signal sweep').at(-1), Boolean, 'the turn is dispatched')
-      assert.ok(String(refused.body.instructions || '').includes('Reply clear or clear except N.'), 'still the catch-up')
+      assert.ok(String(refused.body.instructions || '').includes('End step one with this one button row'), 'still the catch-up')
       assert.doesNotMatch(String(refused.body.instructions || ''), /sweep card/u)
       assert.equal((await latestCard()).id, lastCard, 'no card without an open Daily')
     }
@@ -3965,7 +3965,7 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     // agents never get it.
     const look = on => { const dir = join(s.root, 'Pages', 'wizard-look'); mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'look.json'), JSON.stringify({ version: 1, skin: null, tweaks: { 'wizard/catch-me-up': { on, at: Date.now() } } })) }
     const json = (method, body) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-    const PROMPT = 'End with: Reply clear or clear except N.'
+    const PROMPT = 'End step one with this one button row'
     const settle = () => { for (const run of s.runs.values()) if (['running', 'queued'].includes(run.status)) Object.assign(run, { status: 'completed', output: 'Synthetic reply', updated_at: Date.now() / 1000 }) }
     const turn = async (id, input, extra = {}) => {
       settle()
@@ -4068,7 +4068,7 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     look(false)
     if (s.id !== 'hermes') {
       const note = await turn('wizard_parity', 'catch me up')
-      assert.ok(!note.includes('in Sent') && !note.includes('Reply clear or clear except N.'), 'a routed agent never runs the catch-up, Sent or not')
+      assert.ok(!note.includes('in Sent') && !note.includes('End step one with this one button row'), 'a routed agent never runs the catch-up, Sent or not')
       return
     }
     // Threads he sent into (seeded in the Sent log by the scene): finished 1, 8 and 30 days ago, and one still running.
