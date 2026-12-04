@@ -30,7 +30,7 @@ Signatures are file stats only (`mtimeMs:size`, `-` when missing), plus the `-wa
 
 | Part | Sources |
 |---|---|
-| `sessions` | main Hermes `state.db`, the Wizard inbox db, the run queue's list revision, `background-dismissed.json`, and the `state.db` of every registered agent whose home the Service can read (host profiles, containers; restricted homes are not readable) |
+| `sessions` | main Hermes `state.db`, the Wizard inbox db, the run queue's list revision, every routed agent's own run queue (its list revision when open, else `wizard-run-queue.sqlite3` stats; every kind, restricted included), `background-dismissed.json`, and the `state.db` of every registered agent whose home the Service can read (host profiles, containers; restricted homes are not readable) |
 | `seen` | thread-seen store (and its manual-unread file), thread dispositions, dismissed failures |
 | `inbox` | agent inbox store, `sent-log.json`, `alert-rules.json`, `catch-up.json` |
 | `schedules` | the scheduler's SQLite state |
