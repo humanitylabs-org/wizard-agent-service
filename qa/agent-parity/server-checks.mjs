@@ -248,6 +248,27 @@ export const serverChecks = {
     row.messages.push({ role: 'assistant', content: `Synthetic follow-up\n${marker('done', 'Synthetic outcome')}`, timestamp: now })
     await waitFor(item => item.attention?.state === 'done', 'a new reply shows on the next refreshes')
   },
+  // Issue 761, round 5: a turn waiting behind this kind's busy thread is not written again on every queue tick (its
+  // saved row, its updated_at and the queue's change mark stay still, so answers kept against the mark hold), and it
+  // still sends once the thread is free.
+  'queue-waiting-still': async s => {
+    const first = await s.request('/v1/runs', post({ session_id: 'wizard_parity', input: 'Synthetic long turn' }))
+    assert.equal(first.status, 202)
+    const waiting = await s.request('/v1/runs', post({ session_id: 'wizard_parity', input: 'Synthetic follow-up behind it' }))
+    assert.equal(waiting.status, 202)
+    const { run_id: id } = await waiting.json()
+    assert.equal(s.runs.size, 1, `${s.kind}: the follow-up waits for the busy thread`)
+    const read = async () => { const r = await s.request(`/v1/runs/${id}`); assert.equal(r.status, 200); return r.json() }
+    const before = await read()
+    assert.equal(before.status, 'queued')
+    // Several queue ticks (1.5 s each) and reads later, nothing about the waiting turn changed: neither is its row.
+    for (let i = 0; i < 4; i++) { await new Promise(done => setTimeout(done, 900)); const now = await read(); assert.equal(now.status, 'queued')
+      assert.equal(now.updated_at, before.updated_at, `${s.kind}: a waiting turn is not rewritten on every tick`)
+      assert.equal(now.queue_reason, before.queue_reason) }
+    Object.assign([...s.runs.values()][0], { status: 'completed', output: 'Synthetic long turn done', updated_at: Date.now() / 1000 })
+    for (let i = 0; i < 100 && s.runs.size < 2; i++) { await read(); await new Promise(done => setTimeout(done, 30)) }
+    assert.equal(s.runs.size, 2, `${s.kind}: the waiting turn sends once the thread is free`)
+  },
   'chat-source-list': async s => {
     const row = s.sessions.get('wizard_parity')
     Object.assign(row, { hidden: false, source: 'telegram' })

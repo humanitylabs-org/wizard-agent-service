@@ -70,6 +70,16 @@
       "policy_exemptions": []
     },
     {
+      "id": "queue-waiting-still",
+      "description": "Issue 761, round 5: a message waiting behind a turn that still runs in its thread is not written again on every run-queue tick (1.5 s). Before, its saved row was rewritten and the queue's change mark moved on every tick, so every answer kept against that mark (the open chat's history, Sent, the Chats list's queue stamps) was rebuilt on every read while anything waited. It still sends once the thread is free.",
+      "layer": "server",
+      "fixture": "queue-waiting-still",
+      "how_to_test": "For main, host-profile, container and restricted, through each kind's own Service route: POST /v1/runs a long turn into the parity thread (202, sent), POST a follow-up into the same thread (202 queued, not sent), read GET /v1/runs/<follow-up> five times over ~4 s (several queue ticks): it stays queued with the same updated_at and queue_reason. Then the long turn completes: the follow-up is sent once. tests/queue-waiting-no-churn.test.ts covers the queue directly (capacity, system_busy and liveness_unavailable: same row and same change mark over three ticks; a reason that changes is still written). Synthetic HTTP fixture evidence, not live box proof.",
+      "source_refs": ["server/run-queue.mjs"],
+      "reference_tests": ["tests/queue-waiting-no-churn.test.ts", "qa/agent-parity/server-checks.mjs"],
+      "policy_exemptions": []
+    },
+    {
       "id": "chat-source-list",
       "description": "wizard-ux issue 1766: every Chats list row (full list, compact view=list, and the archive-50 window) keeps the Hermes source of a chat started in another app (telegram, slack ...), so the shell shows that the chat lives in that app and offers no Retry for a reply Hermes refuses (permission_denied).",
       "layer": "server",
