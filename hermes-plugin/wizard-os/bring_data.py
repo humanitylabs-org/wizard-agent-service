@@ -860,10 +860,15 @@ class LowMemory(ValueError):
 
 
 MEMORY_STOP = 0.9  # share of the agent's memory limit in use at which a scan or import stops
+# With no limit of the agent's own, the whole machine is measured. A small Wizard (a 4 GB Mac VM with its usual apps)
+# idles above 90% in use, and the import itself needs only tens of MB (it reads one chat at a time), so there the
+# scan or import stops only when the machine is really almost out: less than this much left for everything else.
+MACHINE_FLOOR = 150 * 1024 * 1024
 
 
-def _memory_use() -> tuple[int, int] | None:
-    """(bytes in use, limit) for this agent's container (cgroup v2 or v1), else the machine; None if unknown.
+def _memory_use() -> tuple[int, int] | tuple[int, int, str] | None:
+    """(bytes in use, limit) for this agent's container (cgroup v2 or v1), else (in use, total, "machine") for the
+    whole machine; None if unknown.
     Only memory the kernel can't drop counts (anonymous memory), never the file cache that writing chats fills."""
     def read(path):
         try:
@@ -892,16 +897,25 @@ def _memory_use() -> tuple[int, int] | None:
         if used is not None:
             return used, int(limit)
     if total and "MemAvailable" in meminfo:
-        return total - meminfo["MemAvailable"], total
+        return total - meminfo["MemAvailable"], total, "machine"
     return None
 
 
 def _memory_check(what: str, done: int) -> None:
     """Called between chats: a scan or import that would push the agent over its memory limit stops and says so."""
     use = _memory_use()
-    if use and use[1] and use[0] > use[1] * MEMORY_STOP:
-        gib = 1024 ** 3
-        kept = " The chats that came in so far are kept." if what == "import" and done else ""
+    if not use or not use[1]:
+        return
+    gib = 1024 ** 3
+    kept = " The chats that came in so far are kept." if what == "import" and done else ""
+    if len(use) > 2 and use[2] == "machine":
+        free = use[1] - use[0]
+        if free >= MACHINE_FLOOR:
+            return
+        raise LowMemory(f"Your Wizard is almost out of memory ({free / 1024 ** 2:.0f} MB free of {use[1] / gib:.1f} GB), "
+                        f"so the {what} stopped after {done} chats.{kept} Remove or stop an app you don't use and try "
+                        "again.")
+    if use[0] > use[1] * MEMORY_STOP:
         raise LowMemory(f"Your agent ran low on memory ({use[0] / gib:.1f} of {use[1] / gib:.1f} GB in use), so the "
                         f"{what} stopped after {done} chats.{kept} Close other work on your agent and try again.")
 
