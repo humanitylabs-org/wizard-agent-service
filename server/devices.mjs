@@ -20,7 +20,8 @@ const when = (value) => typeof value === 'string' ? Date.parse(value) : value
 function restart(row) {
   if (!row || typeof row !== 'object' || !RESTART_KINDS.has(row.kind)) return null
   const at = when(row.at)
-  if (!Number.isSafeInteger(at) || at <= 0 || !integer(row.ms ?? 0, 0, 86400000)) return null
+  // Within JavaScript's Date range (8.64e15 ms), or toISOString throws and the phone would go unrecorded.
+  if (!Number.isSafeInteger(at) || at <= 0 || at > 8.64e15 || !integer(row.ms ?? 0, 0, 86400000)) return null
   const out = { at: new Date(at).toISOString(), kind: row.kind, ms: row.ms ?? 0, why: words(row.why) }
   if (row.kind === 'exit' && typeof row.reason === 'string' && /^[a-z_]{1,40}$/.test(row.reason)) out.reason = row.reason
   return out

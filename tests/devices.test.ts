@@ -94,6 +94,7 @@ it('keeps the latest restart reasons from phone reports, words only, newest firs
     { at: Date.parse('2026-12-04T05:06:24Z'), kind: 'touch', ms: 3317, frames: ['ignored taps reported, page not rebuilt', 'main window', 'missed tap at div.dv-scrim', 'Plain words\u0000 <script>'] },
     { at: Date.parse('2026-12-04T05:05:02Z'), kind: 'renderer', ms: 0, frames: ['renderer ended by Android', 'priority waived'] },
     { at: Date.parse('2026-12-04T05:04:00Z'), kind: 'nonsense', ms: 1, frames: [] },
+    { at: 9000000000000000, kind: 'touch', ms: 1, frames: [] }, // past the Date range: dropped, the phone still recorded
   ]
   const processExits = [{ timestamp: Date.parse('2026-12-04T05:00:00Z'), pid: 4242, process: 'ai.wizards.os', reason: 3, reasonName: 'low_memory', description: 'lmk', importance: 125, pssKb: 1 }]
   d.record({ ...session, hangs, processExits, events: ['secret'] })
