@@ -487,6 +487,14 @@ export function wizardDispatchHealthy({ cpuCount = cpus().length, oneMinuteLoad 
   return oneMinuteLoad < Math.max(2, cpuCount * 1.5) && cpuPressure < 60
 }
 
+// Free memory a chat turn needs before it starts: 512 MB, or 1/16 of the machine's RAM when that is less. A 4 GB Wizard
+// for Mac with its usual apps idles at ~300 MB free, so a flat 512 MB kept every owner message queued with no reply; a
+// remote-model turn adds only tens of MB, and real thrashing is caught by the memory-pressure check beside it.
+export function interactiveFloorKiB(memoryText) {
+  const totalKiB = Number(String(memoryText ?? '').match(/^MemTotal:\s+(\d+)/m)?.[1])
+  return Number.isFinite(totalKiB) && totalKiB > 0 ? Math.min(512 * 1024, Math.floor(totalKiB / 16)) : 512 * 1024
+}
+
 // Remote-model turns need memory, not an idle local CPU. Heavy CPU/disk work
 // belongs to the external worker lock; retain a bounded model-turn cap separately.
 export function wizardInteractiveHealthy({ memoryText, pressureText } = {}) {
@@ -495,7 +503,7 @@ export function wizardInteractiveHealthy({ memoryText, pressureText } = {}) {
     const pressure = pressureText ?? readFileSync('/proc/pressure/memory', 'utf8')
     const availableKiB = Number(memory.match(/^MemAvailable:\s+(\d+)/m)?.[1])
     const full = Number(pressure.match(/full\s+avg10=([0-9.]+)/)?.[1] ?? 0)
-    return Number.isFinite(availableKiB) && availableKiB >= 512 * 1024 && full < 20
+    return Number.isFinite(availableKiB) && availableKiB >= interactiveFloorKiB(memory) && full < 20
   } catch { return process.platform !== 'linux' }
 }
 
