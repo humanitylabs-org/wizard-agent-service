@@ -87,18 +87,24 @@ describe('latest vote per thread (wizard-ux issue 2182)', () => {
       { agent: '', thread_id: 't1', turn_id: 'm1', vote: 'not_needed', shown_in: 'inbox', title: '  Lisbon   weather ', at: 100 },
       { agent: 'ops', thread_id: 't1', turn_id: 'x', vote: 'needed', shown_in: 'sent', title: '', at: 90 },
       { agent: '', thread_id: 't2', turn_id: 'm2', vote: 'not_needed', shown_in: 'inbox', at: 80 },
+      { agent: 'ops', thread_id: 't3', turn_id: 'y', vote: 'not_needed', shown_in: 'inbox', at: 75 },
+      { agent: '', thread_id: 't3', turn_id: 'z', vote: 'not_needed', shown_in: 'inbox', at: 70 },
     ]
     const sent = [
       { agent: 'hermes', thread_id: 't1', text: 'What is the weather in Lisbon tomorrow?', at: 50 },
       { agent: 'hermes', thread_id: 't1', text: 'and on Sunday? (sent after the vote)', at: 150 },
       { agent: 'hermes', thread_id: 't1', text: 'first words', at: 10 },
       { agent: 'ops', thread_id: 't1', text: 'Deploy status?', at: 60 },
+      // A privately routed send: agent main, agent_id where it went. It is the ops thread's, never main's t3.
+      { agent: 'hermes', agent_id: 'ops', thread_id: 't3', text: 'Restart the staging box', at: 65 },
       { agent: 'hermes', thread_id: 't2', text: '   ', at: 70 },
     ]
     expect(latestVotes(rows, undefined, { said: saidBefore(sent, 'hermes') })).toEqual([
       { thread_id: 't1', turn: 'm1', vote: 'not_needed', at: 100, title: 'Lisbon weather', said: 'What is the weather in Lisbon tomorrow?' },
       { agent: 'ops', thread_id: 't1', turn: 'x', vote: 'needed', at: 90, said: 'Deploy status?' },
       { thread_id: 't2', turn: 'm2', vote: 'not_needed', at: 80 },
+      { agent: 'ops', thread_id: 't3', turn: 'y', vote: 'not_needed', at: 75, said: 'Restart the staging box' },
+      { thread_id: 't3', turn: 'z', vote: 'not_needed', at: 70 },
     ])
     // Only sends after the vote: none of them is what he voted on.
     expect(saidBefore([{ agent: 'hermes', thread_id: 't9', text: 'later', at: 200 }])({ agent: '', thread_id: 't9', at: 100 })).toBe('')

@@ -71,12 +71,14 @@ export function latestVotes(rows = [], limit = LATEST_VOTES_LIMIT, { said = null
 }
 
 /** `said` for latestVotes from the Sent log's rows (any order): his newest send in the vote's thread at or before the
- *  vote, by the same agent (the log names the main agent by its id `main`, a vote by ''). */
+ *  vote, by the agent it went to (the log names the main agent by its id `main`, a vote by ''). */
 export function saidBefore(sentRows = [], main = 'hermes') {
   const by = new Map()
   for (const r of sentRows) {
     if (!r || typeof r.thread_id !== 'string' || typeof r.text !== 'string' || !r.text.trim()) continue
-    const key = `${r.agent && r.agent !== main ? r.agent : ''}\n${r.thread_id}`
+    // A privately routed send keeps agent: main and names where it went in agent_id (wizard-ux issue 2254).
+    const dest = typeof r.agent_id === 'string' && r.agent_id ? r.agent_id : r.agent
+    const key = `${dest && dest !== main ? dest : ''}\n${r.thread_id}`
     if (!by.has(key)) by.set(key, [])
     by.get(key).push(r)
   }
