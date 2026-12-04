@@ -85,3 +85,46 @@ it('exposes the same no-argument builtin to every agent and formats relative las
   d.record(session); clock += 180000
   expect(tool.call('wizard_devices').content[0].text).toBe('- Google Pixel 10 Pro XL (Android SDK 37): WizardOS 0.10.18 (code 82), WebView app.vanadium.webview 156.0.8078.47.0, last seen 3 min ago')
 })
+
+// Wizard-messenger issue 620: a phone restart (the page rebuilt, the page ignoring taps, the app process ending) reaches
+// the box with its reason, kept with the phone, whatever the diagnostics receiver does.
+it('keeps the latest restart reasons from phone reports, words only, newest first, across reloads', () => {
+  const d = registry()
+  const hangs = [
+    { at: Date.parse('2026-12-04T05:06:24Z'), kind: 'touch', ms: 3317, frames: ['ignored taps reported, page not rebuilt', 'main window', 'missed tap at div.dv-scrim', 'Plain words\u0000 <script>'] },
+    { at: Date.parse('2026-12-04T05:05:02Z'), kind: 'renderer', ms: 0, frames: ['renderer ended by Android', 'priority waived'] },
+    { at: Date.parse('2026-12-04T05:04:00Z'), kind: 'nonsense', ms: 1, frames: [] },
+  ]
+  const processExits = [{ timestamp: Date.parse('2026-12-04T05:00:00Z'), pid: 4242, process: 'ai.wizards.os', reason: 3, reasonName: 'low_memory', description: 'lmk', importance: 125, pssKb: 1 }]
+  d.record({ ...session, hangs, processExits, events: ['secret'] })
+  const [phone] = d.list()
+  expect(phone.restarts.map((r: any) => [r.kind, r.at])).toEqual([['touch', '2026-12-04T05:06:24.000Z'], ['renderer', '2026-12-04T05:05:02.000Z'], ['exit', '2026-12-04T05:00:00.000Z']])
+  expect(phone.restarts[0]).toEqual({ at: '2026-12-04T05:06:24.000Z', kind: 'touch', ms: 3317, why: ['ignored taps reported, page not rebuilt', 'main window', 'missed tap at div.dv-scrim', 'Plain words <script>'] })
+  expect(phone.restarts[2]).toMatchObject({ kind: 'exit', reason: 'low_memory', why: ['lmk', 'ai.wizards.os'] })
+  // The same report again adds nothing; a newer one goes on top; at most 8 are kept.
+  d.record({ ...session, hangs, processExits })
+  expect(d.list()[0].restarts).toHaveLength(3)
+  for (let n = 1; n <= 8; n++) d.record({ ...session, hangs: [{ at: Date.parse('2026-12-04T06:00:00Z') + n * 1000, kind: 'silent', ms: 12000, frames: ['main window'] }] })
+  const kept = d.list()[0].restarts
+  expect(kept).toHaveLength(8)
+  expect(kept[0]).toMatchObject({ kind: 'silent', at: '2026-12-04T06:00:08.000Z' })
+  // Written at once (a phone may restart again before the next report), and read back after a box restart.
+  expect(registry().list()[0].restarts).toEqual(kept)
+  expect(readFileSync(path, 'utf8')).not.toContain('secret')
+  // A report without any keeps them; stored garbage is dropped on load.
+  d.record(session); expect(d.list()[0].restarts).toEqual(kept)
+  const stored = JSON.parse(readFileSync(path, 'utf8'))
+  stored.devices[0].restarts.push({ at: 'never', kind: 'touch', ms: 1, why: [] }, { at: '2026-12-04T07:00:00Z', kind: 'evil', ms: 1, why: [] })
+  writeFileSync(path, JSON.stringify(stored))
+  expect(registry().list()[0].restarts).toEqual(kept)
+})
+
+it('wizard_devices tells an agent the latest restarts and why', () => {
+  const d = registry()
+  d.record({ ...session, hangs: [{ at: clock - 120000, kind: 'touch', ms: 3317, frames: ['ignored taps reported, page not rebuilt', 'app window', 'missed tap at div.dv-scrim'] }],
+    processExits: [{ timestamp: clock - 60000, reasonName: 'crash', description: 'java.lang.IllegalStateException' }] })
+  const text = devicesTool({ devices: d, now: () => clock }).call('wizard_devices', {}).content[0].text
+  expect(text).toContain('Google Pixel 10 Pro XL')
+  expect(text).toContain('  - app process ended 1 min ago (2026-10-29T00:59:00.000Z), crash: java.lang.IllegalStateException')
+  expect(text).toContain('  - page ignored taps 2 min ago (2026-10-29T00:58:00.000Z), 3317 ms: ignored taps reported, page not rebuilt; app window; missed tap at div.dv-scrim')
+})
