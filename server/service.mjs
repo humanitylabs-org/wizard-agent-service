@@ -70,7 +70,7 @@ import { statusNever, neverNeedsYou } from './status-never.mjs'
 import { ThreadItemStore, ingestHistory, trackerEnabled, expandReplyToInput, countItems, ITEMS_INSTRUCTIONS } from './thread-items.mjs'
 import { APP_WAKE_CONTRACT, APP_WAKE_RUN_PREFIX, createWakeLedger, parseWakeEvent, wakeTurnText } from './app-wake.mjs'
 import { AgentInboxStore, INBOX_RUN_PREFIX, CHECK_WINDOW_MS, DAILY_DOOR, START_FAILED, appDoor, recordApp } from './agent-inbox.mjs'
-import { latestVotes, readerExamplesFrom, voteInput, voteSnapshot, voteTurn, voteView } from './attention-votes.mjs'
+import { latestVotes, readerExamplesFrom, saidBefore, voteInput, voteSnapshot, voteTurn, voteView } from './attention-votes.mjs'
 import { SentLog } from './sent-log.mjs'
 import { isSweepPhrase, isScheduledSweep, withCardRow, WAITING_CAP, DONE_CAP } from './agent-sweep.mjs'
 import { createCatchUp, startsCatchUp } from './catch-up.mjs'
@@ -8161,7 +8161,7 @@ function buildWizardServer(options, lifetime) {
         if (isAgentIngress(request) || !ownerLike(principalOf(request))) { sendJson(response, 403, { error: 'owner_only' }); return }
         if (request.method !== 'GET') { sendJson(response, 405, { error: 'method_not_allowed' }, { Allow: 'GET' }); return }
         if (skinOriginRefused(request)) { sendJson(response, 403, { error: 'cross_origin_request' }); return }
-        const votes = latestVotes(agentInbox.attentionVotes()).filter(v => !hiddenSession(request, v.thread_id) && !(v.agent && hiddenSession(request, `agent/${v.agent}/${v.thread_id}`)))
+        const votes = latestVotes(agentInbox.attentionVotes(), undefined, { said: saidBefore(sentLog.all(), MAIN_AGENT_ID) }).filter(v => !hiddenSession(request, v.thread_id) && !(v.agent && hiddenSession(request, `agent/${v.agent}/${v.thread_id}`)))
         sendJson(response, 200, { votes }, { 'Cache-Control': 'no-store' })
         return
       }

@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AgentInboxStore } from '../server/agent-inbox.mjs'
-import { latestVotes, readerExamplesFrom, readerWindow, voteInput, voteSnapshot } from '../server/attention-votes.mjs'
+import { latestVotes, readerExamplesFrom, readerWindow, saidBefore, voteInput, voteSnapshot } from '../server/attention-votes.mjs'
 import { createWizardServer, listen } from '../server/service.mjs'
 import { scene, kinds, owner } from '../qa/agent-parity/fixture.mjs'
 
@@ -66,7 +66,7 @@ describe('the vote store', () => {
 describe('latest vote per thread (wizard-ux issue 2182)', () => {
   it('one row per (agent, thread), its newest vote, newest first, only what the lists need, capped', () => {
     const rows = [
-      { agent: '', thread_id: 't1', turn_id: 'm1', vote: 'not_needed', shown_in: 'inbox', title: 'secret title', at: 10 },
+      { agent: '', thread_id: 't1', turn_id: 'm1', vote: 'not_needed', shown_in: 'inbox', title: 'older vote title', at: 10 },
       { agent: '', thread_id: 't1', turn_id: 'm3', vote: 'needed', shown_in: 'sent', at: 30 },
       { agent: 'ops', thread_id: 't1', turn_id: 'x', vote: 'not_needed', shown_in: 'inbox', at: 20 },
       { agent: '', thread_id: 't2', turn_id: 'm2', vote: 'not_needed', shown_in: 'inbox', at: 25 },
@@ -78,6 +78,30 @@ describe('latest vote per thread (wizard-ux issue 2182)', () => {
     ])
     expect(latestVotes(rows, 1)).toHaveLength(1)
     expect(latestVotes([])).toEqual([])
+  })
+
+  // wizard-ux issue 2340: Smart inbox learns from the votes, so the list says what each voted thread was (its title
+  // when he voted, his newest words in it up to the vote from the Sent log), also after the thread left the lists.
+  it('carries the voted thread\'s title and his words in it up to the vote, per agent', () => {
+    const rows = [
+      { agent: '', thread_id: 't1', turn_id: 'm1', vote: 'not_needed', shown_in: 'inbox', title: '  Lisbon   weather ', at: 100 },
+      { agent: 'ops', thread_id: 't1', turn_id: 'x', vote: 'needed', shown_in: 'sent', title: '', at: 90 },
+      { agent: '', thread_id: 't2', turn_id: 'm2', vote: 'not_needed', shown_in: 'inbox', at: 80 },
+    ]
+    const sent = [
+      { agent: 'hermes', thread_id: 't1', text: 'What is the weather in Lisbon tomorrow?', at: 50 },
+      { agent: 'hermes', thread_id: 't1', text: 'and on Sunday? (sent after the vote)', at: 150 },
+      { agent: 'hermes', thread_id: 't1', text: 'first words', at: 10 },
+      { agent: 'ops', thread_id: 't1', text: 'Deploy status?', at: 60 },
+      { agent: 'hermes', thread_id: 't2', text: '   ', at: 70 },
+    ]
+    expect(latestVotes(rows, undefined, { said: saidBefore(sent, 'hermes') })).toEqual([
+      { thread_id: 't1', turn: 'm1', vote: 'not_needed', at: 100, title: 'Lisbon weather', said: 'What is the weather in Lisbon tomorrow?' },
+      { agent: 'ops', thread_id: 't1', turn: 'x', vote: 'needed', at: 90, said: 'Deploy status?' },
+      { thread_id: 't2', turn: 'm2', vote: 'not_needed', at: 80 },
+    ])
+    // Only sends after the vote: none of them is what he voted on.
+    expect(saidBefore([{ agent: 'hermes', thread_id: 't9', text: 'later', at: 200 }])({ agent: '', thread_id: 't9', at: 100 })).toBe('')
   })
 })
 
@@ -177,6 +201,19 @@ describe('attention votes over HTTP', () => {
     expect((await fetch(`${base}/wizard/v1/attention-votes`, { method: 'POST' })).status).toBe(405)
     expect((await fetch(`${base}/wizard/v1/attention-votes`, { method: 'DELETE' })).status).toBe(405)
     expect(calls.filter(c => !c.startsWith('GET ')).length).toBe(writes)
+  })
+
+  // wizard-ux issue 2340: Smart inbox learns from the votes, so the list says what each voted thread was: the title the
+  // thread had when he voted and his newest words in it (the box's Sent log), also once the thread left the lists.
+  it('GET with no thread carries the voted thread\'s title and his words in it (wizard-ux issue 2340)', async () => {
+    const d = home()
+    writeFileSync(join(d, 'sent-log.json'), JSON.stringify({ schema: 1, check: null, rows: [
+      { id: 'sent_' + 'a'.repeat(24), at: Date.now() - 60e3, source: 'typed', agent: 'hermes', text: 'Plan a weekend in Lisbon', route: 'agent', decided_by: 'owner_words', thread_id: 'wizard_t1', record_id: null, tags: [], urgent: false },
+    ] }))
+    const { base } = await start(d)
+    expect((await put(base, 'wizard_t1', { turn: 'm-2', vote: 'not_needed', shown_in: 'inbox' })).status).toBe(200)
+    const { votes } = await (await fetch(`${base}/wizard/v1/attention-votes`)).json()
+    expect(votes).toEqual([{ thread_id: 'wizard_t1', turn: 'm-2', vote: 'not_needed', at: expect.any(Number), title: 'Plan the Lisbon trip', said: 'Plan a weekend in Lisbon' }])
   })
 
   it('unknown thread 404, bad vote 400, bad turn 400, other methods 405', async () => {
