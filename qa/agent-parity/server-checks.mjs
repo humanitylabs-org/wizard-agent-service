@@ -1140,7 +1140,7 @@ export const serverChecks = {
     }
     const first = await changes()
     assert.match(first.rev, /^[0-9a-f]{16}$/u)
-    assert.deepEqual(Object.keys(first.parts), ['sessions', 'seen', 'inbox', 'schedules', 'preferences', 'workspaces', 'agents', 'channels'])
+    assert.deepEqual(Object.keys(first.parts), ['sessions', 'seen', 'inbox', 'schedules', 'preferences', 'workspaces', 'agents', 'channels', 'restart'])
     const quiet = await changes(`?since=${first.rev}&wait=0.2`)
     assert.equal(quiet.rev, first.rev, 'nothing moved: the wait ends with the same rev')
     const held = sessionsMove(first)
