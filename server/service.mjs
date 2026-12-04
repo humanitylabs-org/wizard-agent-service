@@ -4255,9 +4255,12 @@ function buildWizardServer(options, lifetime) {
     }
     sql = {
       own: `SELECT ${parts('')} FROM messages WHERE session_id = ?`,
-      // The same over its child sessions' rows (a compressed chat goes on in a child, and Hermes edits those in place too).
+      // The same over every session below it (a compressed chat goes on in a child, and again in the child's child after
+      // the next compression; Hermes edits those rows in place too). Depth capped at 32, as Hermes' own resolver.
       children: sessionColumns.has('parent_session_id')
-        ? `SELECT ${parts('m.')} FROM sessions s JOIN messages m ON m.session_id = s.id WHERE s.parent_session_id = ?` : '',
+        ? `WITH RECURSIVE below(id, depth) AS (SELECT id, 1 FROM sessions WHERE parent_session_id = ?
+            UNION SELECT s.id, below.depth + 1 FROM sessions s JOIN below ON s.parent_session_id = below.id WHERE below.depth < 32)
+          SELECT ${parts('m.')} FROM below CROSS JOIN messages m ON m.session_id = below.id` : '',
     }
     historyMarkSql.set(db, sql)
     return sql

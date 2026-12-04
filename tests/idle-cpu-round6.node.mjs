@@ -146,8 +146,8 @@ test('a Working chat with Hermes\' state.db skips the page fetch while nothing i
     if (url.pathname === '/api/sessions/wizard_open/messages') {
       pages++
       // Like Hermes: the thread and its compression continuation, from state.db.
-      const data = db.prepare(`SELECT id, session_id, role, content, timestamp, display_kind FROM messages WHERE active = 1 AND (session_id = ? OR session_id IN (SELECT id FROM sessions WHERE parent_session_id = ?))
-        ORDER BY timestamp, id`).all('wizard_open', 'wizard_open')
+      const data = db.prepare(`WITH RECURSIVE line(id) AS (SELECT ? UNION SELECT s.id FROM sessions s JOIN line ON s.parent_session_id = line.id)
+        SELECT id, session_id, role, content, timestamp, display_kind FROM messages WHERE active = 1 AND session_id IN (SELECT id FROM line) ORDER BY timestamp, id`).all('wizard_open')
       res.end(JSON.stringify({ object: 'list', data, has_more: false, pagination: { limit: 500, offset: 0, order: 'oldest', returned: data.length } })); return
     }
     res.end(JSON.stringify({ data: [], has_more: false }))
@@ -193,5 +193,11 @@ test('a Working chat with Hermes\' state.db skips the page fetch while nothing i
   db.prepare("UPDATE messages SET content = 'Synthetic reply after compression, edited' WHERE session_id = 'wizard_open_tip'").run()
   next = await keptRead()
   assert.equal(next.asked, 1); assert.match(next.text, /after compression, edited/)
+  // A second compression continues it in the child's child: its new messages show on the next read too.
+  db.exec(`INSERT INTO sessions (id, source, started_at, message_count, parent_session_id) VALUES ('wizard_open_tip2', 'api_server', 1800000300, 0, 'wizard_open_tip')`)
+  assert.equal((await keptRead()).asked, 0, 'an empty continuation changes nothing shown')
+  add('wizard_open_tip2', 'assistant', 'Synthetic reply after the second compression')
+  next = await keptRead()
+  assert.equal(next.asked, 1); assert.match(next.text, /after the second compression/)
   db.close()
 })
