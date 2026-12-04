@@ -7733,10 +7733,15 @@ function buildWizardServer(options, lifetime) {
     }
     let queue = '-'
     try { queue = runQueue?.listRevision() ?? '-' } catch { queue = '-' }
+    // Routed agents' own run queues (every kind, restricted too, whose state.db the Service cannot read): an open
+    // queue's memoized list revision, otherwise the stat of its SQLite file.
+    const routedRevs = new Map()
+    try { for (const q of routedQueues ? routedQueues.loaded() : []) routedRevs.set(q.agentId, q.listRevision()) } catch { /* optional */ }
+    const routedQueueSigs = agentsDir ? agentFiles.map(id => `${id}=${routedRevs.get(id) ?? sqliteSignature(join(agentsDir, id, 'wizard-run-queue.sqlite3'))}`) : []
     return {
       sessions: [sqliteSignature(hermesStatePath), sqliteSignature(inboxDbPath), queue,
         fileSignature(runQueueStatePath ? resolve(dirname(runQueueStatePath), 'background-dismissed.json') : ''),
-        ...changeAgentDbs.paths.map(sqliteSignature)].join('|'),
+        ...changeAgentDbs.paths.map(sqliteSignature), ...routedQueueSigs].join('|'),
       seen: [fileSignature(threadSeenStore.statePath), fileSignature(threadSeenStore.manualUnreadPath),
         fileSignature(threadDispositionStore.statePath), fileSignature(dismissedFailureStore.statePath)].join('|'),
       inbox: [fileSignature(inboxPath), fileSignature(sentLog.path), fileSignature(alertRules.path),

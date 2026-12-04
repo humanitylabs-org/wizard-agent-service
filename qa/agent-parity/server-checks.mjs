@@ -1116,6 +1116,47 @@ export const serverChecks = {
     assert.ok(s.sessions.has('wizard_parity'), 'removing a Space does not delete its threads')
   },
   // Issue 471 (WIZARD_CHANNEL_READ_SYNC=1 with the store): each channel's read point, shared by the owner's devices.
+  // wizard-ux issue 2332: the change number. A request held on the current rev answers once this agent's own run is
+  // admitted, and again once that run finishes (main: the run queue + state.db; routed kinds, restricted included:
+  // the agent's own run queue). Parts are opaque 16-hex hashes; no path ever leaves the box.
+  'change-number': async s => {
+    const changes = async (q = '') => {
+      const r = await s.raw(`/wizard/v1/changes${q}`)
+      assert.equal(r.status, 200, await r.clone().text()); assert.equal(r.headers.get('cache-control'), 'no-store')
+      return r.json()
+    }
+    const pause = ms => new Promise(r => setTimeout(r, ms))
+    // Held requests on the current rev, until one answers with the sessions part moved (another part, such as a
+    // lazily created channels store, may answer an earlier hold) or 10 holds pass.
+    const sessionsMove = async from => {
+      let at = from
+      for (let n = 0; n < 10; n++) {
+        const t0 = Date.now(), next = await changes(`?since=${at.rev}&wait=5`)
+        assert.ok(next.rev !== at.rev || Date.now() - t0 >= 4500, 'a hold answers early only with a new rev')
+        if (next.parts.sessions !== from.parts.sessions) return next
+        at = next
+      }
+      return at
+    }
+    const first = await changes()
+    assert.match(first.rev, /^[0-9a-f]{16}$/u)
+    assert.deepEqual(Object.keys(first.parts), ['sessions', 'seen', 'inbox', 'schedules', 'preferences', 'workspaces', 'agents', 'channels'])
+    const quiet = await changes(`?since=${first.rev}&wait=0.2`)
+    assert.equal(quiet.rev, first.rev, 'nothing moved: the wait ends with the same rev')
+    const held = sessionsMove(first)
+    await pause(150)
+    const runId = (await admit(s, { input: 'Synthetic change-number request' })).run_id
+    const admitted = await held
+    assert.notEqual(admitted.parts.sessions, first.parts.sessions, 'an admitted run moves the sessions part')
+    const finished = sessionsMove(admitted)
+    await pause(150)
+    Object.assign([...s.runs.values()].at(-1), { status: 'completed', updated_at: Date.now() / 1000, output: 'Synthetic reply' })
+    s.sessions.get('wizard_parity').messages.push({ role: 'assistant', content: 'Synthetic reply', timestamp: Date.now() / 1000 + 1 })
+    assert.equal((await s.request(`/v1/runs/${runId}`)).status, 200)
+    const done = await finished
+    assert.notEqual(done.parts.sessions, admitted.parts.sessions, 'a finished run moves the sessions part again')
+    assert.ok(!JSON.stringify(done).includes(s.root), 'no path in the answer')
+  },
   'chats-read-marks': async s => {
     const put = at => s.raw('/wizard/v1/channels/read', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ at }) })
     const read = async () => (await (await s.raw('/wizard/v1/channels/read')).json()).at
