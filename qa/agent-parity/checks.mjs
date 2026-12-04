@@ -23,6 +23,7 @@ const featureScenes = {
   'plain-chat-titles': kind => scene(kind, ({ root }) => ({ pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false, fixtureUniqueTitles: true })),
   'channel-post-titles': kind => scene(kind, { channelStore: true, channelDaily: false, canonicalSessionListing: true, canonicalSessionCacheMs: 0 }),
   'graceful-restart-hold': kind => scene(kind, { gracefulRestart: true }),
+  'change-number': kind => scene(kind, { changesCheckMs: 100 }),
   'chat-after-reset-list': kind => scene(kind, { canonicalSessionListing: true, canonicalSessionCacheMs: 0 }),
   'chats-channels': kind => scene(kind, { channelStore: true, channelDaily: false, channelFirstPosts: false, canonicalSessionListing: true, canonicalSessionCacheMs: 0, fixtureSearchIndex: true }),
   'chats-read-marks': kind => scene(kind, { channelStore: true, channelReadSync: true }),

@@ -76,6 +76,7 @@ import { isSweepPhrase, isScheduledSweep, withCardRow, WAITING_CAP, DONE_CAP } f
 import { createCatchUp, startsCatchUp } from './catch-up.mjs'
 import { AlertRulesFile, createAlertGate, privateRouter } from './agent-alerts.mjs'
 import { createWorkspaceStore } from './workspaces.mjs'
+import { createChangeFeed, fileSignature, parseChangesQuery, sqliteSignature } from './changes.mjs'
 import { replyRules, routeUtterance, dumpTitle, deadlineFrom } from './voice-router.mjs'
 import { keepsVisible, typedMatch, TYPED_ROUTING_MIN, TYPED_ROUTING_RATE, TYPED_SETTLE_MS } from './typed-routing.mjs'
 import { createFollowMain } from './follow-main.mjs'
@@ -7709,6 +7710,55 @@ function buildWizardServer(options, lifetime) {
   lifetime.own(() => speedMeter.close(), () => speedMeter.close())
   // One looping device only slows itself (issue 513): identical writes share a result, the rest are capped per device + route.
   const clientStorm = createClientStormGuard(options.clientStorm ?? {})
+  // Change number (wizard-ux issue 2332, server/changes.mjs, docs/changes.md): file stats only, read by one shared
+  // 2 s checker while a client waits. The routed agents' state.db paths follow the agents part, so the registry is
+  // only read again when an agent.json moved.
+  let changeAgentDbs = { key: null, paths: [] }
+  const changeSignatures = () => {
+    const home = bridgeOsHome || wizardOsHome()
+    const inboxPath = options.agentInboxStatePath ? resolve(String(options.agentInboxStatePath)) : ''
+    const nextToInbox = (option, name) => options[option] ? resolve(String(options[option])) : inboxPath ? join(dirname(inboxPath), name) : ''
+    let agentFiles = []
+    if (agentsDir) {
+      try { agentFiles = readdirSync(agentsDir, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name).sort() } catch { agentFiles = [] }
+    }
+    const agentsSig = agentsDir ? [
+      ...agentFiles.map(id => `${id}=${fileSignature(join(agentsDir, id, 'agent.json'))}`),
+      fileSignature(join(agentsDir, '.main-agent.json')), fileSignature(join(agentsDir, '.agent-grants.json')),
+      appBindings && bridgeOsHome ? fileSignature(join(bridgeOsHome, 'app-bindings.json')) : '-',
+    ].join('|') : '-'
+    if (changeAgentDbs.key !== agentsSig) {
+      let paths = []
+      try { paths = (agents ? agents.list() : []).map(agent => routedAgentMedia(agent)?.home).filter(Boolean).map(dir => join(dir, 'state.db')) } catch { paths = [] }
+      changeAgentDbs = { key: agentsSig, paths }
+    }
+    let queue = '-'
+    try { queue = runQueue?.listRevision() ?? '-' } catch { queue = '-' }
+    // Routed agents' own run queues (every kind, restricted too, whose state.db the Service cannot read): an open
+    // queue's memoized list revision, otherwise the stat of its SQLite file.
+    const routedRevs = new Map()
+    try { for (const q of routedQueues ? routedQueues.loaded() : []) routedRevs.set(q.agentId, q.listRevision()) } catch { /* optional */ }
+    const routedQueueSigs = agentsDir ? agentFiles.map(id => `${id}=${routedRevs.get(id) ?? sqliteSignature(join(agentsDir, id, 'wizard-run-queue.sqlite3'))}`) : []
+    return {
+      sessions: [sqliteSignature(hermesStatePath), sqliteSignature(inboxDbPath), queue,
+        fileSignature(runQueueStatePath ? resolve(dirname(runQueueStatePath), 'background-dismissed.json') : ''),
+        ...changeAgentDbs.paths.map(sqliteSignature), ...routedQueueSigs].join('|'),
+      seen: [fileSignature(threadSeenStore.statePath), fileSignature(threadSeenStore.manualUnreadPath),
+        fileSignature(threadDispositionStore.statePath), fileSignature(dismissedFailureStore.statePath)].join('|'),
+      inbox: [fileSignature(inboxPath), fileSignature(sentLog.path), fileSignature(alertRules.path),
+        fileSignature(nextToInbox('catchUpStatePath', 'catch-up.json'))].join('|'),
+      schedules: options.schedulerStatePath ? sqliteSignature(resolve(String(options.schedulerStatePath))) : '-',
+      preferences: fileSignature(resolve(home, 'ui-preferences.json')),
+      workspaces: fileSignature(resolve(home, 'workspaces.json')),
+      agents: agentsSig,
+      channels: sqliteSignature(resolve(home, 'channels.sqlite')),
+      // A graceful restart hold (restart-gate.mjs): its phase and counts move the part, so the shell reads /wizard/health
+      // when a hold starts, goes overdue or ends instead of polling it every 30 s.
+      restart: restartGate?.holding() ? (sum => [sum.phase, sum.active, sum.held, sum.restart_now ? 'now' : '', sum.requested_at].join('|'))(restartGate.summary()) : '-',
+    }
+  }
+  const changeFeed = createChangeFeed({ parts: changeSignatures, checkMs: options.changesCheckMs ?? 2000 })
+  lifetime.own(() => changeFeed.close(), () => changeFeed.close())
   const server = createServer(async (request, response) => {
     const meterDone = speedMeter.begin(request)
     if (lifetime.closing) { try { sendJson(response, 503, { error: 'service_unavailable' }) } finally { meterDone() }; return }
@@ -8031,6 +8081,18 @@ function buildWizardServer(options, lifetime) {
         if (requireAccess && !await accessVerified(request, accessVerifier)) { sendJson(response, 403, { error: 'access_required' }); return }
         const run = scheduler?.returnRun(decodeURIComponent(url.pathname.slice(`${PROXY_PREFIX}/v1/runs/`.length)))
         sendJson(response, run ? 200 : 404, run ?? { error: 'not_found' }, { 'Cache-Control': 'no-store' })
+        return
+      }
+      if (url.pathname === '/wizard/v1/changes') {
+        // Change number (server/changes.mjs, docs/changes.md): which kinds of owner state moved, as opaque hashes.
+        if (requireAccess && !await accessVerified(request, accessVerifier)) { sendJson(response, 403, { error: 'access_required' }); return }
+        if (!ownerLike(principalOf(request))) { sendJson(response, 403, { error: 'owner_only' }); return }
+        if (request.method !== 'GET') { sendJson(response, 405, { error: 'method_not_allowed' }, { Allow: 'GET' }); return }
+        const query = parseChangesQuery(url.searchParams)
+        if (!query) { sendJson(response, 400, { error: 'invalid_query' }); return }
+        const gone = new AbortController(); response.on('close', () => gone.abort())
+        const snap = await meterDone.idle(changeFeed.wait(query.since, query.wait, gone.signal))
+        if (!response.writableEnded && !response.destroyed) sendJson(response, 200, snap, { 'Cache-Control': 'no-store' })
         return
       }
       if (url.pathname === '/wizard/v1/workspaces' || url.pathname === '/wizard/v1/workspaces/closed/forget') {
