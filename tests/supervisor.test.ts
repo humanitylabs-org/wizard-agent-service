@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { Supervisor, SUPERVISOR_PRIVATE_REFUSAL, supervisorThreadTitle, builderThreadTitle } from '../server/supervisor.mjs'
-import { installSupervisorAssets } from '../server/supervisor-assets.mjs'
+import { installSupervisorAssets, PERSONA_MARKER } from '../server/supervisor-assets.mjs'
 
 const roots: string[] = [], services: any[] = []
 const root = () => { const r = mkdtempSync(join(tmpdir(), 'supervisor-test-')); roots.push(r); return r }
@@ -192,5 +192,13 @@ describe('Supervisor durable feedback workflow', () => {
     }
     const evil = join(r,'evil'); mkdirSync(evil); symlinkSync(join(r,'main/plugins'),join(evil,'plugins'))
     expect(() => installSupervisorAssets(evil)).toThrow('symlink')
+  })
+  it('marks only the copies of agents the Service made for the Wizard persona (issue 811)', () => {
+    const r = root()
+    const made = join(r, 'container'), host = join(r, 'host-profile')
+    installSupervisorAssets(made, { wizardPersona: true }); installSupervisorAssets(host)
+    expect(JSON.parse(readFileSync(join(made, PERSONA_MARKER), 'utf8')).persona).toBe('wizard')
+    expect(existsSync(join(host, PERSONA_MARKER))).toBe(false)
+    expect(existsSync(join(made, 'plugins/wizard-supervisor-tools/wizard_persona.py'))).toBe(true)
   })
 })

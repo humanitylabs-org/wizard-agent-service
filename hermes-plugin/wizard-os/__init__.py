@@ -4,7 +4,8 @@ Registers one system-prompt section, ``wizard-os.kernel``: a FIXED WizardOS orie
 1300 characters, the same on every box, no per-app list). Apps are discovered through the
 ``wizard-job-<job>`` pointer skills in ``~/.wizard-os/skills`` (``skills.external_dirs``); this
 plugin rewrites them from ``apps.json`` when the Agent Service has not. Mid-thread installs arrive
-as a one-line per-run delta from the Agent Service. No Hermes core change, no SOUL/memory edit.
+as a one-line per-run delta from the Agent Service. No Hermes core change and no memory edit; the one SOUL.md
+write is issue 811's Wizard persona, only on the hermes-agent app WizardOS installed (wizard_persona.py).
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ try:  # loaded as a package by Hermes
     from . import bring_data as _bring_data
     from . import messaging_replies as _messaging_replies
     from . import capability_guard as _capability_guard
+    from . import wizard_persona as _wizard_persona
 except ImportError:  # loaded as a plain module (tests)
     import kernel as _kernel  # type: ignore[no-redef]
     import media as _media  # type: ignore[no-redef]
@@ -31,6 +33,7 @@ except ImportError:  # loaded as a plain module (tests)
     import bring_data as _bring_data  # type: ignore[no-redef]
     import messaging_replies as _messaging_replies  # type: ignore[no-redef]
     import capability_guard as _capability_guard  # type: ignore[no-redef]
+    import wizard_persona as _wizard_persona  # type: ignore[no-redef]
 
 logger = logging.getLogger(__name__)
 SECTION_ID = "wizard-os.kernel"
@@ -170,7 +173,35 @@ def _history_section(_session_info) -> str:
         return ""
 
 
+# Issue 811: the main agent of a fresh box (the hermes-agent app WizardOS installed) is the owner's Wizard, not
+# "Hermes Agent, built by Nous Research". Only inside that app's container: Hermes home /opt/data plus the App
+# Manager's pointer-skill mount (wam agent_link, fresh mode only). An owner's own Hermes (alongside) never matches.
+WIZARD_APP_HOME = "/opt/data"
+WIZARD_APP_SKILLS = "/opt/wizard-os/skills"
+
+
+def _wizard_made_home(home, skills=WIZARD_APP_SKILLS) -> bool:
+    try:
+        return os.path.realpath(str(home)) == os.path.realpath(WIZARD_APP_HOME) and os.path.isdir(skills)
+    except OSError:
+        return False
+
+
+def _persona() -> str:
+    home = _wizard_persona.hermes_home()
+    if not _wizard_made_home(home):
+        return "not-wizard-made"
+    result = _wizard_persona.ensure(home)
+    if result != "kept" and result != "wizard":
+        logger.info("wizard-os: Wizard persona %s in %s", result, home)
+    return result
+
+
 def register(ctx) -> None:
+    try:
+        _persona()
+    except Exception:  # noqa: BLE001 - the persona never stops the plugin from loading
+        logger.debug("wizard-os: Wizard persona skipped", exc_info=True)
     ctx.register_system_prompt_section(SECTION_ID, _section, position="after_memory", max_chars=2000)
     ctx.register_system_prompt_section("wizard-os.history", _history_section, position="after_memory", max_chars=400)
     ctx.register_tool(name="wizard_follow_up", toolset="wizard_os", schema=_FOLLOW_UP_SCHEMA,

@@ -68,7 +68,30 @@ def call(action, args, session_id=None, **kwargs):
         return json.dumps({'error': 'Supervisor unavailable; retry with the SAME client_report_id.'})
 
 
+# Issue 811: an agent the Agent Service made for the owner (it writes this marker beside its copy of the plugin)
+# introduces itself as the owner's Wizard. A copy without the marker (a host or imported profile) never edits SOUL.md.
+PERSONA_MARKER = 'wizard-agent.json'
+
+
+def persona(plugin_dir=None):
+    plugin_dir = Path(plugin_dir or Path(__file__).parent)
+    if not (plugin_dir / PERSONA_MARKER).is_file():
+        return 'not-wizard-made'
+    try:
+        from . import wizard_persona
+    except ImportError:  # loaded as a plain module (tests)
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('wizard_persona', plugin_dir / 'wizard_persona.py')
+        wizard_persona = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(wizard_persona)
+    return wizard_persona.ensure(wizard_persona.hermes_home())
+
+
 def register(ctx):
+    try:
+        persona()
+    except Exception:  # noqa: BLE001 - the persona never stops the plugin's tools from loading
+        pass
     # Look up before installing (issue 463): the same guard as the wizard-os plugin, for every managed agent.
     try:
         from . import capability_guard
