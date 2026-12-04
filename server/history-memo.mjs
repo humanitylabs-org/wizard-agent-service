@@ -8,11 +8,13 @@
 //   and only while every one of them has finished, so a queued, running or steered turn is always projected afresh);
 // - whatever else the caller names in `extra` (switches, the sweep card);
 // - at most `ttlMs` old, so anything read from disk along the way (media files, markers) is checked again soon.
-// An answer also carries an ETag; a client that sends it back gets 304 with no body.
+// `peek` serves it without asking Hermes at all when the thread's own rows in state.db (count, newest id, live rows,
+// newest time: `threadMark`) are also unchanged since it was built. An answer carries an ETag; a client that sends it
+// back gets 304 with no body.
 import { createHash } from 'node:crypto'
 
-export const HISTORY_MEMO_TTL_MS = 30_000
-export const historyMemoStats = { hits: 0, misses: 0, notModified: 0 }
+export const HISTORY_MEMO_TTL_MS = 20_000
+export const historyMemoStats = { hits: 0, misses: 0, unchanged: 0 }
 
 const digest = (bytes) => createHash('sha256').update(bytes).digest('base64url')
 const turnsSignature = (turns) => JSON.stringify((Array.isArray(turns) ? turns : []).map((turn) => [turn?.publicRunId, turn?.status, turn?.terminalAt ?? null,
@@ -22,30 +24,46 @@ const allFinished = (turns) => (Array.isArray(turns) ? turns : []).every((turn) 
 /**
  * queue: { mark(): string, turns(): array of { publicRunId, status, terminalAt, ... } } for this thread, or null.
  */
+// The thread's queue state is as it was: the queue did not move at all, or only other threads moved it and this thread's
+// turns are unchanged and all finished (an unfinished turn's reason, steers and fold can change without a new turn).
+function sameQueue(entry, queue) {
+  let mark
+  try { mark = queue ? String(queue.mark()) : '-' } catch { return false }
+  if (mark === entry.mark) return true
+  let turns
+  try { turns = queue ? queue.turns() : [] } catch { return false }
+  if (!allFinished(turns) || turnsSignature(turns) !== entry.turns) return false
+  entry.mark = mark
+  return true
+}
+
 export function createHistoryMemo({ max = 48, maxBytes = 4 * 1024 * 1024, ttlMs = HISTORY_MEMO_TTL_MS, now = Date.now } = {}) {
   const held = new Map()
   return {
     /** The kept answer for `key` when `upstream` and the thread's state are unchanged, else null. */
-    get(key, upstream, { queue = null, extra = '' } = {}) {
+    get(key, upstream, { queue = null, extra = '', threadMark = '' } = {}) {
       const entry = held.get(key)
       if (!entry || now() - entry.at > ttlMs || entry.extra !== extra || entry.upstream !== digest(upstream)) { historyMemoStats.misses++; return null }
-      let mark
-      try { mark = queue ? String(queue.mark()) : '-' } catch { historyMemoStats.misses++; return null }
-      if (mark !== entry.mark) {
-        // The queue moved, perhaps only for other threads: this thread's turns decide, and only finished ones can be
-        // trusted to project the same (an unfinished turn's reason, steers and fold can change without a new turn).
-        let turns
-        try { turns = queue ? queue.turns() : [] } catch { historyMemoStats.misses++; return null }
-        if (!allFinished(turns) || turnsSignature(turns) !== entry.turns) { historyMemoStats.misses++; return null }
-        entry.mark = mark
-      }
+      if (!sameQueue(entry, queue)) { historyMemoStats.misses++; return null }
+      // The page itself is unchanged: from here the thread's rows as they are now stand for it.
+      entry.threadMark = threadMark
       held.delete(key); held.set(key, entry)
       historyMemoStats.hits++
       return entry
     },
+    /** The kept answer for `key` without the page: only when the thread's state.db rows are unchanged too. */
+    peek(key, { queue = null, extra = '', threadMark = '' } = {}) {
+      const entry = held.get(key)
+      if (!entry || !threadMark || entry.threadMark !== threadMark || now() - entry.at > ttlMs || entry.extra !== extra || !sameQueue(entry, queue)) return null
+      // A turn still going may show what Hermes holds in memory only: its page is always asked for.
+      try { if (queue && !allFinished(queue.turns())) return null } catch { return null }
+      held.delete(key); held.set(key, entry)
+      historyMemoStats.unchanged++
+      return entry
+    },
     /** Keeps `body` (the finished answer) for `key`. Returns the entry, with its ETag. */
-    set(key, upstream, body, { queue = null, extra = '' } = {}) {
-      const entry = { at: now(), upstream: digest(upstream), extra, mark: '-', turns: '[]', body, etag: `"h${digest(body)}"` }
+    set(key, upstream, body, { queue = null, extra = '', threadMark = '', contentType = 'application/json' } = {}) {
+      const entry = { at: now(), upstream: digest(upstream), extra, threadMark, contentType, mark: '-', turns: '[]', body, etag: `"h${digest(body)}"` }
       if (body.length > maxBytes) return entry
       try {
         if (queue) { entry.mark = String(queue.mark()); entry.turns = turnsSignature(queue.turns()) }

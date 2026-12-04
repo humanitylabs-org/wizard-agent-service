@@ -8,6 +8,7 @@ import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHistoryMemo, etagMatches, historyMemoStats } from '../server/history-memo.mjs'
+import { DatabaseSync } from 'node:sqlite'
 import { DurableRunQueue } from '../server/run-queue.mjs'
 import { Scheduler } from '../server/scheduler.mjs'
 import { createWizardServer, listen } from '../server/service.mjs'
@@ -38,8 +39,18 @@ test('the history memo keeps an answer only while its page, its thread\'s queue 
   assert.ok(memo.get('k', page, { queue, extra: 'x' }), 'nothing moved since: kept')
   mark = 'm4'
   assert.equal(memo.get('k', page, { queue, extra: 'x' }), null, 'an unfinished turn never rides on another thread\'s queue change')
+  // Without the page: only when the thread's state.db rows are unchanged too, and none of its turns is still going.
+  mark = 'm5'; turns = turns.map(turn => ({ ...turn, terminalAt: 9 }))
+  memo.set('k', page, body, { queue, extra: 'x', threadMark: 't1' })
+  assert.equal(memo.peek('k', { queue, extra: 'x', threadMark: 't1' }).body, body)
+  assert.equal(memo.peek('k', { queue, extra: 'x', threadMark: 't2' }), null, 'a new row in the thread: Hermes is asked')
+  assert.equal(memo.peek('k', { queue, extra: 'x', threadMark: '' }), null, 'no state.db mark (no file, a turn running): Hermes is asked')
+  assert.equal(memo.get('k', page, { queue, extra: 'x', threadMark: 't2' }).body, body, 'the same page under a new mark')
+  assert.ok(memo.peek('k', { queue, extra: 'x', threadMark: 't2' }), 'and that mark stands for it from then on')
+  turns = [...turns, { publicRunId: 'r3', status: 'running', terminalAt: null }]
+  assert.equal(memo.peek('k', { queue, extra: 'x', threadMark: 't2' }), null, 'a turn still going is always asked for')
   // Anything read from disk along the way is looked at again after the TTL.
-  mark = 'm3'; memo.set('k', page, body, { queue, extra: 'x' })
+  mark = 'm3'; turns = turns.slice(0, 2); memo.set('k', page, body, { queue, extra: 'x' })
   wall += 30_001
   assert.equal(memo.get('k', page, { queue, extra: 'x' }), null)
   assert.equal(etagMatches({ headers: { 'if-none-match': `W/${kept.etag}, "other"` } }, kept.etag), true)
@@ -139,4 +150,48 @@ test('a logged [event-loop] window names what used the core over the whole windo
   assert.equal(logged.cpu_pct, 31.3)
   assert.deepEqual(logged.hot, hot)
   assert.equal(windowHot({ nodes: [], samples: [] }), null)
+})
+
+test('with Hermes\' state.db, an unchanged open chat is answered without asking Hermes for the page again', { timeout: 30000 }, async (t) => {
+  const root = temp(); const servers = []
+  t.after(async () => { for (const s of servers.reverse()) await close(s); rmSync(root, { recursive: true, force: true }) })
+  const state = join(root, 'state.db'), db = new DatabaseSync(state)
+  db.exec(`PRAGMA journal_mode=WAL; CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, started_at REAL, message_count INTEGER);
+    CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, role TEXT, content TEXT, timestamp REAL, active INTEGER DEFAULT 1);
+    CREATE INDEX idx_messages_session ON messages(session_id, timestamp); CREATE TABLE session_turn_leases (conversation_id TEXT, expires_at REAL);`)
+  const add = (role, content) => db.prepare('INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, ?, ?, ?)').run('wizard_open', role, content, 1_800_000_000 + Date.now() / 1e6)
+  for (let i = 0; i < 20; i++) add(i % 2 ? 'assistant' : 'user', `Synthetic ${i} words`)
+  let pages = 0
+  const up = createServer((req, res) => {
+    res.setHeader('Content-Type', 'application/json'); const url = new URL(req.url, 'http://fixture')
+    if (url.pathname === '/api/sessions/wizard_open/messages') {
+      pages++
+      const data = db.prepare('SELECT id, session_id, role, content, timestamp FROM messages WHERE session_id = ? ORDER BY timestamp, id').all('wizard_open')
+      res.end(JSON.stringify({ object: 'list', data, has_more: false, pagination: { limit: 500, offset: 0, order: 'oldest', returned: data.length } })); return
+    }
+    res.end(JSON.stringify({ data: [], has_more: false }))
+  }); servers.push(up); const u = await listen(up)
+  mkdirSync(join(root, 'os'))
+  const server = createWizardServer({ upstreamOrigin: `http://127.0.0.1:${u.port}`, hermesKey: 'synthetic-api-key', requireAccess: false, agents: false, agentBridge: false,
+    followThrough: false, joinedDelegation: 'off', wizardOsHome: join(root, 'os'), hermesStatePath: state, runQueueStatePath: join(root, 'queue.sqlite3'), archivedSessionReader: () => [],
+    pendingFirstSendReader: () => [], runQueuePollIntervalMs: 0, activeSessionReader: async () => [], dispatchHealthReader: () => false, canonicalSessionReader: () => [] })
+  servers.push(server); const a = await listen(server)
+  const path = '/wizard/hermes/api/sessions/wizard_open/messages?order=oldest&limit=500&offset=0&include_compacted=true&view=wizard'
+  const read = async (headers = {}) => { const r = await fetch(`http://127.0.0.1:${a.port}${path}`, { headers }); return { status: r.status, etag: r.headers.get('etag'), text: await r.text() } }
+  const first = await read(), asked = pages
+  const second = await read(), third = await read({ 'If-None-Match': first.etag })
+  assert.equal(pages, asked, 'Hermes was not asked again')
+  assert.equal(second.text, first.text)
+  assert.equal(third.status, 304)
+  // A new reply lands in state.db: the next read asks Hermes and shows it.
+  add('assistant', 'A brand new synthetic reply')
+  const fourth = await read({ 'If-None-Match': first.etag })
+  assert.equal(pages, asked + 1)
+  assert.equal(fourth.status, 200)
+  assert.match(fourth.text, /A brand new synthetic reply/)
+  // Hermes holds a turn on this thread: its page is asked for every time.
+  db.prepare('INSERT INTO session_turn_leases VALUES (?, ?)').run('wizard_open', Date.now() / 1000 + 60)
+  await read(); await read()
+  assert.equal(pages, asked + 3)
+  db.close()
 })
