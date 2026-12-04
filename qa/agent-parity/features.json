@@ -758,6 +758,21 @@
       "policy_exemptions": []
     },
     {
+      "id": "change-number",
+      "description": "Change number long-poll (wizard-ux issue 2332): GET /wizard/v1/changes answers { rev, parts } as opaque 16-hex hashes and holds a request on the current rev until a part moves, so the phone holds one request instead of polling the Chats list. A run admitted or finished on any agent moves the sessions part.",
+      "layer": "server",
+      "how_to_test": "Through each runtime's actual Service HTTP route (main, host-profile, container TCP, restricted Unix ingress) with a 100 ms checker: read the change number, see an unchanged wait end with the same rev, hold a request and admit a run on this agent (sessions part moves), hold again and finish the run (sessions part moves again), and see no path in the answer. tests/changes.test.mjs covers the shared checker (one timer, stopped when nobody waits), aborts, the wait clamp and 400s. Synthetic HTTP fixture evidence, not live box proof.",
+      "source_refs": [
+        "server/changes.mjs",
+        "server/service.mjs"
+      ],
+      "reference_tests": [
+        "tests/changes.test.mjs"
+      ],
+      "fixture": "change-number",
+      "policy_exemptions": []
+    },
+    {
       "id": "chats-read-marks",
       "description": "Channel read watermarks (issue 471, WIZARD_CHANNEL_READ_SYNC=1 with WIZARD_CHANNEL_STORE=1): /wizard/v1/channels/read keeps the shell's read point per channel (and General per agent) in channels.sqlite, forward only, so reading a channel to the bottom on one device clears it on the owner's other devices.",
       "layer": "server",
