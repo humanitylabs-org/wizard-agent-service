@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { AgentInboxStore } from '../server/agent-inbox.mjs'
-import { BASELINE_PROMPT, CATCH_UP_TOOL, createCatchUp, isCatchUpPhrase, lastTurns, startsCatchUp } from '../server/catch-up.mjs'
+import { BASELINE_PROMPT, CATCH_UP_TOOL, CLEAR_BUTTONS, createCatchUp, isCatchUpPhrase, lastTurns, startsCatchUp } from '../server/catch-up.mjs'
+import { actionGroups } from '../server/reply-actions.mjs'
 import { routeUtterance } from '../server/voice-router.mjs'
 
 let root: string
@@ -180,6 +181,34 @@ describe('wizard_catch_up', () => {
     expect(next.chats).toEqual([])
     expect(next.note).toContain('skip them: "Mail: Sam\u2019s invoice"')
     expect((await tool.call(CATCH_UP_TOOL, { action: 'pay' })).isError).toBe(true)
+  })
+
+  // Issue 812 (James, 3 Dec 2026: "give me buttons for those next time ... Don't make me type the words").
+  it('asks with buttons, never "Reply clear", and a tap on Clear all is his answer', async () => {
+    const now = clock / 1000
+    const b = box({ chats: [{ id: 'wizard_a', at: now - 60, state: 'done' }, { id: 'wizard_b', at: now - 30, state: 'done' }] })
+    const out = await b.catchUp.compose({ threadId: 'wizard_cu' })
+    expect(out.note).not.toMatch(/Reply clear|clear or clear except/iu)
+    // The step-one row reads as the shell reads it: one Clear all group, Clear all / Keep some.
+    expect(out.note).toContain(CLEAR_BUTTONS)
+    expect(actionGroups(CLEAR_BUTTONS).map(g => [g.group, g.buttons.map(x => x.label)])).toEqual([['Clear all', ['Clear all', 'Keep some']]])
+    // Step two: a row per item; the agent is told what each tap means.
+    expect(out.note).toContain('one button row whose group is that short name')
+    expect(out.note).toContain('"Tapped Clear all · Clear all"')
+    expect(out.note).toContain('"Tapped Keep some · Clear all"')
+    // Every example row in the note is a row the shell draws.
+    for (const g of actionGroups(out.note)) expect(g.buttons.length).toBeGreaterThan(0)
+    // Nothing new: still a button row, still no typed instruction.
+    clock += 60_000
+    const again = await b.catchUp.compose({ threadId: 'wizard_cu2' })
+    expect(again.note).not.toMatch(/Reply clear/iu)
+    // His tap comes as one owner message (the Service passes it without the [WIZARD_TAPS_V1] block): clear may act.
+    clock += 30_000
+    expect((await b.catchUp.tools.call(CATCH_UP_TOOL, { action: 'clear', chats: ['wizard_a'] })).isError).toBe(true)
+    expect(b.catchUp.ownerTurn('wizard_cu2', 'Tapped Clear all · Clear all')).toBe(true)
+    const cleared = await b.catchUp.tools.call(CATCH_UP_TOOL, { action: 'clear', chats: ['wizard_a', 'wizard_b'] })
+    expect(cleared.isError).toBeUndefined()
+    expect(b.archived.sort()).toEqual(['wizard_a', 'wizard_b'])
   })
 
   it('a catch-up answered more than a day later must be run again', async () => {

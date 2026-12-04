@@ -18,8 +18,11 @@
 // "Sent becomes a record of things you've sent to the agent that are either in progress or have been handled ... but
 // will get cleared when you do a catch me up"). Every finished thread in Sent, whatever its age, is one count line in
 // Clear all, and "clear" (`sent: true`, `keep` for "clear except N") archives them the way Archive does. Running
-// threads, threads waiting on him, snoozed and archived ones are never offered. Without a Sent log (no agent inbox,
-// `sentOn()` false) the catch-up has no Sent line.
+// threads, threads waiting on him, snoozed and archived ones are never offered.
+// Without a Sent log (no agent inbox, `sentOn()` false) the catch-up has no Sent line.
+//
+// Answers are buttons (issue 812): step one ends with one Clear all row (Clear all / Keep some), step two has one row
+// per item, and his tap ("Tapped <label> · <group>", one ordinary owner message) is his answer like a typed one.
 
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
@@ -48,14 +51,20 @@ export const SENT_TITLES = 20
 export const SENT_MAX_READS = 600
 const MAX_CLEARED = 2000
 
-// Miguel's prompt, verbatim (the issue's baseline; James, 26 Nov: "could be our baseline and you would just be adding
-// the agent inbox to it").
+// Issue 812 (James, 3 Dec 2026: "give me buttons for those next time ... Don't make me type the words"): reply buttons
+// are on for every owner (reply-buttons.mjs), so the catch-up answers are buttons, not a typed "clear or clear except N".
+// Step one ends with this one row under the Clear all list; the owner's tap comes back as "Tapped Clear all · Clear all".
+export const CLEAR_GROUP = 'Clear all'
+export const CLEAR_BUTTONS = `[WIZARD_BUTTONS_V1]${JSON.stringify({ group: CLEAR_GROUP, buttons: [{ id: 'clear', label: 'Clear all' }, { id: 'keep', label: 'Keep some' }] })}[/WIZARD_BUTTONS_V1]`
+
+// Miguel's prompt (the issue's baseline; James, 26 Nov: "could be our baseline and you would just be adding the agent
+// inbox to it"), verbatim except where issue 812 swapped the typed answers for buttons.
 export const BASELINE_PROMPT = [
   'Catch me up. First, look at my recent Wizard chats (last 7 days, not archived) and keep the ones whose last reply is waiting on me or finished but not archived; read each one\'s last reply and my last message before describing it. Then list my installed apps and, for each one that has tools for reading my data, check whether anything there is waiting on me: messages or drafts to send, mail that needs an answer, tasks or items that name me, bills, offers or deadlines coming up. Skip apps with nothing for me without mentioning them. Check the source before calling anything open or stuck, and never describe something you haven\'t read.',
   'Answer in two steps, phone-friendly, no tables or headings, only bold app names and numbered lines, as short as possible.',
   'Step one: one "Clear all" list of things that need nothing from me (finished chats to archive, chatter or promos to mark read, obvious approvals), numbered continuously across apps, bulk items as one count line. Videos and links people sent me go on a separate "to watch" line and stay unread.',
-  'End with: Reply clear or clear except N.',
-  'Step two, after I answer: the needs-you items in batches of 3 to 5, one app at a time. Each is one numbered line with a bold short name, two sentences of real context, and a yes/no question with your pick in italics.',
+  `End step one with this one button row on its own line, directly under the Clear all list, and nothing after it (never ask me to reply or type "clear"):\n${CLEAR_BUTTONS}`,
+  'Step two, after I answer: the needs-you items in batches of up to 3, one app at a time. Each is one numbered line with a bold short name, two sentences of real context, and a yes/no question with your pick in italics, then directly under it one button row whose group is that short name: your pick first, the other answer, and "Not now" (for example [WIZARD_BUTTONS_V1]{"group":"Sam\'s invoice","buttons":[{"id":"pay","label":"Pay it"},{"id":"skip","label":"Don\'t pay"},{"id":"later","label":"Not now"}]}[/WIZARD_BUTTONS_V1]).',
   'Act only on what I say yes to, then show the next batch. Never send, archive, pay or reply without my yes.',
 ].join('\n')
 
@@ -363,7 +372,7 @@ export function createCatchUp({ statePath = '', now = Date.now, inbox = null, re
   const answered = () => {
     const last = state.last
     if (!last) return 'There is no catch-up yet. Only act after a catch-up and the owner\'s yes.'
-    if (!last.answered_at || last.answered_at < last.at) return 'The owner has not answered this catch-up yet. Show it and wait for his reply (clear, clear except N, a yes, or not now); never clear or defer anything before he says so.'
+    if (!last.answered_at || last.answered_at < last.at) return 'The owner has not answered this catch-up yet. Show it and wait for his answer (his tap on Clear all or Keep some, or a typed clear, a yes, or not now); never clear or defer anything before he says so.'
     if (now() - last.at > ANSWER_WINDOW_MS) return 'That catch-up is more than a day old. Run a new catch-up first.'
     return ''
   }
@@ -507,7 +516,7 @@ export function catchUpNote({ prev, t, nothingNew, shownChats, chatMore, oldChat
   out.push(prev ? `Last catch-up: ${ago(prev.at, t)}. Only what is new since then is listed below.` : 'This is the first catch-up.')
   if (nothingNew) {
     out.push('Nothing new since the last catch-up: no chat got a new reply and nothing new reached the agent inbox.')
-    out.push(`Check the apps as the prompt says. If they have nothing new either, answer only: "Nothing new since your last catch-up."${oldChats ? ` You may add one line: "${oldChats} chat${oldChats === 1 ? '' : 's'} from it still open."` : ''}${sent?.list.length ? ' Then the one Clear all line for the finished chats in Sent below, and "Reply clear or clear except N."' : ''} Do not repeat the earlier catch-up.`)
+    out.push(`Check the apps as the prompt says. If they have nothing new either, answer only: "Nothing new since your last catch-up."${oldChats ? ` You may add one line: "${oldChats} chat${oldChats === 1 ? '' : 's'} from it still open."` : ''}${sent?.list.length ? ` Then the one Clear all line for the finished chats in Sent below, and under it the Clear all button row:\n${CLEAR_BUTTONS}\n` : ''} Do not repeat the earlier catch-up.`)
   }
   out.push('', 'Wizard chats (already read for you: the owner\'s last message and the last reply; id is for wizard_catch_up):')
   if (chatsFailed) out.push('- The chat list could not be read right now. Say so in one line; do not guess.')
@@ -534,7 +543,11 @@ export function catchUpNote({ prev, t, nothingNew, shownChats, chatMore, oldChat
   }
   if (sent) out.push('', ...sentLines(sent))
   if (deferred?.length) out.push('', `The owner said not now to these; skip them: ${deferred.map(item => `"${item.label}"`).join(', ')}.`)
-  out.push('', `Acting on his answer: when he replies "clear" (or "clear except N"), call wizard_catch_up {"action":"clear"} with the chat ids and record ids of the Clear all items he cleared${sent?.list.length ? ', plus "sent": true when the Sent line is cleared (with "keep": [chat ids] for the Sent chats he kept)' : ''}, then show step two.`
-    + ' For "drop" or "not now, will mention", call wizard_catch_up {"action":"defer"} with those chat ids, or short labels for app items. Never call it before he answers, and never send, archive, pay or reply without his yes.')
+  const sentClear = sent?.list.length ? ', plus "sent": true when the Sent line is cleared (with "keep": [chat ids] for the Sent chats he kept)' : ''
+  out.push('', 'Acting on his answer (his taps arrive as one message with lines like "Tapped Clear all · Clear all"; a tap is his answer, and typed answers still count):'
+    + `\n- "Tapped Clear all · ${CLEAR_GROUP}" (or he types "clear"): call wizard_catch_up {"action":"clear"} with the chat ids and record ids of every Clear all item${sentClear}, then show step two.`
+    + `\n- "Tapped Keep some · ${CLEAR_GROUP}": show the Clear all items again, each numbered line followed by its own button row (group = the item's short name, buttons "Clear it" / "Keep it"), at most three rows per reply; clear what he tapped Clear it on before the next three, and once every item is answered, show step two. If he types "clear except N" instead, clear all but those.`
+    + '\n- Step two: act on each tapped answer as his yes or no to that item. "Not now" (or a typed "drop" / "not now, will mention"): call wizard_catch_up {"action":"defer"} with those chat ids, or short labels for app items.'
+    + '\nNever call it before he answers, and never send, archive, pay or reply without his yes.')
   return out.join('\n')
 }
