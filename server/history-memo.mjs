@@ -4,8 +4,9 @@
 // them answered exactly what the last one did. This memo keeps the finished answer per thread and query, and serves it
 // again while everything it was built from is the same:
 // - the upstream page itself (its bytes, by digest: Hermes still answers every read, so a new message always shows);
-// - the thread's run queue state (the queue's change mark; when other threads moved it, this thread's own turns,
-//   and only while every one of them has finished, so a queued, running or steered turn is always projected afresh);
+// - the thread's run queue state (the queue's change mark; when other threads moved it, this thread's own turns
+//   while all of them have finished, or, with a turn still queued, running or steered, this thread's own rows exactly
+//   as they were: round 6);
 // - whatever else the caller names in `extra` (switches, the sweep card);
 // - at most `ttlMs` old, so anything read from disk along the way (media files, markers) is checked again soon.
 // `peek` serves it without asking Hermes at all when the thread's own rows in state.db (count, newest id, live rows,
@@ -24,7 +25,8 @@ const turnsSignature = (turns) => JSON.stringify((Array.isArray(turns) ? turns :
 const allFinished = (turns) => (Array.isArray(turns) ? turns : []).every((turn) => turn?.terminalAt != null)
 
 /**
- * queue: { mark(): string, turns(): array of { publicRunId, status, terminalAt, ... } } for this thread, or null.
+ * queue: { mark(): string, turns(): array of { publicRunId, status, terminalAt, ... }, stamp?(): string } for this thread,
+ * or null.
  */
 // The thread's queue state is as it was: the queue did not move at all, or only other threads moved it and this thread's
 // turns are unchanged and all finished (an unfinished turn's reason, steers and fold can change without a new turn).
@@ -34,7 +36,14 @@ function sameQueue(entry, queue) {
   if (mark === entry.mark) return true
   let turns
   try { turns = queue ? queue.turns() : [] } catch { return false }
-  if (!allFinished(turns) || turnsSignature(turns) !== entry.turns) return false
+  if (allFinished(turns) && turnsSignature(turns) === entry.turns) { entry.mark = mark; return true }
+  // Issue 761, round 6: a chat whose own turn is still going (the chats people watch, re-read every 3.5 s) holds its
+  // answer while this thread's own queue rows are as they were (`stamp`: their state, reason, fold, steers and last
+  // write). On a busy box the queue's mark moves every few seconds (another chat's turn, a heartbeat), so before this
+  // every Working chat was rebuilt on every read.
+  let stamp
+  try { stamp = typeof queue?.stamp === 'function' ? String(queue.stamp()) : '' } catch { return false }
+  if (!stamp || stamp !== entry.stamp) return false
   entry.mark = mark
   return true
 }
@@ -65,10 +74,13 @@ export function createHistoryMemo({ max = 48, maxBytes = 4 * 1024 * 1024, ttlMs 
     },
     /** Keeps `body` (the finished answer) for `key`. Returns the entry, with its ETag. */
     set(key, upstream, body, { queue = null, extra = '', threadMark = '', contentType = 'application/json' } = {}) {
-      const entry = { at: now(), upstream: digest(upstream), extra, threadMark, contentType, mark: '-', turns: '[]', body, etag: `"h${digest(body)}"` }
+      const entry = { at: now(), upstream: digest(upstream), extra, threadMark, contentType, mark: '-', turns: '[]', stamp: '', body, etag: `"h${digest(body)}"` }
       if (body.length > maxBytes) return entry
       try {
-        if (queue) { entry.mark = String(queue.mark()); entry.turns = turnsSignature(queue.turns()) }
+        if (queue) {
+          entry.mark = String(queue.mark()); entry.turns = turnsSignature(queue.turns())
+          entry.stamp = typeof queue.stamp === 'function' ? String(queue.stamp() ?? '') : ''
+        }
       } catch { return entry }
       held.delete(key); held.set(key, entry)
       while (held.size > max) held.delete(held.keys().next().value)

@@ -101,6 +101,16 @@ export const serverChecks = {
     assert.match(third.text, /Synthetic brand new memo reply/)
     if (third.etag) assert.notEqual(third.etag, first.etag)
     assert.equal((await read()).text, third.text)
+    // Issue 761, round 6: with a turn running in the chat (the state the shell re-reads every 3.5 s), an unchanged chat
+    // still reads the same on every kind, and on the main agent the owner's next message, waiting behind that turn,
+    // shows on the very next read.
+    assert.equal((await s.request('/v1/runs', post({ session_id: id, input: 'Synthetic running memo turn' }))).status, 202)
+    const running = await read()
+    assert.equal(running.status, 200)
+    assert.equal((await read()).text, running.text, `${s.kind}: a running chat with nothing new reads the same`)
+    assert.equal((await s.request('/v1/runs', post({ session_id: id, input: 'Synthetic memo follow-up behind it' }))).status, 202)
+    // The main agent's history shows its own waiting turns (routed kinds' history is read as before, without them).
+    if (s.kind === 'main') assert.match((await read()).text, /Synthetic memo follow-up behind it/, 'a message waiting behind the running turn shows at once')
   },
   // Issue 764: who archived a chat. Every archive change through this kind's sessions PATCH names its source (body
   // `source` or the X-Wizard-Archive-Source header, else unknown), `source` never reaches Hermes (it refuses unknown
