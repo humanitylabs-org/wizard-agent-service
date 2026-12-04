@@ -1598,6 +1598,25 @@
       "policy_exemptions": []
     },
     {
+      "id": "wizard-persona",
+      "description": "Issue 811 (on for everyone): an agent WizardOS made for the owner introduces itself as the owner's Wizard instead of stock Hermes's seeded \"You are Hermes Agent, built by Nous Research\". The Service marks its own agents' copy of the wizard-supervisor-tools plugin, which replaces SOUL.md only while it is still a stock-seeded text; the wizard-os plugin does the same for the fresh box's hermes-agent app. Owner or imported personas and an owner's own Hermes are never touched.",
+      "layer": "server",
+      "how_to_test": "Start the Service with a runtime that applies: container and restricted agents get the persona marker beside their plugin copy (restricted in managed/), the shipped plugin turns a stock SOUL.md into the Wizard persona and keeps an owner's own; main and host-profile homes get no marker and an unmarked plugin copy leaves their stock SOUL.md as it is.",
+      "source_refs": [
+        "server/supervisor-assets.mjs",
+        "server/agents.mjs",
+        "hermes-plugin/wizard-supervisor-tools/wizard_persona.py",
+        "hermes-plugin/wizard-supervisor-tools/__init__.py",
+        "hermes-plugin/wizard-os/__init__.py"
+      ],
+      "reference_tests": [
+        "tests/test_wizard_persona.py",
+        "tests/supervisor.test.ts"
+      ],
+      "fixture": "wizard-persona",
+      "policy_exemptions": []
+    },
+    {
       "id": "queue-busy",
       "description": "Keep a run busy",
       "layer": "server",

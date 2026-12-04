@@ -2933,6 +2933,42 @@ export const serverChecks = {
     }
     assert.ok(JSON.stringify(await history(s)).includes('WIZARD_FILE_CHIPS_V1'))
   },
+  // Issue 811: an agent the Service made introduces itself as the owner's Wizard; a host Hermes (main, profile) is never
+  // marked or touched. The Service's own harness write runs at start (scene runtime with apply), then the shipped plugin
+  // runs on each kind's home with a stand-in stock Hermes default_soul.
+  'wizard-persona': async s => {
+    await s.server.agentHarnessesReady
+    const stock = 'You are Hermes Agent, built by Nous Research. Be direct.'
+    const fake = mkdtempSync(join(s.root, 'hermes-cli-'))
+    mkdirSync(join(fake, 'hermes_cli'))
+    writeFileSync(join(fake, 'hermes_cli', '__init__.py'), '')
+    writeFileSync(join(fake, 'hermes_cli', 'default_soul.py'), `DEFAULT_SOUL_MD = ${JSON.stringify(stock)}\ndef is_legacy_template_soul(text):\n    return False\n`)
+    const supervisorSource = join(pluginRoot, '..', 'wizard-supervisor-tools')
+    const persona = (pluginDir, home) => execFileSync('python3', ['-c', [
+      'import importlib.util, sys, types', 'sys.modules.setdefault("agent", types.ModuleType("agent"))',
+      's = types.ModuleType("agent.secret_scope"); s.get_secret = lambda k: None; sys.modules["agent.secret_scope"] = s',
+      'spec = importlib.util.spec_from_file_location("wizard_supervisor_tools_parity", sys.argv[1] + "/__init__.py")',
+      'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); print(m.persona(sys.argv[1]))'].join('\n'), pluginDir],
+    { encoding: 'utf8', env: { ...process.env, PYTHONPATH: fake, HERMES_HOME: home } }).trim()
+    const folder = join(s.root, 'os', 'agents', s.id)
+    const made = ['container', 'restricted'].includes(s.kind)
+    // The restricted runtime copies managed/ into the home before every start (agent_runtime.py sync_home).
+    const copy = join(folder, s.kind === 'restricted' ? 'managed' : 'home', 'plugins', 'wizard-supervisor-tools')
+    writeFileSync(join(s.agentHome, 'SOUL.md'), stock)
+    if (made) {
+      assert.equal(JSON.parse(readFileSync(join(copy, 'wizard-agent.json'), 'utf8')).persona, 'wizard', `${s.kind}: the Service marks its own agent`)
+      assert.equal(persona(copy, s.agentHome), 'seeded', `${s.kind}: stock SOUL.md replaced`)
+      assert.match(readFileSync(join(s.agentHome, 'SOUL.md'), 'utf8'), /^You are the owner's Wizard/u)
+      writeFileSync(join(s.agentHome, 'SOUL.md'), 'You are Oscar.\n')
+      assert.equal(persona(copy, s.agentHome), 'kept', `${s.kind}: an owner persona stays`)
+      assert.equal(readFileSync(join(s.agentHome, 'SOUL.md'), 'utf8'), 'You are Oscar.\n')
+    } else {
+      const marks = execFileSync('find', [s.root, '-name', 'wizard-agent.json'], { encoding: 'utf8' }).trim()
+      assert.equal(marks, '', `${s.kind}: the Service never marks a host Hermes home`)
+      assert.equal(persona(supervisorSource, s.agentHome), 'not-wizard-made', `${s.kind}: an unmarked plugin copy never edits SOUL.md`)
+      assert.equal(readFileSync(join(s.agentHome, 'SOUL.md'), 'utf8'), stock, `${s.kind}: host SOUL.md untouched`)
+    }
+  },
   'file-large-copy': async s => {
     // Issue 464: a recording over the 25 MB inline cap reaches container agents as a stream with a matching hash.
     const bytes = Buffer.alloc(26 * 1024 * 1024 + 7, 'parity-recording-')
