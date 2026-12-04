@@ -737,6 +737,25 @@ export class DurableRunQueue {
     })))
   }
 
+  /** Issue 761, round 6: one string that moves whenever anything an open chat's history shows from this thread's queue
+   *  rows can have moved: each row's state, reason, retry and fold links, a queued row's last write (guidance is added
+   *  only while queued, and changes its saved request), an unfinished row's status payload, and the thread's accepted
+   *  steers. Rows of other threads never move it, and neither does a running turn's 30 s heartbeat (it rewrites
+   *  `updated_at` only), so a chat whose own turn is still running keeps its kept answer while the queue changes. */
+  sessionStamp(runtime, sessionId) {
+    if (!['direct', 'operator'].includes(runtime) || typeof sessionId !== 'string' || !sessionId || sessionId.length > 512) return ''
+    return this._threadMemo('stamp', runtime, sessionId, () => {
+      const rows = this._statement(`SELECT public_run_id, status, terminal_at, waiting_reason, upstream_run_id, worker_run_id,
+          retry_source_id, retry_order_at, merged_into, dispatch_attempted, fold_body IS NULL AS no_fold,
+          CASE WHEN status = 'queued' THEN updated_at ELSE 0 END AS queued_write,
+          CASE WHEN terminal_at IS NULL THEN payload_json ELSE '' END AS live_payload
+        FROM wizard_run_queue WHERE session_id = ? AND runtime = ? ORDER BY created_at, public_run_id`).all(sessionId, runtime)
+      const steers = this._statement('SELECT count(*) AS n, max(id) AS last FROM wizard_accepted_steers WHERE session_id = ? AND at > ?')
+        .get(sessionId, nowSeconds() - 6 * 3600)
+      return [JSON.stringify([rows.map((row) => Object.values(row)), steers?.n ?? 0, steers?.last ?? 0])]
+    })[0]
+  }
+
   /** Full records for the given public run ids, in the order asked (missing ids are left out). */
   recordsByIds(ids) {
     const wanted = [...new Set((Array.isArray(ids) ? ids : []).filter((id) => typeof id === 'string' && id))]

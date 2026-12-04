@@ -4251,7 +4251,8 @@ function buildWizardServer(options, lifetime) {
     const sweep = agentInboxOn() ? agentInbox.latestSweep({ thread, agent: MAIN_AGENT_ID }) : null
     return {
       key: `${upstreamPath}?${searchParams}`, thread, threadMark: historyThreadMark(thread),
-      queue: runQueue ? { mark: () => runQueue.changeMark(), turns: () => sessionTurnsOf(runQueue, thread) } : null,
+      queue: runQueue ? { mark: () => runQueue.changeMark(), turns: () => sessionTurnsOf(runQueue, thread),
+        ...(typeof runQueue.sessionStamp === 'function' ? { stamp: () => runQueue.sessionStamp('direct', thread) } : {}) } : null,
       extra: JSON.stringify([trackerOn(), agentInboxOn(), sweep ? agentInbox.sweepView(sweep) : null, inboxTrustedRoots, trustedPaths]),
     }
   }
