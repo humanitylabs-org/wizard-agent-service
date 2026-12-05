@@ -24,9 +24,11 @@ const runtime = {
 }
 const settle = () => new Promise(resolve => setTimeout(resolve, 50))
 
-test('a sandboxed agent\u2019s open chat naming files is served from the memo, also once a copy is old or its file is gone', { timeout: 60000 }, async (t) => {
-  const s = await scene('container', { agentRuntime: runtime })
-  const id = 'wizard_round17_sandboxed'
+// Main has no agent home to name, and a host profile's home is read in place (no copies); both are covered below.
+for (const kind of ['container', 'restricted']) test(`${kind}: a sandboxed agent\u2019s open chat naming files is served from the memo, also once a copy is old or its file is gone`, { timeout: 60000 }, async (t) => {
+  files.clear(); fetches = 0
+  const s = await scene(kind, { agentRuntime: runtime })
+  const id = `wizard_round17_sandboxed_${kind}`
   assert.equal((await s.request('/api/sessions', post({ id, source: 'wizard-mobile' }))).status, 201)
   const row = s.sessions.get(id), at = Math.floor(Date.now() / 1000) - 3600
   for (const n of [0, 1, 2]) files.set(`/opt/data/work/out-${n}.md`, Buffer.from(`# Synthetic file ${n}\n`))
@@ -73,8 +75,33 @@ test('a sandboxed agent\u2019s open chat naming files is served from the memo, a
   assert.equal(routedHistoryMemoStats.hits - before.hits, 0)
 })
 
-test('history reads the memo does not cover are counted', { timeout: 60000 }, async (t) => {
-  for (const kind of ['main', 'container']) {
+test('host-profile: a page naming files in the readable home is served from the memo until a file changes', { timeout: 60000 }, async (t) => {
+  const { writeFileSync, mkdirSync } = await import('node:fs')
+  const s = await scene('host-profile')
+  t.after(() => s.close())
+  const id = 'wizard_round17_profile_files'
+  assert.equal((await s.request('/api/sessions', post({ id, source: 'wizard-mobile' }))).status, 201)
+  mkdirSync(join(s.agentHome, 'work'), { recursive: true })
+  const file = join(s.agentHome, 'work', 'notes.md')
+  writeFileSync(file, '# Synthetic notes\n')
+  const at = Math.floor(Date.now() / 1000) - 600
+  s.sessions.get(id).messages.push({ id: 'h-1', role: 'user', content: 'Synthetic write the notes', timestamp: at },
+    { id: 'h-2', role: 'assistant', content: `Synthetic notes ready.\n\nMEDIA:${file}`, timestamp: at + 1 })
+  const path = `/api/sessions/${id}/messages?order=oldest&limit=500&offset=0&include_compacted=true&view=wizard`
+  const read = async () => { const r = await s.request(path); assert.equal(r.status, 200); return r.text() }
+  const first = await read()
+  let before = { ...routedHistoryMemoStats }
+  for (let i = 0; i < 3; i++) assert.equal(await read(), first)
+  assert.equal(routedHistoryMemoStats.hits - before.hits, 3)
+  assert.equal(routedHistoryMemoStats.skipped - before.skipped, 0)
+  writeFileSync(file, '# Synthetic notes, rewritten by the agent\n')
+  before = { ...routedHistoryMemoStats }
+  await read()
+  assert.equal(routedHistoryMemoStats.misses - before.misses, 1, 'the rewritten file rebuilds the page')
+})
+
+test('history reads the memo does not cover are counted, on every kind', { timeout: 120000 }, async (t) => {
+  for (const kind of ['main', 'host-profile', 'container', 'restricted']) {
     const s = await scene(kind)
     try {
       const id = `wizard_round17_counts_${kind}`

@@ -3903,17 +3903,19 @@ function buildWizardServer(options, lifetime) {
       return states.join('\n')
     },
     // Issue 761, round 17: before a kept answer is checked, mirrored copies due to be read again (historyFiles `due`)
-    // are refreshed through the runtime, as the page build would have (one refresh per agent at a time; others wait
-    // for it). A copy that changed is renamed in, so the page is built again; the same bytes keep the copy.
-    historyRefresh: (agent, bytes) => {
+    // are refreshed through the runtime, as the page build would have (one refresh per page at a time; a second read
+    // of the same page waits for it). A copy that changed is renamed in, so the page is built again; the same bytes keep the copy.
+    historyRefresh: (agent, bytes, key = '') => {
       const media = routedAgentMedia(agent)
       if (!media?.mirror) return Promise.resolve()
-      if (mirrorRefreshing.has(agent.id)) return mirrorRefreshing.get(agent.id)
+      // Keyed by page (Codex review): another chat's refresh in flight covers only that chat's files.
+      const flight = `${agent.id}\n${key}`
+      if (mirrorRefreshing.has(flight)) return mirrorRefreshing.get(flight)
       const work = (async () => {
         mkdirSync(media.mirror, { recursive: true, mode: 0o700 })
         await mirrorRoutedAgentMedia(projectWizardFileMarkers(bytes, true), agent, media)
-      })().catch(() => undefined).finally(() => mirrorRefreshing.delete(agent.id))
-      mirrorRefreshing.set(agent.id, work)
+      })().catch(() => undefined).finally(() => mirrorRefreshing.delete(flight))
+      mirrorRefreshing.set(flight, work)
       return work
     },
     // Issue 631: a turn to the private default agent. The owner's turn brings a thread

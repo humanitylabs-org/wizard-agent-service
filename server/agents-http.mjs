@@ -969,7 +969,7 @@ export async function proxyToAgent(ctx, { agent, method, upstreamPath, searchPar
     // Issue 761, round 17: copies of the agent's files due to be read through the runtime again are refreshed first
     // (as the page build would), then named as they are now: a rewritten file builds the page again on this read.
     if (due && historyFiles !== null && ctx.historyRefresh) {
-      await ctx.historyRefresh(agent, historyPage)
+      await ctx.historyRefresh(agent, historyPage, historyAsk.key)
       try { historyFiles = ctx.historyFiles(agent, historyPage) } catch { historyFiles = null }
     }
     historyAsk.extra = JSON.stringify([agent, ctx.historyExtra?.(agent.id, sessionIdFromPath(upstreamPath)) ?? '', historyFiles])
