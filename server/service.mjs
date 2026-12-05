@@ -1,6 +1,6 @@
 import { createSpeedMeter, trackWork } from './speed-meter.mjs'
 import { BUFFERED_BODY, createClientStormGuard, replay as replayStormResult } from './client-storm.mjs'
-import { accessSync, appendFileSync, closeSync, constants as fsConstants, copyFileSync, createReadStream, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { accessSync, appendFileSync, closeSync, constants as fsConstants, copyFileSync, createReadStream, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import { createServer, request as httpRequest } from 'node:http'
 import { servePhoneFeed } from './phone-feed.mjs'
@@ -201,6 +201,9 @@ const AGENT_MEDIA_LINE = /^\s*MEDIA:[ \t]*(\/[^\r\n]+?)\s*$/gm
 const AGENT_IMAGE_REFERENCE_LINE = /^\s*@image:(?:`([^`\r\n]+)`|"([^"\r\n]+)"|'([^'\r\n]+)'|([^\r\n]+))\s*$/gm
 const AGENT_ARTIFACT_ID = /^[0-9a-f]{32}$/
 const ROUTED_MIRROR_FRESH_MS = 20_000
+// Issue 761, round 17: how many files a routed history page may name before its answer is no longer kept (was 200; a
+// long chat's tool output names many paths, and checking them costs far less than building the page again).
+const HISTORY_FILES_MAX = 1000
 const SESSION_LIST_PREVIEW_LIMIT = 48
 const CANONICAL_SESSION_LIMIT = 2_000
 const CANONICAL_SESSION_CACHE_MS = 30_000
@@ -3517,6 +3520,8 @@ function buildWizardServer(options, lifetime) {
   const routedReadableRoots = (agent) => agentReadablePaths(agent, join(agents.agentsDir, agent.id, 'home')).map(entry => entry.root)
   // Sandboxed homes are unreadable to this service: copy each named file out through the runtime, as the agent's uid.
   const mirrorMisses = new Map()
+  // Issue 761, round 17: the refresh of an agent's mirrored copies in flight for a kept history answer (agentCtx.historyRefresh).
+  const mirrorRefreshing = new Map()
   const mirrorRoutedAgentMedia = async (result, agent, media) => {
     if (!media?.mirror || !agentRuntime?.fetch || agent.permissions?.files === 'none') return
     try { accessSync(media.home, fsConstants.R_OK | fsConstants.X_OK); return } catch { /* sandboxed */ }
@@ -3539,6 +3544,11 @@ function buildWizardServer(options, lifetime) {
         const got = await agentRuntime.fetch(agent.id, { path })
         const bytes = Buffer.from(String(got?.data_base64 ?? ''), 'base64')
         if (!got?.verified || !bytes.length || bytes.length !== got.bytes || createHash('sha256').update(bytes).digest('hex') !== got.sha256) throw new Error('changed')
+        // Issue 761, round 17: the same bytes as the copy already here keep that copy (only its time moves), so an open
+        // chat's kept answer, which names the copy by size and inode, stays valid.
+        let same = false
+        try { same = statSync(target).size === bytes.length && createHash('sha256').update(readFileSync(target)).digest('hex') === got.sha256 } catch { same = false }
+        if (same) { const at = new Date(); utimesSync(target, at, at); continue }
         mkdirSync(dirname(target), { recursive: true, mode: 0o700 })
         const temporary = `${target}.${randomUUID()}.tmp`
         writeFileSync(temporary, bytes, { mode: 0o600 })
@@ -3844,14 +3854,18 @@ function buildWizardServer(options, lifetime) {
     // Issue 761, round 16: a routed agent's open-chat history answers (agents-http.mjs proxyToAgent), kept like the main
     // agent's while the agent's page and everything named here are unchanged.
     historyMemo: options.historyMemo === false ? null : createHistoryMemo({ stats: routedHistoryMemoStats }),
+    historyMemoStats: routedHistoryMemoStats,
     historyExtra: (agentId, sessionId) => {
       const sweep = agentInboxOn() && sessionId ? agentInbox.latestSweep({ thread: sessionId, agent: agentId }) : null
       return JSON.stringify([trackerFor(agentId), agentInboxOn(), sweep ? agentInbox.sweepView(sweep) : null, inboxTrustedRoots])
     },
     // The files a routed history page names in the agent's home, as projectAgentHistory will find them: each one's size
-    // and time (the agent's own copy when the Service can read its home, else the Service's mirror of it). null when a
-    // mirrored copy is due to be read through the runtime again (mirrorRoutedAgentMedia), so the page is built again.
-    historyFiles: (agent, bytes) => {
+    // and time (the agent's own copy when the Service can read its home, else the Service's mirror of it).
+    // Issue 761, round 17: a mirrored copy due to be read through the runtime again no longer returns null (which
+    // rebuilt the page on every read, uncounted, for as long as the copy stayed old: forever once the agent deleted the
+    // file). The copy is named by its size and inode (a refresh that changes it renames a new file in; one that brings
+    // the same bytes keeps it), and `due()` tells the caller to refresh the copies first (historyRefresh).
+    historyFiles: (agent, bytes, due = () => {}) => {
       const media = routedAgentMedia(agent)
       if (!media) return ''
       const roots = [media.containerRoot, media.home].filter(root => typeof root === 'string' && root.length > 1)
@@ -3867,22 +3881,40 @@ function buildWizardServer(options, lifetime) {
         for (const pattern of [`${at}(?:/${HISTORY_FILE_PATH_TAIL})?`, String.raw`MEDIA:[ \t]*(${at}(?:/[^"\\]*)?)`, String.raw`\x60(${at}(?:/[^\x60"\\]*)?)\x60`]) {
           for (const match of text.matchAll(new RegExp(pattern, 'g'))) {
             named.add((match[1] ?? match[0]).trim().replace(/[.:!?]+$/u, ''))
-            if (named.size > 200) return null
+            if (named.size > HISTORY_FILES_MAX) return null
           }
         }
       }
       const states = []
+      // A copy the runtime just failed to give (mirrorMisses: gone from the agent) is not asked for again for a minute.
+      const retryDue = path => Boolean(agentRuntime?.fetch) && agent.permissions?.files !== 'none' && Date.now() - (mirrorMisses.get(`${agent.id}\0${path}`) ?? 0) >= 60_000
       for (const path of [...named].sort()) {
         const relative = media.containerRoot && insideRoot(path, media.containerRoot) ? path.slice(media.containerRoot.length + 1)
           : insideRoot(path, media.home) ? path.slice(media.home.length + 1) : ''
         const target = readable || !media.mirror ? resolve(media.home, relative) : resolve(media.mirror, relative)
         try {
           const st = statSync(target)
-          if (!readable && media.mirror && st.isFile() && Date.now() - st.mtimeMs >= ROUTED_MIRROR_FRESH_MS) return null
-          states.push(`${path}\0${st.size}:${st.mtimeMs}:${st.ino}`)
-        } catch { states.push(`${path}\0-`) }
+          if (!readable && media.mirror) {
+            if (st.isFile() && Date.now() - st.mtimeMs >= ROUTED_MIRROR_FRESH_MS && retryDue(path)) due()
+            states.push(`${path}\0${st.size}:${st.ino}`)
+          } else states.push(`${path}\0${st.size}:${st.mtimeMs}:${st.ino}`)
+        } catch { if (!readable && media.mirror && retryDue(path)) due(); states.push(`${path}\0-`) }
       }
       return states.join('\n')
+    },
+    // Issue 761, round 17: before a kept answer is checked, mirrored copies due to be read again (historyFiles `due`)
+    // are refreshed through the runtime, as the page build would have (one refresh per agent at a time; others wait
+    // for it). A copy that changed is renamed in, so the page is built again; the same bytes keep the copy.
+    historyRefresh: (agent, bytes) => {
+      const media = routedAgentMedia(agent)
+      if (!media?.mirror) return Promise.resolve()
+      if (mirrorRefreshing.has(agent.id)) return mirrorRefreshing.get(agent.id)
+      const work = (async () => {
+        mkdirSync(media.mirror, { recursive: true, mode: 0o700 })
+        await mirrorRoutedAgentMedia(projectWizardFileMarkers(bytes, true), agent, media)
+      })().catch(() => undefined).finally(() => mirrorRefreshing.delete(agent.id))
+      mirrorRefreshing.set(agent.id, work)
+      return work
     },
     // Issue 631: a turn to the private default agent. The owner's turn brings a thread
     // his Send to inbox hid back into Chats; "signal sweep" (typed, or a scheduled sweep) posts the card into that
@@ -10153,6 +10185,9 @@ function buildWizardServer(options, lifetime) {
         const operator = proxyPrefix === OPERATOR_PROXY_PREFIX
         if (requireAccess && !(!operator && internalCall(request)) && !await accessVerified(request, accessVerifier)) { sendJson(response, 403, { error: 'access_required' }); return }
         let upstreamPath = url.pathname.slice(proxyPrefix.length) || '/'
+        // Issue 761, round 17: every history read that reaches the proxy, on any agent (the memo counters split it up).
+        const historyRead = request.method === 'GET' && /^\/api\/sessions\/[^/]+\/messages$/.test(upstreamPath)
+        if (historyRead) historyMemoStats.reads++
         if (request.method === 'DELETE' && principalOf(request).kind !== 'owner') { sendJson(response, 403, { error: 'owner_required' }); return }
         // Agent routing: a request naming another agent, or a thread pinned to one, never reaches this Hermes.
         let agentResolution = null
@@ -10465,6 +10500,7 @@ function buildWizardServer(options, lifetime) {
         const historyAsk = historyMemo && !operator && !queuedProxyRecord && request.method === 'GET' && url.searchParams.get('view') === 'wizard'
           && /^\/api\/sessions\/[^/]+\/messages$/.test(upstreamPath) && (!runQueue || typeof runQueue.changeMark === 'function')
           ? historyMemoAsk(upstreamPath, url.searchParams, trustedPaths) : null
+        if (historyRead && !historyAsk) historyMemoStats.plain++
         const unchangedHistory = historyAsk ? historyMemo.peek(historyAsk.key, historyAsk) : null
         if (unchangedHistory) {
           if (agents) agents.observeSessions(MAIN_AGENT_ID, [historyAsk.thread])
@@ -10740,6 +10776,7 @@ function buildWizardServer(options, lifetime) {
         // instead of running every history projection below over the whole page once more.
         const keptHistory = historyAsk && upstream.ok && responseStatus === 200 && contentType.includes('application/json')
           ? historyMemo.get(historyAsk.key, result, historyAsk) : null
+        if (historyAsk && !(upstream.ok && responseStatus === 200 && contentType.includes('application/json'))) historyMemoStats.skipped++
         if (keptHistory) {
           if (etagMatches(request, keptHistory.etag)) { response.writeHead(304, { ...responseHeaders, ETag: keptHistory.etag }); response.end() }
           else { response.writeHead(200, { ...responseHeaders, ETag: keptHistory.etag, 'Content-Length': keptHistory.body.length }); response.end(keptHistory.body) }
