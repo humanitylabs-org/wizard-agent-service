@@ -964,8 +964,22 @@ export async function proxyToAgent(ctx, { agent, method, upstreamPath, searchPar
   const historyPage = historyAsk && upstream.status === 200 && contentType.includes('application/json') ? result : null
   let historyFiles = ''
   if (historyPage) {
-    try { historyFiles = ctx.historyFiles ? ctx.historyFiles(agent, historyPage) : '' } catch { historyFiles = null }
+    let due = false
+    try { historyFiles = ctx.historyFiles ? ctx.historyFiles(agent, historyPage, () => { due = true }) : '' } catch { historyFiles = null }
+    // Issue 761, round 17: copies of the agent's files due to be read through the runtime again are refreshed first
+    // (as the page build would), then named as they are now: a rewritten file builds the page again on this read.
+    if (due && historyFiles !== null && ctx.historyRefresh) {
+      await ctx.historyRefresh(agent, historyPage, historyAsk.key)
+      try { historyFiles = ctx.historyFiles(agent, historyPage) } catch { historyFiles = null }
+    }
     historyAsk.extra = JSON.stringify([agent, ctx.historyExtra?.(agent.id, sessionIdFromPath(upstreamPath)) ?? '', historyFiles])
+  }
+  // Issue 761, round 17: a history read the memo does not cover is counted too, so a box's /wizard/list-cache names it
+  // (`plain`: no view=wizard; `skipped`: the page was not a 200 JSON answer, or named too many files to check).
+  const historyStats = ctx.historyMemoStats
+  if (historyStats && method === 'GET' && /^\/api\/sessions\/[^/]+\/messages$/u.test(upstreamPath)) {
+    if (!historyAsk) historyStats.plain++
+    else if (!historyPage || historyFiles === null) historyStats.skipped++
   }
   const keptHistory = historyPage && historyFiles !== null ? ctx.historyMemo.get(historyAsk.key, historyPage, historyAsk) : null
   if (keptHistory) {
