@@ -7,6 +7,8 @@ import { createListEvidenceReader } from './list-evidence.mjs'
 export function createListEvidenceLane({ hermesStatePath, enabled = true, log = console.log, label = 'evidence',
   workerUrl = new URL('./list-evidence-worker.mjs', import.meta.url), timeoutMs = 120_000 } = {}) {
   let worker, failed = false, closed = false, sequence = 0, fallback
+  // The worker thread's own CPU so far (ms), as of its last reply (issue 761, round 21): the speed windows' split.
+  let workerCpuMs = 0
   const pending = new Map()
   const stats = { reads: 0, worker_reads: 0, fallbacks: 0, last_ms: 0, last_main_ms: 0, max_main_ms: 0 }
   // Reads per kind ('truth' is the list evidence itself), for /wizard/list-cache.
@@ -25,7 +27,8 @@ export function createListEvidenceLane({ hermesStatePath, enabled = true, log = 
       worker = new Worker(workerUrl, { workerData: { hermesStatePath } })
       worker.on('error', fail)
       worker.on('exit', () => { if (!closed) fail() })
-      worker.on('message', ({ id, value, error }) => {
+      worker.on('message', ({ id, value, error, cpu_ms: cpuMs }) => {
+        if (Number.isFinite(cpuMs)) workerCpuMs = cpuMs
         const entry = pending.get(id)
         if (!entry) return
         if (error) { fail(); return }
@@ -36,7 +39,8 @@ export function createListEvidenceLane({ hermesStatePath, enabled = true, log = 
     } catch { fail() }
   }
   return {
-    stats: () => ({ ...stats, kinds: { ...kinds }, pending: pending.size, failed }),
+    stats: () => ({ ...stats, kinds: { ...kinds }, pending: pending.size, failed, worker_cpu_ms: Math.round(workerCpuMs) }),
+    cpuMs: () => workerCpuMs,
     async read(input) {
       if (closed) throw new Error('list evidence lane closed')
       const started = performance.now()

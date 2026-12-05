@@ -4483,9 +4483,25 @@ function buildWizardServer(options, lifetime) {
     }).catch(error => console.warn(`[result-reader] run not filed: ${error?.message || error}`)))
     return true
   }
+  // Issue 761, round 21: every later read of a finished run (a helper polling ~66 a minute) came through here and
+  // re-ranked the attention list again, each re-rank a full Chats list rebuild. A run now re-ranks once per state.
+  const triagePokedRuns = new Set()
+  const TRIAGE_POKED_KEEP = 2000
+  let triagePokes = 0
   const inboxNoteRun = (agent, sessionId, run, runId = '') => {
     // Attention triage (issue 771): a finished run re-ranks the list (and may interrupt) right away, not on the next tick.
-    if (typeof sessionId === 'string' && sessionId && TERMINAL_RUN_STATUSES.has(String(run?.status ?? ''))) attentionTriage?.poke()
+    if (typeof sessionId === 'string' && sessionId && TERMINAL_RUN_STATUSES.has(String(run?.status ?? ''))) {
+      const id = String(runId || run?.run_id || run?.id || '')
+      const key = id ? `${agent || MAIN_AGENT_ID}\n${sessionId}\n${id}\n${run.status}` : ''
+      if (!key || !triagePokedRuns.has(key)) {
+        if (key) {
+          triagePokedRuns.add(key)
+          if (triagePokedRuns.size > TRIAGE_POKED_KEEP) triagePokedRuns.delete(triagePokedRuns.values().next().value)
+        }
+        if (attentionTriage?.on?.()) triagePokes++
+        attentionTriage?.poke()
+      }
+    }
     if (typeof sessionId !== 'string' || !sessionId || !run || !agentInboxOn()) return
     sentNoteRun(agent, sessionId, run, runId)
     try {
@@ -6932,6 +6948,7 @@ function buildWizardServer(options, lifetime) {
       try { return `${hermes}|${runQueue?.listRevision() ?? ''}|${readWizardAssistantRevision(inboxDbPath) ?? ''}|${canonicalSessionCache.generation ?? 0}|${readSupervisorWaitRevision(options.supervisorStatePath)}` } catch { return null }
     }
     let heavyStampsKept = { rows: null, stamps: null }
+    let buildMsTotal = 0
     // Threads that must be re-projected on this build. reset=true: the change set is unknown.
     const hotIds = async () => {
       const nowSeconds = Date.now() / 1000
@@ -6990,6 +7007,7 @@ function buildWizardServer(options, lifetime) {
       const result = await projector.project({ sessions: all, hot, warm, stamps, epoch: 'direct', headContext: headContext(), reuseHead,
         projectBatch: (batch, first, offset) => projectBatch(batch, first, offset, !reuseHead), projectHeadExtras })
       messageMark = mark
+      buildMsTotal += performance.now() - started
       Object.assign(stats, { builds: stats.builds + 1, last_build_ms: Math.round(performance.now() - started),
         head_ms: Math.round(result.head_ms), hot_ms: Math.round(result.hot_ms), head_reused: result.head_reused, head_projected: result.head_projected, head_blocked: result.head_blocked, head_extras: result.head_extras,
         last_projected: result.projected, last_cached: result.cached, last_hot: hot.size, last_warm: warm.size })
@@ -7032,6 +7050,7 @@ function buildWizardServer(options, lifetime) {
       mode: () => (disabled ? 'off' : configured),
       touch: () => { localRevision++ },
       stats: () => ({ ...stats, cache_rows: projector.size(), snapshot_age_ms: snapshot.age(), evidence: listEvidenceLane.stats(), projection_slices: { ...projectionSlices } }),
+      buildCounts: () => ({ builds: stats.builds, build_ms: buildMsTotal }),
       check,
       searchSnapshot: async () => {
         const cached = snapshot.peek()
@@ -7927,7 +7946,10 @@ function buildWizardServer(options, lifetime) {
   })
   lifetime.own(() => incognito.close(), () => incognito.close())
   const standardRetrievalRate = new Map()
-  const speedMeter = createSpeedMeter({ stallProfile: options.stallProfile === true, ...(Number.isInteger(options.stallProfileEvery) && options.stallProfileEvery >= 1 ? { profileEvery: options.stallProfileEvery } : {}) })
+  const speedMeter = createSpeedMeter({ stallProfile: options.stallProfile === true, ...(Number.isInteger(options.stallProfileEvery) && options.stallProfileEvery >= 1 ? { profileEvery: options.stallProfileEvery } : {}),
+    // Issue 761, round 21: the list worker threads' own CPU, and how many Chats list builds (and re-rank pokes) ran.
+    cpuParts: () => ({ list_worker: listEvidenceLane.cpuMs(), state_worker: hermesStateLane.cpuMs() }),
+    counters: () => ({ list_builds: listCache.buildCounts().builds, list_build_ms: listCache.buildCounts().build_ms, triage_pokes: triagePokes }) })
   lifetime.own(() => speedMeter.close(), () => speedMeter.close())
   // One looping device only slows itself (issue 513): identical writes share a result, the rest are capped per device + route.
   const clientStorm = createClientStormGuard(options.clientStorm ?? {})

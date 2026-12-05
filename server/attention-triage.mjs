@@ -20,6 +20,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { normalizeFull } from './session-list-view.mjs'
 import { archiveCandidate } from './session-list-window.mjs'
+import { trackWork } from './speed-meter.mjs'
 
 export const ATTENTION_TRIAGE_SWITCH = 'wizard/attention-triage'
 export const TOP_SIZE = 3
@@ -416,7 +417,7 @@ export function createAttentionTriage(options = {}) {
     if (busy) { busy.again = true; return busy.promise }
     const run = { again: false }
     run.promise = (async () => {
-      try { return await step() } catch (error) { log(`step failed: ${error?.message || error}`); return { ran: false, error: true } }
+      try { return await trackWork('attention-triage tick', () => step()) } catch (error) { log(`step failed: ${error?.message || error}`); return { ran: false, error: true } }
       finally { busy = null; if (run.again) void tick() }
     })()
     busy = run
