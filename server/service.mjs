@@ -10499,10 +10499,14 @@ function buildWizardServer(options, lifetime) {
         // Issue 761, round 4: an open chat is re-read every few seconds by each open window. What this answer is built from
         // (the thread's queue turns, switches, the sweep card, and the thread's rows in Hermes' state.db) is checked here;
         // when none of it moved, the kept answer is sent without asking Hermes for the page again (304 to its ETag).
-        const historyAsk = historyMemo && !operator && !queuedProxyRecord && request.method === 'GET' && url.searchParams.get('view') === 'wizard'
+        // Round 20: any history read is kept the same way, not only view=wizard (the key is the whole query, so each
+        // view keeps its own answer). On the live box ~61 reads a minute came without it (a meeting helper polling the
+        // chat it asked in, ?limit=200&order=latest), and each one fetched and projected the page again.
+        const historyAsk = historyMemo && !operator && !queuedProxyRecord && request.method === 'GET'
           && /^\/api\/sessions\/[^/]+\/messages$/.test(upstreamPath) && (!runQueue || typeof runQueue.changeMark === 'function')
           ? historyMemoAsk(upstreamPath, url.searchParams, trustedPaths) : null
         if (historyRead && !historyAsk) historyMemoStats.plain++
+        if (historyAsk && url.searchParams.get('view') !== 'wizard') historyMemoStats.bare++
         const unchangedHistory = historyAsk ? historyMemo.peek(historyAsk.key, historyAsk) : null
         if (unchangedHistory) {
           if (agents) agents.observeSessions(MAIN_AGENT_ID, [historyAsk.thread])

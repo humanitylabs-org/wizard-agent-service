@@ -926,8 +926,11 @@ export async function proxyToAgent(ctx, { agent, method, upstreamPath, searchPar
   // answer is sent again (304 to its ETag), for at most a minute. A page that names files in the agent's home also
   // names their state (`historyFiles`), and is built again whenever a sandboxed copy is due to be read again, so a file
   // the agent rewrote shows as before.
-  const historyAsk = ctx.historyMemo && method === 'GET' && searchParams.get('view') === 'wizard' && /^\/api\/sessions\/[^/]+\/messages$/u.test(upstreamPath)
+  // Round 20: any history read is kept, not only view=wizard (the key is the whole query, so each view keeps its own
+  // answer): a helper app polling a chat without the view rebuilt the page on every read.
+  const historyAsk = ctx.historyMemo && method === 'GET' && /^\/api\/sessions\/[^/]+\/messages$/u.test(upstreamPath)
     ? { key: `${agent.id}\n${upstreamPath}?${searchParams}`, extra: '' } : null
+  if (historyAsk && searchParams.get('view') !== 'wizard' && ctx.historyMemoStats) ctx.historyMemoStats.bare++
   const controller = new AbortController()
   request.once('aborted', () => controller.abort())
   response.once('close', () => { if (!response.writableEnded) controller.abort() })
