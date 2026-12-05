@@ -1015,6 +1015,39 @@ const sameOwnerTurn = (p, text) => Boolean(text) && ((p.input && sameTurnText(p.
   || (p.shot && (sameTurnText(p.shot, text) || squashSpace(p.shot) === squashSpace(text)))
   || (p.fold && (sameTurnText(p.fold, text) || squashSpace(p.fold) === squashSpace(text)))
   || (p.foldShot && (sameTurnText(p.foldShot, text) || squashSpace(p.foldShot) === squashSpace(text))))
+// What owner-turn matching reads from one queued send: its words (and screenshot-marked form) and those of the turn it
+// carried. Issue 761, round 9: the queue hands out the same read-only record object while its row is unchanged, so
+// the parse is kept per record (and its body strings). Before, every Chats list build re-parsed every saved request of
+// each listed thread: ~20 ms a build for a scheduled chat with 30,000 runs, whose first post is decided again after
+// each new report.
+const ownerRecordTexts = new WeakMap()
+function ownerRecordText(record, screenshots) {
+  const cacheable = record !== null && typeof record === 'object'
+  const kept = cacheable ? ownerRecordTexts.get(record)?.[screenshots ? 1 : 0] : null
+  if (kept && kept.body === record.body && kept.foldBody === record.foldBody) return kept
+  let body = null
+  try { body = JSON.parse(String(record?.body ?? '{}')) } catch { /* unreadable body */ }
+  const input = visibleInputText(body?.input).trim()
+  // Only set when the input carries an image, so text-only turns match exactly as before.
+  const marked = screenshots && Array.isArray(body?.input) ? screenshotInputText(body.input).trim() : ''
+  const shot = marked.includes(DURABLE_SCREENSHOT_MARKER) && marked !== input ? marked : ''
+  let fold = '', foldShot = ''
+  if (record?.foldBody) {
+    let sent = null
+    try { sent = JSON.parse(String(record.foldBody)) } catch { /* unreadable body */ }
+    fold = visibleInputText(sent?.input).trim()
+    const foldMarked = screenshots && Array.isArray(sent?.input) ? screenshotInputText(sent.input).trim() : ''
+    foldShot = foldMarked.includes(DURABLE_SCREENSHOT_MARKER) && foldMarked !== fold ? foldMarked : ''
+  }
+  const value = { body: record?.body, foldBody: record?.foldBody, input, shot, fold, foldShot,
+    listShaped: Array.isArray(body?.input), plainInput: typeof body?.input === 'string', recovery: Boolean(body?._wizard_background_recovery) }
+  if (cacheable) {
+    const both = ownerRecordTexts.get(record) ?? [null, null]
+    both[screenshots ? 1 : 0] = value
+    ownerRecordTexts.set(record, both)
+  }
+  return value
+}
 export function restoreOwnerTurns(result, runQueue, sessionId, rowMeta = null, { ownerText = false, screenshots = false, foldedOnly = false } = {}) {
   if (!runQueue || typeof sessionId !== 'string' || !sessionId) return result
   let records
@@ -1026,32 +1059,18 @@ export function restoreOwnerTurns(result, runQueue, sessionId, rowMeta = null, {
   // the thread shows it as the messages the owner sent, each in its own bubble: carrier id -> its folded messages.
   const folded = new Map()
   for (const record of Array.isArray(records) ? records : []) {
-    let body = null
-    try { body = JSON.parse(String(record?.body ?? '{}')) } catch { /* unreadable body */ }
-    const input = visibleInputText(body?.input).trim()
-    // Only set when the input carries an image, so text-only turns match exactly as before.
-    const marked = screenshots && Array.isArray(body?.input) ? screenshotInputText(body.input).trim() : ''
-    const shot = marked.includes(DURABLE_SCREENSHOT_MARKER) && marked !== input ? marked : ''
+    const { input, shot, fold, foldShot, listShaped, plainInput, recovery } = ownerRecordText(record, screenshots)
     if (record?.mergedInto) {
       if (!folded.has(record.mergedInto)) folded.set(record.mergedInto, [])
       if (input || shot) folded.get(record.mergedInto).push({ input, shot, status: String(record?.status ?? ''), publicRunId: String(record?.publicRunId ?? '') })
       continue
-    }
-    let fold = '', foldShot = ''
-    if (record?.foldBody) {
-      let sent = null
-      try { sent = JSON.parse(String(record.foldBody)) } catch { /* unreadable body */ }
-      fold = visibleInputText(sent?.input).trim()
-      const foldMarked = screenshots && Array.isArray(sent?.input) ? screenshotInputText(sent.input).trim() : ''
-      foldShot = foldMarked.includes(DURABLE_SCREENSHOT_MARKER) && foldMarked !== fold ? foldMarked : ''
     }
     const at = Number(record?.payload?.created_at ?? record?.createdAt)
     const id = typeof record?.payload?.admission_id === 'string' ? record.payload.admission_id : ''
     const run = typeof record?.upstreamRunId === 'string' ? record.upstreamRunId : ''
     // The owner's app sends list-shaped input (or a plain sentence typed in older builds); every machine message
     // (follow-through, heavy, scheduler, reporter) is a bracketed string and never an owner turn.
-    const listShaped = Array.isArray(body?.input)
-    const owner = !body?._wizard_background_recovery && !serviceWrittenSend(record) && Boolean(input || shot) && (listShaped || typeof body?.input === 'string') && !MACHINE_INPUT.test(input)
+    const owner = !recovery && !serviceWrittenSend(record) && Boolean(input || shot) && (listShaped || plainInput) && !MACHINE_INPUT.test(input)
     if (serviceWrittenSend(record) && Number.isFinite(at)) serviceSends.push({ input, shot, at, id, run })
     if ((input || shot || id) && owner && Number.isFinite(at)) pending.push({ input, shot, fold, foldShot, at, id, run, owner, listShaped, status: String(record?.status ?? ''), publicRunId: String(record?.publicRunId ?? ''), chain: String(record?.retrySourceId || record?.publicRunId || ''), sentAt: Number(record?.retryOrderAt) || at, used: false })
   }
