@@ -24,7 +24,9 @@ import { createHash } from 'node:crypto'
 export const HISTORY_MEMO_TTL_MS = 60_000
 // Issue 761, round 7: the shell's re-read pace for a chat with any unfinished status.
 export const HISTORY_LIVE_PEEK_MS = 15_000
-export const historyMemoStats = { hits: 0, misses: 0, unchanged: 0 }
+// mark_walks / marks_kept (round 14): how often service.mjs walked a thread's state.db rows for its mark, and how often
+// it reused the walk because state.db had no new commit since.
+export const historyMemoStats = { hits: 0, misses: 0, unchanged: 0, mark_walks: 0, marks_kept: 0 }
 
 const digest = (bytes) => createHash('sha256').update(bytes).digest('base64url')
 const turnsSignature = (turns) => JSON.stringify((Array.isArray(turns) ? turns : []).map((turn) => [turn?.publicRunId, turn?.status, turn?.terminalAt ?? null,

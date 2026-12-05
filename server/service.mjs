@@ -4299,19 +4299,42 @@ function buildWizardServer(options, lifetime) {
     historyMarkSql.set(db, sql)
     return sql
   }
+  // Issue 761, round 14: the shell reads a long chat in pages of 500, oldest first (wizard-ux live.js messages()), so
+  // one re-read of a 2,000-row chat asks for this mark four times within a few milliseconds, and each time SQLite walked
+  // every row of the chat and its compression children again. The rows' part of the mark is kept per thread while no
+  // other connection has committed to state.db since (PRAGMA data_version moves on every commit Hermes makes), so it
+  // is exactly what a fresh walk would give. The lease part is read every time (it ends by the clock, not by a write).
+  const historyMarkKept = new WeakMap()
   const historyThreadMark = (sessionId) => {
     const none = { mark: '', live: false }
     const db = historyStateDb?.get()
     if (!db) return none
     try {
-      const sql = historyMarkQueries(db)
-      const row = preparedRead(db, sql.own).get(sessionId)
-      if (!row) return none
-      const children = sql.children ? preparedRead(db, sql.children).get(sessionId) : null
+      let rows = null
+      let kept = historyMarkKept.get(db)
+      let version = null
+      try { version = preparedRead(db, 'PRAGMA data_version').get()?.data_version ?? null } catch { version = null }
+      if (version != null) {
+        if (!kept || kept.version !== version) { kept = { version, marks: new Map() }; historyMarkKept.set(db, kept) }
+        rows = kept.marks.get(sessionId) ?? null
+        if (rows) historyMemoStats.marks_kept++
+      }
+      if (!rows) {
+        historyMemoStats.mark_walks++
+        const sql = historyMarkQueries(db)
+        const row = preparedRead(db, sql.own).get(sessionId)
+        if (!row) return none
+        const children = sql.children ? preparedRead(db, sql.children).get(sessionId) : null
+        rows = [...Object.values(row), ...(children ? Object.values(children) : [])]
+        if (version != null) {
+          kept.marks.set(sessionId, rows)
+          while (kept.marks.size > 64) kept.marks.delete(kept.marks.keys().next().value)
+        }
+      }
       // Hermes running a turn in this thread (from any surface).
       let live = false
       try { live = Boolean(preparedRead(db, 'SELECT 1 FROM session_turn_leases WHERE conversation_id = ? AND expires_at > ? LIMIT 1').get(sessionId, Date.now() / 1000)) } catch { /* no lease table */ }
-      return { mark: JSON.stringify([...Object.values(row), ...(children ? Object.values(children) : []), live]), live }
+      return { mark: JSON.stringify([...rows, live]), live }
     } catch { return none }
   }
   const historyMemoAsk = (upstreamPath, searchParams, trustedPaths) => {
