@@ -67,3 +67,28 @@ test('the same chat id under another path or agent is never answered from anothe
     assert.deepEqual(await rows(20), Array.from({ length: 10 }, (_, i) => `Synthetic page row ${i + 20}`))
   }
 })
+
+test('a file the page names in the agent home, also with spaces in its name, rebuilds the page when it changes', { timeout: 60000 }, async (t) => {
+  const { writeFileSync, mkdirSync } = await import('node:fs')
+  const { join } = await import('node:path')
+  const s = await scene('container')
+  t.after(() => s.close())
+  const id = 'wizard_round16_files'
+  assert.equal((await s.request('/api/sessions', post({ id, source: 'wizard-mobile' }))).status, 201)
+  mkdirSync(join(s.agentHome, 'cache', 'documents'), { recursive: true })
+  const file = join(s.agentHome, 'cache', 'documents', 'my report.md')
+  writeFileSync(file, '# Synthetic report\n')
+  const at = Math.floor(Date.now() / 1000) - 600
+  s.sessions.get(id).messages.push({ id: 'f-1', role: 'user', content: 'Synthetic send the report', timestamp: at },
+    { id: 'f-2', role: 'assistant', content: 'Synthetic report ready.\n\nMEDIA:/opt/data/cache/documents/my report.md', timestamp: at + 1 })
+  const path = `/api/sessions/${id}/messages?order=oldest&limit=500&offset=0&include_compacted=true&view=wizard`
+  const read = async () => { const r = await s.request(path); assert.equal(r.status, 200); return r.text() }
+  const first = await read()
+  const hits = routedHistoryMemoStats.hits
+  assert.equal(await read(), first)
+  assert.equal(routedHistoryMemoStats.hits - hits, 1, 'an unchanged page with a file is served from the memo')
+  writeFileSync(file, '# Synthetic report, rewritten by the agent\n')
+  const misses = routedHistoryMemoStats.misses
+  await read()
+  assert.equal(routedHistoryMemoStats.misses - misses, 1, 'the rewritten file rebuilds the page')
+})

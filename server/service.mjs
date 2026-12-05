@@ -3861,9 +3861,14 @@ function buildWizardServer(options, lifetime) {
       try { accessSync(media.home, fsConstants.R_OK | fsConstants.X_OK) } catch { readable = false }
       const named = new Set()
       for (const root of roots) {
-        for (const match of text.matchAll(new RegExp(`${escapeRegExp(root)}(?:/${HISTORY_FILE_PATH_TAIL})?`, 'g'))) {
-          named.add(match[0].replace(/[.:!?]+$/u, ''))
-          if (named.size > 200) return null
+        const at = escapeRegExp(root)
+        // A bare path ends at a space; a MEDIA line and a path in backticks may hold spaces (`MEDIA:/opt/data/my report.pdf`),
+        // so those are taken whole too. Naming more than the projection uses only adds a fingerprint.
+        for (const pattern of [`${at}(?:/${HISTORY_FILE_PATH_TAIL})?`, String.raw`MEDIA:[ \t]*(${at}(?:/[^"\\]*)?)`, String.raw`\x60(${at}(?:/[^\x60"\\]*)?)\x60`]) {
+          for (const match of text.matchAll(new RegExp(pattern, 'g'))) {
+            named.add((match[1] ?? match[0]).trim().replace(/[.:!?]+$/u, ''))
+            if (named.size > 200) return null
+          }
         }
       }
       const states = []
