@@ -112,6 +112,20 @@ export const serverChecks = {
     assert.equal((await s.request('/v1/runs', post({ session_id: id, input: 'Synthetic memo follow-up behind it' }))).status, 202)
     // The main agent's history shows its own waiting turns (routed kinds' history is read as before, without them).
     if (s.kind === 'main') assert.match((await read()).text, /Synthetic memo follow-up behind it/, 'a message waiting behind the running turn shows at once')
+    // Round 20: a history read without view=wizard (a helper app polling the chat) is kept too, on every kind, apart
+    // from the open chat's own answer, and a new message still shows on its next read.
+    const bare = `/api/sessions/${id}/messages?limit=200&order=latest`
+    const readBare = async (headers = {}) => { const r = await s.request(bare, { headers }); return { status: r.status, etag: r.headers.get('etag'), text: await r.text() } }
+    const plain = await readBare()
+    assert.equal(plain.status, 200)
+    assert.ok(plain.etag, `${s.kind}: a plain history read carries an ETag`)
+    assert.equal((await readBare()).text, plain.text, `${s.kind}: an unchanged chat reads the same without the view`)
+    assert.equal((await readBare({ 'If-None-Match': plain.etag })).status, 304)
+    row.messages.push({ id: 'memo-bare-new', role: 'assistant', content: 'Synthetic reply for the plain reader', timestamp: at + 40 })
+    const plainNew = await readBare({ 'If-None-Match': plain.etag })
+    assert.equal(plainNew.status, 200)
+    assert.match(plainNew.text, /Synthetic reply for the plain reader/)
+    assert.match((await read()).text, /Synthetic reply for the plain reader/, `${s.kind}: the open chat shows it too`)
   },
   // Issue 764: who archived a chat. Every archive change through this kind's sessions PATCH names its source (body
   // `source` or the X-Wizard-Archive-Source header, else unknown), `source` never reaches Hermes (it refuses unknown

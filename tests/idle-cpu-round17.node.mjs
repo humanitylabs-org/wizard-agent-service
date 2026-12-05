@@ -110,7 +110,9 @@ test('history reads the memo does not cover are counted, on every kind', { timeo
       const stats = kind === 'main' ? historyMemoStats : routedHistoryMemoStats
       const before = { ...stats }, reads = historyMemoStats.reads
       assert.equal((await s.request(`/api/sessions/${id}/messages`)).status, 200)
-      assert.equal(stats.plain - before.plain, 1, `${kind}: a read without view=wizard is counted as plain`)
+      // Round 20: a read without view=wizard is kept by the memo too now, and counted as bare (not plain).
+      assert.equal(stats.plain - before.plain, 0, `${kind}: a read without view=wizard is no longer left uncovered`)
+      assert.equal(stats.bare - before.bare, 1, `${kind}: a read without view=wizard is counted as bare`)
       assert.equal((await s.request(`/api/sessions/${id}/messages?view=wizard`)).status, 200)
       assert.equal(historyMemoStats.reads - reads, 2, `${kind}: every history read reaching the proxy is counted`)
     } finally { await s.close() }
