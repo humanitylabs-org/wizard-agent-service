@@ -2519,15 +2519,17 @@
       "id": "history-pagination",
       "description": "Load bounded newest/oldest history pages and search an older thread",
       "layer": "server",
-      "how_to_test": "Load bounded newest/oldest history pages and search an older thread; assert no omissions or duplicate boundaries. For each agent kind, render the real chat list: empty Yesterday/Past week sections are absent, populated historical sections remain available.",
+      "how_to_test": "Load bounded newest/oldest history pages and search an older thread; assert no omissions or duplicate boundaries. For each agent kind, render the real chat list: empty Yesterday/Past week sections are absent, populated historical sections remain available. Issue 761 round 15: the shell's re-read of an open chat (WizLive.messages) keeps the pages before the last two for up to 60 s and starts there, in that agent's own scope; it reads the whole chat again when the page it starts on no longer begins with the same row, and every 60 s (wizard-ux tests/history-tail-reread-761.test.mjs, main, host-profile, container and restricted).",
       "source_refs": [
         "server/session-list-window.mjs",
-        "wizard-ux/web/core/chats.js"
+        "wizard-ux/web/core/chats.js",
+        "wizard-ux/web/live.js"
       ],
       "reference_tests": [
         "tests/chats-views.test.ts",
         "tests/ready-thread-speed.node.mjs",
         "wizard-ux/tests/ready-thread-speed.test.mjs",
+        "wizard-ux/tests/history-tail-reread-761.test.mjs",
         "qa/agent-parity/history-sections.mjs"
       ],
       "fixture": "history-pagination",
