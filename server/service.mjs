@@ -148,7 +148,7 @@ import { OwnerDoneStore, openItems as ownerDoneOpenItems } from './owner-done.mj
 import { createPhoneReplyNotes, CHATS_APP, CHAT_REPLY_TAG } from './phone-reply-notes.mjs'
 import { ATTENTION_TRIAGE_SWITCH, createAttentionTriage } from './attention-triage.mjs'
 import { privatePushes, contentFreePing } from './private-edges.mjs'
-import { createHistoryMemo, etagMatches, historyMemoStats } from './history-memo.mjs'
+import { createHistoryMemo, etagMatches, historyMemoStats, routedHistoryMemoStats } from './history-memo.mjs'
 import { createReadOnlySqlite, preparedRead } from './read-only-sqlite.mjs'
 export { readArchivedSessions }
 
@@ -2516,6 +2516,9 @@ const bareInlinePathPattern = (named) => new RegExp(`(?:${named.map(escapeRegExp
 const inlineFileName = (path) => basename(String(path).replace(/\/+$/u, '')).replace(/[\\/\p{Cc}\[\]]/gu, '_').trim().slice(-120) || 'file'
 export const notSentFileLine = (path) => `[file: ${inlineFileName(path)} not sent: ask the agent to send it]`
 const insideRoot = (path, root) => path === root || path.startsWith(`${root}/`)
+// Issue 761, round 16: a path into a routed agent's home as it appears in a history page's JSON bytes (a backslash
+// starts an escape such as \n, so it ends the path too).
+const HISTORY_FILE_PATH_TAIL = String.raw`[^\s"'<>\x60\]\)},;\\]*`
 const inlineNamedRoots = ({ home, containerRoot = '' }) => [...new Set([containerRoot, home].filter(value => typeof value === 'string' && value.length > 1))].sort((a, b) => b.length - a.length)
 const withoutFences = (text) => text.replace(/```[^\n]*\n[\s\S]*?```/g, '')
 
@@ -3838,6 +3841,44 @@ function buildWizardServer(options, lifetime) {
   }
   const agentCtx = agents ? {
     projectSweepCard: (result, agent, sessionId, searchParams) => projectSweepCard(result, agent, sessionId, searchParams),
+    // Issue 761, round 16: a routed agent's open-chat history answers (agents-http.mjs proxyToAgent), kept like the main
+    // agent's while the agent's page and everything named here are unchanged.
+    historyMemo: options.historyMemo === false ? null : createHistoryMemo({ stats: routedHistoryMemoStats }),
+    historyExtra: (agentId, sessionId) => {
+      const sweep = agentInboxOn() && sessionId ? agentInbox.latestSweep({ thread: sessionId, agent: agentId }) : null
+      return JSON.stringify([trackerFor(agentId), agentInboxOn(), sweep ? agentInbox.sweepView(sweep) : null, inboxTrustedRoots])
+    },
+    // The files a routed history page names in the agent's home, as projectAgentHistory will find them: each one's size
+    // and time (the agent's own copy when the Service can read its home, else the Service's mirror of it). null when a
+    // mirrored copy is due to be read through the runtime again (mirrorRoutedAgentMedia), so the page is built again.
+    historyFiles: (agent, bytes) => {
+      const media = routedAgentMedia(agent)
+      if (!media) return ''
+      const roots = [media.containerRoot, media.home].filter(root => typeof root === 'string' && root.length > 1)
+      const text = bytes.toString('utf8')
+      if (!roots.some(root => text.includes(root))) return ''
+      let readable = true
+      try { accessSync(media.home, fsConstants.R_OK | fsConstants.X_OK) } catch { readable = false }
+      const named = new Set()
+      for (const root of roots) {
+        for (const match of text.matchAll(new RegExp(`${escapeRegExp(root)}(?:/${HISTORY_FILE_PATH_TAIL})?`, 'g'))) {
+          named.add(match[0].replace(/[.:!?]+$/u, ''))
+          if (named.size > 200) return null
+        }
+      }
+      const states = []
+      for (const path of [...named].sort()) {
+        const relative = media.containerRoot && insideRoot(path, media.containerRoot) ? path.slice(media.containerRoot.length + 1)
+          : insideRoot(path, media.home) ? path.slice(media.home.length + 1) : ''
+        const target = readable || !media.mirror ? resolve(media.home, relative) : resolve(media.mirror, relative)
+        try {
+          const st = statSync(target)
+          if (!readable && media.mirror && st.isFile() && Date.now() - st.mtimeMs >= ROUTED_MIRROR_FRESH_MS) return null
+          states.push(`${path}\0${st.size}:${st.mtimeMs}:${st.ino}`)
+        } catch { states.push(`${path}\0-`) }
+      }
+      return states.join('\n')
+    },
     // Issue 631: a turn to the private default agent. The owner's turn brings a thread
     // his Send to inbox hid back into Chats; "signal sweep" (typed, or a scheduled sweep) posts the card into that
     // agent's Daily first and the turn's run note says so, exactly as on the main agent. -> the run note, or ''.
@@ -8068,7 +8109,7 @@ function buildWizardServer(options, lifetime) {
       }
       if (url.pathname === '/wizard/list-cache' && request.method === 'GET') {
         if (requireAccess && !await accessVerified(request, accessVerifier)) { sendJson(response, 403, { error: 'access_required' }); return }
-        sendJson(response, 200, { ...listCache.stats(), state_reads: hermesStateLane.stats(), speed: speedMeter.stats(), history_memo: { ...historyMemoStats, held: historyMemo?.size ?? 0 } })
+        sendJson(response, 200, { ...listCache.stats(), state_reads: hermesStateLane.stats(), speed: speedMeter.stats(), history_memo: { ...historyMemoStats, held: historyMemo?.size ?? 0 }, routed_history_memo: { ...routedHistoryMemoStats, held: agentCtx?.historyMemo?.size ?? 0 } })
         return
       }
       if (url.pathname === '/wizard/background-results' && request.method === 'GET') {
