@@ -280,16 +280,27 @@ export class Scheduler {
     // a Schedules read shows has changed, and a moved one names the jobs to project again. Before this every Schedules
     // read on a busy box re-projected every job (a `latest` lookup each) after any write anywhere in the file.
     const revTable = this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schedule_rev'").get()
+    // The trigger bodies use no conflict clause of their own: inside a trigger, the outer statement's (reserve()'s
+    // INSERT OR IGNORE) would replace it, and an ignored revision write would leave a changed job looking unchanged.
+    const bump = id => `UPDATE schedule_rev SET rev = (SELECT n FROM schedule_rev_seq WHERE id = 1) WHERE job_id = ${id};
+        INSERT INTO schedule_rev (job_id, rev) SELECT ${id}, n FROM schedule_rev_seq WHERE id = 1 AND NOT EXISTS (SELECT 1 FROM schedule_rev WHERE job_id = ${id});`
     this.db.exec(`CREATE TABLE IF NOT EXISTS schedule_rev (job_id TEXT PRIMARY KEY, rev INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS schedule_rev_seq (id INTEGER PRIMARY KEY CHECK (id = 1), n INTEGER NOT NULL);
       INSERT OR IGNORE INTO schedule_rev_seq (id, n) VALUES (1, 0);
-      ${[['schedules', 'insert', 'NEW.id'], ['schedules', 'update', 'NEW.id'], ['schedules', 'delete', 'OLD.id'],
-    ['schedule_occurrences', 'insert', 'NEW.job_id'], ['schedule_occurrences', 'update', 'NEW.job_id'], ['schedule_occurrences', 'delete', 'OLD.job_id']]
-    .map(([table, event, id]) => `CREATE TRIGGER IF NOT EXISTS ${table}_rev_${event} AFTER ${event.toUpperCase()} ON ${table} BEGIN
+      ${[['schedules', 'id'], ['schedule_occurrences', 'job_id']].flatMap(([table, column]) => [
+    `CREATE TRIGGER IF NOT EXISTS ${table}_rev_insert AFTER INSERT ON ${table} BEGIN
         UPDATE schedule_rev_seq SET n = n + 1 WHERE id = 1;
-        INSERT OR REPLACE INTO schedule_rev (job_id, rev) VALUES (${id}, (SELECT n FROM schedule_rev_seq WHERE id = 1));
-        ${event === 'update' ? `INSERT OR REPLACE INTO schedule_rev (job_id, rev) SELECT OLD.${table === 'schedules' ? 'id' : 'job_id'}, n FROM schedule_rev_seq WHERE id = 1 AND OLD.${table === 'schedules' ? 'id' : 'job_id'} <> ${id};` : ''}
-      END;`).join('\n      ')}`)
+        ${bump(`NEW.${column}`)}
+      END;`,
+    `CREATE TRIGGER IF NOT EXISTS ${table}_rev_update AFTER UPDATE ON ${table} BEGIN
+        UPDATE schedule_rev_seq SET n = n + 1 WHERE id = 1;
+        ${bump(`NEW.${column}`)}
+        ${bump(`OLD.${column}`)}
+      END;`,
+    `CREATE TRIGGER IF NOT EXISTS ${table}_rev_delete AFTER DELETE ON ${table} BEGIN
+        UPDATE schedule_rev_seq SET n = n + 1 WHERE id = 1;
+        ${bump(`OLD.${column}`)}
+      END;`]).join('\n      ')}`)
     if (!revTable) this.db.exec('INSERT OR REPLACE INTO schedule_rev (job_id, rev) SELECT id, 0 FROM schedules')
     this.lookup = lookup
     // (occurrence, receipt) => the run queue's own status for receipt.run_id, or null. Read when the run lookup

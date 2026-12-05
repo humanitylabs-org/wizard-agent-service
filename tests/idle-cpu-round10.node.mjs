@@ -67,6 +67,11 @@ test('Schedules, follow-ups and created chats answer exactly like a fresh read a
     s.delete(jobs[4].id); check('a job deleted')
     const added = s.create({ name: 'Synthetic added', kind: 'watch', thread: 'wizard_synthetic_new', prompt: 'Synthetic', when: { every: 15 } }); check('a job added')
     other.prepare("UPDATE schedule_occurrences SET outcome='silent' WHERE job_id=?").run(jobs[5].id); check('another connection\'s write')
+    // An INSERT OR IGNORE (reserve()'s, or another process's) must still move the job: a trigger's own conflict
+    // clause would take the outer statement's policy.
+    other.prepare("INSERT OR IGNORE INTO schedule_occurrences(key, job_id, instant, data, admitted, outcome) VALUES (?, ?, ?, '{}', 1, 'silent')")
+      .run(`schedule:${jobs[9].id}:${at + 9_000_000}`, jobs[9].id, at + 9_000_000); check('another connection\'s INSERT OR IGNORE')
+    s.runNow(jobs[1].id); check('Run now reserves an occurrence (INSERT OR IGNORE)')
     other.prepare('UPDATE schedules SET data=? WHERE id=?').run(JSON.stringify({ ...s.get(added.id), name: 'Synthetic by another' }), added.id); check('another connection edits a job')
     assert.throws(() => s.transaction(() => { s.update(jobs[7].id, { name: 'Synthetic rolled back' }); s.scheduleList(); throw new Error('synthetic') }))
     check('a rolled-back write')
