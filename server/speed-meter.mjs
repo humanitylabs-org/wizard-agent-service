@@ -121,6 +121,8 @@ export function windowHot(profile, { top = 6 } = {}) {
 // Service frames they ran under), so the journal names the blocker with no live CPU profile. Function names, file
 // basenames and line numbers only: never arguments or data.
 export const STALL_PROFILE_SAMPLING_US = 10_000
+// Issue 761, round 13: one 60 s window in this many is profiled (and the one after any slow unprofiled window).
+export const STALL_PROFILE_EVERY = 10
 export const BLOCKING_MIN_MS = 250
 const IDLE_FRAMES = new Set(['(idle)', '(program)'])
 const frameName = frame => `${frame.functionName || '(anonymous)'} ${String(frame.url || '').split('/').pop() || '(native)'}:${frame.lineNumber + 1}`
@@ -171,15 +173,20 @@ export function createStallProfiler({ samplingUs = STALL_PROFILE_SAMPLING_US, Se
     post('Profiler.enable'); post('Profiler.setSamplingInterval', { interval: samplingUs }); post('Profiler.start')
   } catch { try { session?.disconnect() } catch { /* never connected */ } return null }
   stallProfilerOwned = true
-  let closed = false
+  let closed = false, running = true
   return {
-    // Ends this window's profile and starts the next; a window worth a log line gets its busy stretches.
-    rotate(summarise) {
+    get running() { return running && !closed },
+    // Ends this window's profile and starts the next (`next` false: the next window runs unprofiled); a window worth a
+    // log line gets its busy stretches. A window that ran unprofiled has none.
+    rotate(summarise, next = true) {
       if (closed) return []
       let stretches = []
       this.hot = null
-      try { const profile = post('Profiler.stop')?.profile; if (summarise) { stretches = blockingStretches(profile); this.hot = windowHot(profile) } } catch { /* observational only */ }
-      try { post('Profiler.start') } catch { /* next window unprofiled */ }
+      if (running) {
+        try { const profile = post('Profiler.stop')?.profile; if (summarise) { stretches = blockingStretches(profile); this.hot = windowHot(profile) } } catch { /* observational only */ }
+        running = false
+      }
+      if (next) { try { post('Profiler.start'); running = true } catch { /* next window unprofiled */ } }
       return stretches
     },
     close() {
@@ -192,11 +199,12 @@ export function createStallProfiler({ samplingUs = STALL_PROFILE_SAMPLING_US, Se
 }
 
 /** Observational only; one bounded route map and one 60-second event-loop window per server. */
-export function createSpeedMeter({ windowMs = 60_000, maxRoutes = 256, stallCheckMs = STALL_CHECK_MS, now = () => performance.now(), log = line => console.log(line), stallProfile = false } = {}) {
+export function createSpeedMeter({ windowMs = 60_000, maxRoutes = 256, stallCheckMs = STALL_CHECK_MS, now = () => performance.now(), log = line => console.log(line), stallProfile = false, profileEvery = STALL_PROFILE_EVERY, cpuLogEveryMs = CPU_LOG_EVERY_MS } = {}) {
   const delay = monitorEventLoopDelay({ resolution: 20 })
   delay.enable()
   // What held the thread (issue 584): a light sampling profile per window, summarised only for a logged window.
   const profiler = stallProfile ? createStallProfiler() : null
+  let quiet = 0
   const routes = new Map()
   let windowRoutes = new Map(), inFlight = 0, waiting = 0, stalls = []
   // Requests running now plus those that ended recently, kept by route name only, for stall attribution.
@@ -237,14 +245,22 @@ export function createSpeedMeter({ windowMs = 60_000, maxRoutes = 256, stallChec
       // which also counts time blocked on disk or a throttled host (issue 761).
       const cpu = process.cpuUsage(cpuBefore), cpuPct = completed.window_ms > 0 ? (cpu.user + cpu.system) / 10 / completed.window_ms : null
       const slow = lagWorthy(completed), busy = cpuWorthy(cpuPct)
-      const blocking = profiler?.rotate(slow || busy) ?? []
-      const hot = profiler?.hot ?? null
+      // Issue 761, round 13: the profile itself costs the box CPU (V8 interrupts the thread every 10 ms and builds the
+      // profile; 2-4% of a core on a box polled like James's, measured with it on and off). One window in
+      // `profileEvery` is profiled, plus the window right after any slow one that ran unprofiled, so a stall that comes
+      // back is still named and a busy box still names its hot frames in its journal and speed.windows.
+      const profiled = profiler?.running === true
+      quiet = profiled ? 0 : quiet + 1
+      const next = profileEvery <= 1 || (slow && !profiled) || quiet >= profileEvery - 1
+      const blocking = profiler?.rotate(slow || busy, next) ?? []
+      const hot = profiled ? profiler?.hot ?? null : null
       const round = value => Math.round(value * 10) / 10
       windows.push({ ended_at: new Date().toISOString(), window_ms: completed.window_ms, ...(Number.isFinite(cpuPct) ? { cpu_pct: round(cpuPct) } : {}),
         utilization: Math.round(completed.utilization * 100) / 100, delay_max_ms: round(completed.delay_max_ms), busiest: busiestRoutes(windowRoutes),
         ...(hot && (hot.self?.length || hot.under?.length) ? { hot } : {}) })
       if (windows.length > WINDOWS_KEEP) windows.splice(0, windows.length - WINDOWS_KEEP)
-      const at = now(), logBusy = busy && at - lastCpuLog >= CPU_LOG_EVERY_MS
+      // A busy window is logged at most once per CPU_LOG_EVERY_MS, sampled or not (an unsampled one has no `hot`).
+      const at = now(), logBusy = busy && at - lastCpuLog >= cpuLogEveryMs
       const line = lagLine(completed, windowRoutes, inFlight, { stalls, waiting, blocking, hot, cpuPct, busy: logBusy })
       if (line) { log(line); if (busy) lastCpuLog = at }
     } catch { /* observational only */ }

@@ -114,6 +114,8 @@ server = createWizardServer({
   canonicalSessionListing: true,
   // Logged [event-loop] windows name what held the thread (issue 584). WIZARD_STALL_PROFILE=0 turns the sampler off.
   stallProfile: process.env.WIZARD_STALL_PROFILE !== '0',
+  // Issue 761, round 13: one window in this many is sampled (default 10; 1 samples every window, as before).
+  ...(Number(process.env.WIZARD_STALL_PROFILE_EVERY) >= 1 ? { stallProfileEvery: Math.floor(Number(process.env.WIZARD_STALL_PROFILE_EVERY)) } : {}),
   helmDbPath: process.env.WIZARD_HELM_DB_PATH || (process.env.HOME ? resolve(process.env.HOME, '.hermes/data/apps/helm/helm.db') : ''),
   hermesKey: key,
   sttOrigin: process.env.WIZARD_STT_ORIGIN || 'http://127.0.0.1:8864',
