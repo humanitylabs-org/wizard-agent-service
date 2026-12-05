@@ -25,6 +25,15 @@ const workRunning = new Map()
 const workEnded = []
 let workToken = 0
 const WORK_ENDED_KEEP = 256
+// Issue 761, round 21: background work per name since the last speed window (count and wall ms), so a window names the
+// timers that ran in it, not only the requests. Names are fixed strings; the map is cleared every window.
+const workTotals = new Map()
+const WORK_NAMES_KEEP = 64
+export function takeWorkTotals() {
+  const out = [...workTotals].map(([name, row]) => ({ name, count: row.count, ms: Math.round(row.ms) }))
+  workTotals.clear()
+  return out
+}
 export function beginWork(name, { now = () => performance.now() } = {}) {
   const token = ++workToken
   workRunning.set(token, { name: String(name), at: now() })
@@ -35,7 +44,10 @@ export function beginWork(name, { now = () => performance.now() } = {}) {
     const entry = workRunning.get(token)
     workRunning.delete(token)
     if (!entry) return
-    workEnded.push({ name: entry.name, at: entry.at, ended: now() })
+    const ended = now()
+    const total = workTotals.get(entry.name) ?? (workTotals.size < WORK_NAMES_KEEP ? { count: 0, ms: 0 } : null)
+    if (total) { total.count++; total.ms += ended - entry.at; workTotals.set(entry.name, total) }
+    workEnded.push({ name: entry.name, at: entry.at, ended })
     if (workEnded.length > WORK_ENDED_KEEP) workEnded.splice(0, workEnded.length - WORK_ENDED_KEEP)
   }
 }
@@ -77,13 +89,13 @@ export function busiestRoutes(windowRoutes, top = 5) {
   return [...windowRoutes].sort((a, b) => b[1].total_ms - a[1].total_ms).slice(0, top)
     .map(([key, row]) => { const [method, route] = JSON.parse(key === '[overflow]' ? '["","[overflow]"]' : key); return { method, route, count: row.count, total_ms: Math.round(row.total_ms) } })
 }
-export function lagLine(window, windowRoutes, inFlight, { top = 5, stalls = [], waiting = 0, blocking = [], hot = null, cpuPct = null, busy = false } = {}) {
+export function lagLine(window, windowRoutes, inFlight, { top = 5, stalls = [], waiting = 0, blocking = [], hot = null, cpuPct = null, busy = false, split = null } = {}) {
   if (!lagWorthy(window) && !busy) return ''
   const busiest = busiestRoutes(windowRoutes, top)
   const round = value => Math.round(value * 10) / 10
   return `[event-loop] ${JSON.stringify({ window_ms: window.window_ms, delay_p99_ms: round(window.delay_p99_ms),
     delay_max_ms: round(window.delay_max_ms), utilization: Math.round(window.utilization * 100) / 100, ...(Number.isFinite(cpuPct) ? { cpu_pct: round(cpuPct) } : {}),
-    in_flight: inFlight, ...(waiting > 0 ? { waiting } : {}), busiest,
+    ...(split ?? {}), in_flight: inFlight, ...(waiting > 0 ? { waiting } : {}), busiest,
     ...(stalls.length ? { stalls: stalls.map(stall => ({ blocked_ms: Math.round(stall.blocked_ms), running: stall.running })) } : {}),
     ...(blocking.length ? { blocking } : {}), ...(hot && (hot.self?.length || hot.under?.length) ? { hot } : {}) })}`
 }
@@ -198,8 +210,28 @@ export function createStallProfiler({ samplingUs = STALL_PROFILE_SAMPLING_US, Se
   }
 }
 
+/** This thread's own CPU in ms (Node 22.19+), or null where the runtime has no per-thread reading. */
+export function threadCpuMs() {
+  try { const usage = process.threadCpuUsage?.(); return usage ? (usage.user + usage.system) / 1000 : null } catch { return null }
+}
+// One window's split (issue 761, round 21): `cpu_ms` {main, <part>..., other}, `counts` {name: n} (only what moved) and
+// `work` (the five background jobs with the most wall ms). Parts and counters are cumulative readings, so a window
+// gets their deltas; a part that went down (a restarted worker) counts its new reading.
+export function windowSplit({ totalMs, mainMs = null, parts = {}, partsBefore = {}, counters = {}, countersBefore = {}, work = [], top = 5 }) {
+  const delta = (now, before) => { const n = Number(now) || 0, b = Number(before) || 0; return n >= b ? n - b : n }
+  const cpu = {}
+  let accounted = 0
+  if (Number.isFinite(mainMs)) { cpu.main = Math.max(0, Math.round(mainMs)); accounted += Math.max(0, mainMs) }
+  for (const [name, value] of Object.entries(parts ?? {})) { const ms = delta(value, partsBefore?.[name]); cpu[name] = Math.round(ms); accounted += ms }
+  cpu.other = Math.max(0, Math.round((Number(totalMs) || 0) - accounted))
+  const counts = {}
+  for (const [name, value] of Object.entries(counters ?? {})) { const moved = delta(value, countersBefore?.[name]); if (moved > 0) counts[name] = Math.round(moved) }
+  const busiestWork = [...(work ?? [])].sort((a, b) => b.ms - a.ms).slice(0, top)
+  return { cpu_ms: cpu, ...(Object.keys(counts).length ? { counts } : {}), ...(busiestWork.length ? { work: busiestWork } : {}) }
+}
+
 /** Observational only; one bounded route map and one 60-second event-loop window per server. */
-export function createSpeedMeter({ windowMs = 60_000, maxRoutes = 256, stallCheckMs = STALL_CHECK_MS, now = () => performance.now(), log = line => console.log(line), stallProfile = false, profileEvery = STALL_PROFILE_EVERY, cpuLogEveryMs = CPU_LOG_EVERY_MS } = {}) {
+export function createSpeedMeter({ windowMs = 60_000, maxRoutes = 256, stallCheckMs = STALL_CHECK_MS, now = () => performance.now(), log = line => console.log(line), stallProfile = false, profileEvery = STALL_PROFILE_EVERY, cpuLogEveryMs = CPU_LOG_EVERY_MS, cpuParts = null, counters = null } = {}) {
   const delay = monitorEventLoopDelay({ resolution: 20 })
   delay.enable()
   // What held the thread (issue 584): a light sampling profile per window, summarised only for a logged window.
@@ -238,12 +270,24 @@ export function createSpeedMeter({ windowMs = 60_000, maxRoutes = 256, stallChec
   }
   const windows = []
   let lastCpuLog = -Infinity
+  // Issue 761, round 21: cpu_pct counted every thread, but `hot` and the routes only see the main thread, so a box at
+  // ~9% with ~2 s of routes a minute could not say where the rest went. Each window now splits its CPU (ms) into the
+  // main thread, each reporting worker (`cpuParts`: cumulative ms) and `other` (GC helpers, I/O threads), counts
+  // what `counters` report (cumulative), and names the background work that ran in it.
+  const readParts = () => { try { return cpuParts?.() ?? {} } catch { return {} } }
+  const readCounters = () => { try { return counters?.() ?? {} } catch { return {} } }
+  let threadBefore = threadCpuMs(), partsBefore = readParts(), countersBefore = readCounters()
+  takeWorkTotals()
   const timer = setInterval(() => {
     completed = sample()
     try {
       // The whole process's CPU in the window (every thread: GC and workers too), next to the main thread's utilization,
       // which also counts time blocked on disk or a throttled host (issue 761).
       const cpu = process.cpuUsage(cpuBefore), cpuPct = completed.window_ms > 0 ? (cpu.user + cpu.system) / 10 / completed.window_ms : null
+      const threadNow = threadCpuMs(), partsNow = readParts(), countersNow = readCounters()
+      const split = windowSplit({ totalMs: (cpu.user + cpu.system) / 1000, mainMs: threadNow === null || threadBefore === null ? null : threadNow - threadBefore,
+        parts: partsNow, partsBefore, counters: countersNow, countersBefore, work: takeWorkTotals() })
+      threadBefore = threadNow; partsBefore = partsNow; countersBefore = countersNow
       const slow = lagWorthy(completed), busy = cpuWorthy(cpuPct)
       // Issue 761, round 13: the profile itself costs the box CPU (V8 interrupts the thread every 10 ms and builds the
       // profile; 2-4% of a core on a box polled like James's, measured with it on and off). One window in
@@ -255,13 +299,13 @@ export function createSpeedMeter({ windowMs = 60_000, maxRoutes = 256, stallChec
       const blocking = profiler?.rotate(slow || busy, next) ?? []
       const hot = profiled ? profiler?.hot ?? null : null
       const round = value => Math.round(value * 10) / 10
-      windows.push({ ended_at: new Date().toISOString(), window_ms: completed.window_ms, ...(Number.isFinite(cpuPct) ? { cpu_pct: round(cpuPct) } : {}),
+      windows.push({ ended_at: new Date().toISOString(), window_ms: completed.window_ms, ...(Number.isFinite(cpuPct) ? { cpu_pct: round(cpuPct) } : {}), ...split,
         utilization: Math.round(completed.utilization * 100) / 100, delay_max_ms: round(completed.delay_max_ms), busiest: busiestRoutes(windowRoutes),
         ...(hot && (hot.self?.length || hot.under?.length) ? { hot } : {}) })
       if (windows.length > WINDOWS_KEEP) windows.splice(0, windows.length - WINDOWS_KEEP)
       // A busy window is logged at most once per CPU_LOG_EVERY_MS, sampled or not (an unsampled one has no `hot`).
       const at = now(), logBusy = busy && at - lastCpuLog >= cpuLogEveryMs
-      const line = lagLine(completed, windowRoutes, inFlight, { stalls, waiting, blocking, hot, cpuPct, busy: logBusy })
+      const line = lagLine(completed, windowRoutes, inFlight, { stalls, waiting, blocking, hot, cpuPct, busy: logBusy, split })
       if (line) { log(line); if (busy) lastCpuLog = at }
     } catch { /* observational only */ }
     previous = performance.eventLoopUtilization(); started = now(); delay.reset(); windowRoutes = new Map(); stalls = []; cpuBefore = process.cpuUsage()
