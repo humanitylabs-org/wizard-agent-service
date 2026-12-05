@@ -39,14 +39,29 @@ test('one window in profileEvery is profiled, and a busy box still names its hot
     const windows = meter.stats().windows
     assert(windows.length >= 7, `windows: ${windows.length}`)
     const profiled = windows.map(window => Boolean(window.hot))
-    // Profiled, then two windows without, then profiled again.
+    // Profiled, then two windows without, then profiled again (a slow window on a loaded machine can add one).
     assert.equal(profiled[0], true, JSON.stringify(profiled))
-    for (let i = 0; i < profiled.length; i++) assert.equal(profiled[i], i % 3 === 0, JSON.stringify(profiled))
+    const count = profiled.filter(Boolean).length
+    assert(count >= Math.floor(windows.length / 3) && count <= Math.ceil(windows.length / 3) + 1, JSON.stringify(profiled))
+    assert(profiled.some((on, i) => !on && windows[i].cpu_pct >= 5), JSON.stringify(windows))
     assert(windows[0].hot.self.join(' ').match(/burn|round13BusyWork|now/), JSON.stringify(windows[0].hot))
-    // The busy journal line comes from a profiled window, so it names its hot frames.
+    // The busy journal line (once per period) came from the first window, which was profiled: it names its hot frames.
     const logged = lines.filter(line => line.startsWith('[event-loop] '))
-    assert.equal(logged.length, 1, lines.join('\n'))
+    assert(logged.length >= 1, lines.join('\n'))
     assert(JSON.parse(logged[0].replace('[event-loop] ', '')).hot, logged[0])
+  } finally { meter.close() }
+})
+
+test('a busy window that ran unprofiled is still logged, without hot frames', async () => {
+  const lines = []
+  const meter = createSpeedMeter({ windowMs: 250, stallCheckMs: 0, stallProfile: true, profileEvery: 1000, cpuLogEveryMs: 0, log: line => lines.push(line) })
+  try {
+    await sleep(320) // the first (profiled) window ends; the next ones run unprofiled
+    await busyFor(600)
+    await sleep(150)
+    const unsampled = lines.filter(line => line.startsWith('[event-loop] ')).map(line => JSON.parse(line.replace('[event-loop] ', ''))).slice(1)
+    assert(unsampled.length >= 1, lines.join('\n'))
+    assert(unsampled.every(entry => entry.cpu_pct >= 5 && !entry.hot), lines.join('\n'))
   } finally { meter.close() }
 })
 

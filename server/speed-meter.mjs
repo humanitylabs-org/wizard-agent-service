@@ -199,7 +199,7 @@ export function createStallProfiler({ samplingUs = STALL_PROFILE_SAMPLING_US, Se
 }
 
 /** Observational only; one bounded route map and one 60-second event-loop window per server. */
-export function createSpeedMeter({ windowMs = 60_000, maxRoutes = 256, stallCheckMs = STALL_CHECK_MS, now = () => performance.now(), log = line => console.log(line), stallProfile = false, profileEvery = STALL_PROFILE_EVERY } = {}) {
+export function createSpeedMeter({ windowMs = 60_000, maxRoutes = 256, stallCheckMs = STALL_CHECK_MS, now = () => performance.now(), log = line => console.log(line), stallProfile = false, profileEvery = STALL_PROFILE_EVERY, cpuLogEveryMs = CPU_LOG_EVERY_MS } = {}) {
   const delay = monitorEventLoopDelay({ resolution: 20 })
   delay.enable()
   // What held the thread (issue 584): a light sampling profile per window, summarised only for a logged window.
@@ -259,9 +259,10 @@ export function createSpeedMeter({ windowMs = 60_000, maxRoutes = 256, stallChec
         utilization: Math.round(completed.utilization * 100) / 100, delay_max_ms: round(completed.delay_max_ms), busiest: busiestRoutes(windowRoutes),
         ...(hot && (hot.self?.length || hot.under?.length) ? { hot } : {}) })
       if (windows.length > WINDOWS_KEEP) windows.splice(0, windows.length - WINDOWS_KEEP)
-      const at = now(), logBusy = busy && (profiled || !profiler) && at - lastCpuLog >= CPU_LOG_EVERY_MS
+      // A busy window is logged at most once per CPU_LOG_EVERY_MS, sampled or not (an unsampled one has no `hot`).
+      const at = now(), logBusy = busy && at - lastCpuLog >= cpuLogEveryMs
       const line = lagLine(completed, windowRoutes, inFlight, { stalls, waiting, blocking, hot, cpuPct, busy: logBusy })
-      if (line) { log(line); if (busy && (profiled || !profiler)) lastCpuLog = at }
+      if (line) { log(line); if (busy) lastCpuLog = at }
     } catch { /* observational only */ }
     previous = performance.eventLoopUtilization(); started = now(); delay.reset(); windowRoutes = new Map(); stalls = []; cpuBefore = process.cpuUsage()
   }, windowMs)
