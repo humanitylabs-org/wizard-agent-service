@@ -191,10 +191,11 @@ export async function decideTagsWithModel(chat, candidates, { router, fetchImpl 
  * scheduler opened that chat, `firstMessage(agent, thread)` the first owner message when a row does not carry one,
  * `router()` the PRIVATE fast router or null, `log(line)`.
  */
-export function createAutoTagger({ store = () => null, on = () => false, scheduled = () => false, firstMessage = () => '', router = () => null, fetchImpl = fetch, log = line => console.log(line), now = Date.now, defer = false } = {}) {
+export function createAutoTagger({ store = () => null, on = () => false, scheduled = () => false, firstMessage = () => '', firstMark = null, router = () => null, fetchImpl = fetch, log = line => console.log(line), now = Date.now, defer = false } = {}) {
   const memo = new Map() // agent\0thread -> signature of the last decision
   const facts = new Map() // agent\0thread -> {title, subject, appId, first, source, parent}
   const firsts = new Map()
+  const emptyFirsts = new Map() // agent\0thread -> the thread's firstMark when state.db held no visible first request
   const notes = new Map() // agent\0thread -> [lines] for the next run note
   let leftovers = [] // main agent: untagged chats the nightly pass could not decide, for the agent's sweep
   let snapshot = { version: -1, agents: new Map() }
@@ -228,10 +229,23 @@ export function createAutoTagger({ store = () => null, on = () => false, schedul
     const own = typeof row?.wizard_first_request === 'string' ? row.wizard_first_request : typeof row?.firstRequest === 'string' ? row.firstRequest : ''
     if (own) return own
     const k = pair(agent, thread)
+    const preview = typeof row?.preview === 'string' ? clip(row.preview, FIRST_MAX) : ''
     if (firsts.has(k)) return firsts.get(k)
+    // Issue 761, round 12: a chat with no visible first request (its first 50 owner rows are all machine notes, or
+    // none came yet) was read from state.db again on every list decoration, up to 50 long rows a chat: the live box's
+    // 0.5 s `readHermesFirstRequests` under `apply`. `firstMark` (the thread's message count and newest id, one index
+    // read) says whether anything in the thread changed since the empty answer; while nothing did, it stands.
+    let mark = ''
+    try { mark = typeof firstMark === 'function' ? String(firstMark(agent, thread) || '') : '' } catch { mark = '' }
+    if (mark && emptyFirsts.get(k) === mark) return preview
     let text = ''
     try { text = clip(firstMessage(agent, thread) || '', FIRST_MAX) } catch { text = '' }
-    if (!text && typeof row?.preview === 'string') return clip(row.preview, FIRST_MAX)
+    if (!text && typeof row?.preview === 'string') {
+      emptyFirsts.delete(k)
+      if (mark) { emptyFirsts.set(k, mark); bound(emptyFirsts, MEMO_MAX) }
+      return preview
+    }
+    emptyFirsts.delete(k)
     firsts.set(k, text); bound(firsts, MEMO_MAX)
     return text
   }

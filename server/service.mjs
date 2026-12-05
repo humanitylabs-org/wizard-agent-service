@@ -3659,6 +3659,18 @@ function buildWizardServer(options, lifetime) {
   const autoTagger = createAutoTagger({
     store: () => channelStoreNow(), on: autoTagsOn, scheduled: (agent, thread) => scheduledThread(agent, thread),
     firstMessage: (agent, thread) => agent === MAIN_AGENT_ID && hermesStatePath ? readHermesFirstRequests(hermesStatePath, [thread], { max: 400, db: hermesReadDb.get() }).get(thread) || '' : '',
+    // Issue 761, round 12: what moves when anything is written to the thread (one index read), so an empty first request
+    // is read again only after the thread changed. '' (unreadable): read it every time, as before.
+    firstMark: (agent, thread) => {
+      if (agent !== MAIN_AGENT_ID || !hermesStatePath) return ''
+      const db = hermesReadDb.get()
+      if (!db) return ''
+      // Rows switched off or back on (a rewind) move the mark too, where state.db has an active column.
+      let row
+      try { row = preparedRead(db, 'SELECT COUNT(*) AS n, MAX(id) AS newest, SUM(COALESCE(active, 1)) AS live FROM messages WHERE session_id = ?').get(thread) }
+      catch { row = preparedRead(db, 'SELECT COUNT(*) AS n, MAX(id) AS newest FROM messages WHERE session_id = ?').get(thread) }
+      return row ? `${row.n}:${row.newest ?? ''}:${row.live ?? ''}` : ''
+    },
     // Only a PRIVATE fast router ever sees a chat (the Alert rules rule, issue 552); none: ambiguous chats wait.
     router: () => { try { const fast = resolveFastRouter(readSettings(settingsPath).settings, router); return fast && privateRouter(fast) ? fast : null } catch { return null } },
     fetchImpl: options.autoTagsFetch ?? fetch, defer: true,
@@ -6813,6 +6825,7 @@ function buildWizardServer(options, lifetime) {
       // the stale listing must not outlive the refresh, or a new thread waits for the 30 s ceiling.
       try { return `${hermes}|${runQueue?.listRevision() ?? ''}|${readWizardAssistantRevision(inboxDbPath) ?? ''}|${canonicalSessionCache.generation ?? 0}|${readSupervisorWaitRevision(options.supervisorStatePath)}` } catch { return null }
     }
+    let heavyStampsKept = { rows: null, stamps: null }
     // Threads that must be re-projected on this build. reset=true: the change set is unknown.
     const hotIds = async () => {
       const nowSeconds = Date.now() / 1000
@@ -6839,7 +6852,11 @@ function buildWizardServer(options, lifetime) {
         directRunStamps(directRuns.values()))
       // One cheap per-thread signature over the queue-owned immutable snapshot.
       // Delivery/resume can change without a new Hermes message or run transition.
-      const heavyStamps = heavyJobStamps(heavyJobRows())
+      // Issue 761, round 12: the ledger hands back the same frozen rows while no job changed, and serialising every kept
+      // job on every build was the live box's 0.2 s `heavyJobStamps` stretch; its stamps are kept with those rows.
+      const ledger = heavyJobRows()
+      if (heavyStampsKept.rows !== ledger) heavyStampsKept = { rows: ledger, stamps: heavyJobStamps(ledger) }
+      const heavyStamps = heavyStampsKept.stamps
       const combinedStamps = mergeStamps(stamps, heavyStamps)
       return { hot, warm, stamps: combinedStamps, reset: delta.roots === null, mark: delta.maxId }
     }
@@ -10875,7 +10892,7 @@ function buildWizardServer(options, lifetime) {
         try { return !(await runContract()).join } catch { return false }
       },
       eligible: async sessionId => {
-        if ([...lockedBridge.entries.values()].some(entry => entry.sessionId === sessionId)) return true
+        if (lockedBridge.hasSession(sessionId)) return true
         if (joinedDelegation === 'require' || joinedDelegation === 'unchecked') return false
         if (joinedDelegation === 'off') return true
         try { return !(await runContract()).join } catch { return false }
