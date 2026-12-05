@@ -6813,6 +6813,7 @@ function buildWizardServer(options, lifetime) {
       // the stale listing must not outlive the refresh, or a new thread waits for the 30 s ceiling.
       try { return `${hermes}|${runQueue?.listRevision() ?? ''}|${readWizardAssistantRevision(inboxDbPath) ?? ''}|${canonicalSessionCache.generation ?? 0}|${readSupervisorWaitRevision(options.supervisorStatePath)}` } catch { return null }
     }
+    let heavyStampsKept = { rows: null, stamps: null }
     // Threads that must be re-projected on this build. reset=true: the change set is unknown.
     const hotIds = async () => {
       const nowSeconds = Date.now() / 1000
@@ -6839,7 +6840,11 @@ function buildWizardServer(options, lifetime) {
         directRunStamps(directRuns.values()))
       // One cheap per-thread signature over the queue-owned immutable snapshot.
       // Delivery/resume can change without a new Hermes message or run transition.
-      const heavyStamps = heavyJobStamps(heavyJobRows())
+      // Issue 761, round 12: the ledger hands back the same frozen rows while no job changed, and serialising every kept
+      // job on every build was the live box's 0.2 s `heavyJobStamps` stretch; its stamps are kept with those rows.
+      const ledger = heavyJobRows()
+      if (heavyStampsKept.rows !== ledger) heavyStampsKept = { rows: ledger, stamps: heavyJobStamps(ledger) }
+      const heavyStamps = heavyStampsKept.stamps
       const combinedStamps = mergeStamps(stamps, heavyStamps)
       return { hot, warm, stamps: combinedStamps, reset: delta.roots === null, mark: delta.maxId }
     }
@@ -10875,7 +10880,7 @@ function buildWizardServer(options, lifetime) {
         try { return !(await runContract()).join } catch { return false }
       },
       eligible: async sessionId => {
-        if ([...lockedBridge.entries.values()].some(entry => entry.sessionId === sessionId)) return true
+        if (lockedBridge.hasSession(sessionId)) return true
         if (joinedDelegation === 'require' || joinedDelegation === 'unchecked') return false
         if (joinedDelegation === 'off') return true
         try { return !(await runContract()).join } catch { return false }

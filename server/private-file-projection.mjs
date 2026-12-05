@@ -7,6 +7,19 @@ const TAIL = `[^\\s"'<>\\x60\\]\\)},;]*`
 // Sentence punctuation after a path stays outside the readable label.
 const TRAILING = /[.:!?]+$/u
 const SEGMENT = /^[A-Za-z0-9][A-Za-z0-9 _.@+-]*$/u
+// A root the fast path can look for byte for byte: printable ASCII with nothing JSON must escape.
+const PLAIN_ROOT = /^[\x20\x21\x23-\x5b\x5d-\x7e]+$/u
+const BACKSLASH = 0x5c
+// True when the JSON bytes hold an escape that could stand for a printable ASCII character: \/ or \u0020-\u007f.
+function mayEscapeAscii(bytes) {
+  for (let at = bytes.indexOf(BACKSLASH); at >= 0; at = bytes.indexOf(BACKSLASH, at + 1)) {
+    const next = bytes[at + 1]
+    if (next === 0x2f) return true
+    if (next === 0x75 && bytes[at + 2] === 0x30 && bytes[at + 3] === 0x30 && bytes[at + 4] >= 0x32 && bytes[at + 4] <= 0x37) return true
+    if (next === BACKSLASH) at += 1
+  }
+  return false
+}
 const INBOX_FILE = /^\/\d{4}-\d{2}-\d{2}\/([A-Za-z0-9][A-Za-z0-9._-]{0,199})$/u
 
 // Stored recovery notes can legitimately mention a server-held attachment path.
@@ -20,6 +33,11 @@ export function projectPrivateFilePaths(result, trustedPaths, { readable = [] } 
   for (const entry of readable) if (valid(entry?.root) && typeof entry.label === 'function' && !labels.has(entry.root)) labels.set(entry.root, entry.label)
   const roots = [...new Set([...trustedPaths.filter(valid), ...labels.keys()])].sort((a, b) => b.length - a.length)
   if (!roots.length) return result
+  // Issue 761, round 12: every history, list and thread read went through a whole parse, copy and stringify here, also
+  // when no protected location is anywhere in it (the live box's `projectPrivateFilePaths`, ~0.2 s a minute). Roots are
+  // plain printable ASCII, so a body that holds none of them byte for byte, and no JSON escape that could spell one of
+  // their characters differently (\/ or \u0020-\u007f), has nothing to redact: it is returned as it is.
+  if (Buffer.isBuffer(result) && roots.every(root => PLAIN_ROOT.test(root)) && !mayEscapeAscii(result) && !roots.some(root => result.includes(root))) return result
   // One alternation, longest root first, so the most specific location wins.
   const pattern = new RegExp(`(${roots.map(escape).join('|')})(${TAIL})`, 'g')
   const replace = (_match, root, rest) => {

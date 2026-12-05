@@ -101,11 +101,33 @@ export class LockedRunBridge {
     }
   }
   isLockedRun(runId) {
-    if (!runId) return false
-    for (const entry of this.entries.values()) if (entry.runId === runId) return true
-    return false
+    return Boolean(runId) && Boolean(this.entryForRun(runId))
+  }
+  // Issue 761, round 12: the journal keeps every model-locked send for its idempotency key, so on a box used for months
+  // it holds thousands of entries, and each run poll (about one a second while a chat is Working) copied and searched
+  // all of them: the live box's `fetch locked-run-bridge.mjs` self time. Every change to the journal goes through
+  // save(), so the run id index is rebuilt only after one.
+  entryForRun(runId) {
+    if (!runId) return undefined
+    return this.indexed().runs.get(runId)
+  }
+  /** True when the journal holds a model-locked send of this thread (same index). */
+  hasSession(sessionId) {
+    return Boolean(sessionId) && this.indexed().sessions.has(sessionId)
+  }
+  indexed() {
+    if (!this.index || this.indexVersion !== this.version || this.indexSize !== this.entries.size) {
+      const runs = new Map(), sessions = new Set()
+      for (const entry of this.entries.values()) {
+        if (entry.runId && !runs.has(entry.runId)) runs.set(entry.runId, entry)
+        if (entry.sessionId) sessions.add(entry.sessionId)
+      }
+      this.index = { runs, sessions }; this.indexVersion = this.version; this.indexSize = this.entries.size
+    }
+    return this.index
   }
   save() {
+    this.version = (this.version ?? 0) + 1
     if (!this.statePath) return
     mkdirSync(dirname(this.statePath), { recursive: true, mode: 0o700 })
     atomicStoreWrite(this.statePath, JSON.stringify([...this.entries]))
@@ -116,7 +138,7 @@ export class LockedRunBridge {
       const response = await this.rawFetch(url, init)
       if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) return response
       const value = await response.json()
-      const entry = [...this.entries.values()].find(e => e.runId === target.pathname.split('/').at(-1))
+      const entry = this.entryForRun(target.pathname.split('/').at(-1))
       const actual = value.runtime || value.usage?.runtime || entry?.runtime
       if (actual) value.runtime = actual
       if (entry && actual && !runtimeMatches(actual, entry)) {
