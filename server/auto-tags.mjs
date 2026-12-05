@@ -27,13 +27,6 @@ const ONE_TAG = 'the chat already has its tag; more come only from the owner'
 const FIRST_MAX = 400
 const NOTES_MAX = 2000
 const MEMO_MAX = 20000
-// Issue 761, round 12: how long an empty first-request answer stands for a list row that names no message count or time.
-const EMPTY_FIRST_MS = 5 * 60_000
-// What moves when a chat gets a new message: its row's message count and last activity.
-const rowMark = row => {
-  const parts = [row?.message_count, row?.last_active ?? row?.last_activity_at ?? row?.updated_at].filter(v => typeof v === 'number' || (typeof v === 'string' && v))
-  return parts.length ? parts.join('|') : ''
-}
 const THREAD_ID = /^[A-Za-z0-9._:-]{1,180}$/u
 const CHANNEL_ID = /^[a-z0-9-]{1,48}$/u
 
@@ -198,11 +191,11 @@ export async function decideTagsWithModel(chat, candidates, { router, fetchImpl 
  * scheduler opened that chat, `firstMessage(agent, thread)` the first owner message when a row does not carry one,
  * `router()` the PRIVATE fast router or null, `log(line)`.
  */
-export function createAutoTagger({ store = () => null, on = () => false, scheduled = () => false, firstMessage = () => '', router = () => null, fetchImpl = fetch, log = line => console.log(line), now = Date.now, defer = false } = {}) {
+export function createAutoTagger({ store = () => null, on = () => false, scheduled = () => false, firstMessage = () => '', firstMark = null, router = () => null, fetchImpl = fetch, log = line => console.log(line), now = Date.now, defer = false } = {}) {
   const memo = new Map() // agent\0thread -> signature of the last decision
   const facts = new Map() // agent\0thread -> {title, subject, appId, first, source, parent}
   const firsts = new Map()
-  const emptyFirsts = new Map() // agent\0thread -> { mark, at } of a state.db read that found no visible first request
+  const emptyFirsts = new Map() // agent\0thread -> the thread's firstMark when state.db held no visible first request
   const notes = new Map() // agent\0thread -> [lines] for the next run note
   let leftovers = [] // main agent: untagged chats the nightly pass could not decide, for the agent's sweep
   let snapshot = { version: -1, agents: new Map() }
@@ -240,14 +233,16 @@ export function createAutoTagger({ store = () => null, on = () => false, schedul
     if (firsts.has(k)) return firsts.get(k)
     // Issue 761, round 12: a chat with no visible first request (its first 50 owner rows are all machine notes, or
     // none came yet) was read from state.db again on every list decoration, up to 50 long rows a chat: the live box's
-    // 0.5 s `readHermesFirstRequests` under `apply`. The empty answer is kept while the chat's own row is the same
-    // (message count and last activity; 5 minutes when the row carries neither); the preview still stands in for it.
-    const mark = rowMark(row), empty = emptyFirsts.get(k)
-    if (empty && (mark ? empty.mark === mark : now() - empty.at < EMPTY_FIRST_MS)) return preview
+    // 0.5 s `readHermesFirstRequests` under `apply`. `firstMark` (the thread's message count and newest id, one index
+    // read) says whether anything in the thread changed since the empty answer; while nothing did, it stands.
+    let mark = ''
+    try { mark = typeof firstMark === 'function' ? String(firstMark(agent, thread) || '') : '' } catch { mark = '' }
+    if (mark && emptyFirsts.get(k) === mark) return preview
     let text = ''
-    try { text = clip(firstMessage(agent, thread) || '', FIRST_MAX) } catch { text = ''; return preview }
-    if (!text && row && typeof row.preview === 'string') {
-      emptyFirsts.delete(k); emptyFirsts.set(k, { mark, at: now() }); bound(emptyFirsts, MEMO_MAX)
+    try { text = clip(firstMessage(agent, thread) || '', FIRST_MAX) } catch { text = '' }
+    if (!text && typeof row?.preview === 'string') {
+      emptyFirsts.delete(k)
+      if (mark) { emptyFirsts.set(k, mark); bound(emptyFirsts, MEMO_MAX) }
       return preview
     }
     emptyFirsts.delete(k)

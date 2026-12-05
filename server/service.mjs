@@ -3659,6 +3659,18 @@ function buildWizardServer(options, lifetime) {
   const autoTagger = createAutoTagger({
     store: () => channelStoreNow(), on: autoTagsOn, scheduled: (agent, thread) => scheduledThread(agent, thread),
     firstMessage: (agent, thread) => agent === MAIN_AGENT_ID && hermesStatePath ? readHermesFirstRequests(hermesStatePath, [thread], { max: 400, db: hermesReadDb.get() }).get(thread) || '' : '',
+    // Issue 761, round 12: what moves when anything is written to the thread (one index read), so an empty first request
+    // is read again only after the thread changed. '' (unreadable): read it every time, as before.
+    firstMark: (agent, thread) => {
+      if (agent !== MAIN_AGENT_ID || !hermesStatePath) return ''
+      const db = hermesReadDb.get()
+      if (!db) return ''
+      // Rows switched off or back on (a rewind) move the mark too, where state.db has an active column.
+      let row
+      try { row = preparedRead(db, 'SELECT COUNT(*) AS n, MAX(id) AS newest, SUM(COALESCE(active, 1)) AS live FROM messages WHERE session_id = ?').get(thread) }
+      catch { row = preparedRead(db, 'SELECT COUNT(*) AS n, MAX(id) AS newest FROM messages WHERE session_id = ?').get(thread) }
+      return row ? `${row.n}:${row.newest ?? ''}:${row.live ?? ''}` : ''
+    },
     // Only a PRIVATE fast router ever sees a chat (the Alert rules rule, issue 552); none: ambiguous chats wait.
     router: () => { try { const fast = resolveFastRouter(readSettings(settingsPath).settings, router); return fast && privateRouter(fast) ? fast : null } catch { return null } },
     fetchImpl: options.autoTagsFetch ?? fetch, defer: true,

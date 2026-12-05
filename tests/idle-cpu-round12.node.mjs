@@ -4,7 +4,7 @@
 //    (its first 50 owner rows are machine notes), up to 50 long rows a chat (`readHermesFirstRequests` under `apply`);
 //  - every run poll (about one a second while a chat is Working) copied and searched the whole model-route journal,
 //    which keeps every model-locked send for its idempotency key (`fetch locked-run-bridge.mjs`).
-// These pin both: the empty answer is read once while the chat's row is unchanged and again when it moves, and a run poll
+// These pin both: the empty answer is read once while the thread in state.db is unchanged and again when it moves, and a run poll
 // finds its journal entry without walking the journal, with exactly the answers as before.
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -17,46 +17,53 @@ import { LockedRunBridge } from '../server/locked-run-bridge.mjs'
 
 const thread = n => `wizard_17957000000${String(n).padStart(2, '0')}_aaaaaaaaaaaa`
 
-function tagger(firstMessage) {
+function tagger(firstMessage, firstMark) {
   const dir = mkdtempSync(join(tmpdir(), 'r12-tags-'))
   const store = createChannelStore(join(dir, 'channels.sqlite')); store.migrateTags()
   store.create({ name: 'Synthetic reports' })
-  let at = 0
-  const t = createAutoTagger({ store: () => store, on: () => true, firstMessage, log: () => {}, now: () => at })
-  return { t, advance: ms => { at += ms }, close: () => { store.close(); rmSync(dir, { recursive: true, force: true }) } }
+  const t = createAutoTagger({ store: () => store, on: () => true, firstMessage, firstMark, log: () => {} })
+  return { t, close: () => { store.close(); rmSync(dir, { recursive: true, force: true }) } }
 }
 
-test('a chat with no visible first request is read from state.db once while its row is unchanged', () => {
+test('a chat with no visible first request is read from state.db once while the thread is unchanged', () => {
   const reads = []
-  const { t, close } = tagger((agent, id) => { reads.push(id); return '' })
+  let mark = '60:7001:60'
+  const { t, close } = tagger((agent, id) => { reads.push(id); return '' }, () => mark)
   try {
-    const row = { id: thread(1), title: 'Synthetic chat', preview: 'Synthetic latest words', message_count: 60, last_active: 1000 }
+    const row = { id: thread(1), title: 'Synthetic chat', preview: 'Synthetic latest words', message_count: 60 }
     for (let i = 0; i < 5; i++) t.apply('hermes', row.id, null, { ...row })
-    assert.equal(reads.length, 1, 'one state.db read for five decorations of the same row')
-    // A new message moves the row: the first request is looked up again (it may have arrived).
-    t.apply('hermes', row.id, null, { ...row, message_count: 62, last_active: 1100 })
+    assert.equal(reads.length, 1, 'one state.db read for five decorations of the same thread')
+    // Anything written to the thread (even while the listing row still says the same) moves the mark: read again.
+    mark = '61:7002:61'
+    t.apply('hermes', row.id, null, { ...row })
     assert.equal(reads.length, 2)
-    t.apply('hermes', row.id, null, { ...row, message_count: 62, last_active: 1100 })
+    t.apply('hermes', row.id, null, { ...row })
     assert.equal(reads.length, 2)
   } finally { close() }
 })
 
-test('a row with no count or time re-reads an empty first request after 5 minutes; a found one is kept for good', () => {
+test('the first request that arrives later is found at once; without a mark every decoration reads, as before', () => {
   const reads = []
-  let first = ''
-  const { t, advance, close } = tagger((agent, id) => { reads.push(id); return first })
+  let first = '', mark = '2:10:2'
+  const { t, close } = tagger((agent, id) => { reads.push(id); return first }, () => mark)
   try {
     const row = { id: thread(2), title: 'Synthetic chat', preview: 'Synthetic latest words' }
     t.apply('hermes', row.id, null, { ...row }); t.apply('hermes', row.id, null, { ...row })
     assert.equal(reads.length, 1)
-    advance(5 * 60_000 + 1)
-    first = 'Synthetic first request'
+    first = 'Synthetic first request'; mark = '3:11:3'
     t.apply('hermes', row.id, null, { ...row })
     assert.equal(reads.length, 2)
-    advance(60 * 60_000)
-    t.apply('hermes', row.id, null, { ...row, message_count: 99 })
+    mark = '9:99:9'
+    t.apply('hermes', row.id, null, { ...row })
     assert.equal(reads.length, 2, 'a visible first request never changes, so it is not read again')
   } finally { close() }
+  const unmarked = []
+  const plain = tagger((agent, id) => { unmarked.push(id); return '' }, () => '')
+  try {
+    const row = { id: thread(3), title: 'Synthetic chat', preview: 'Synthetic latest words' }
+    for (let i = 0; i < 3; i++) plain.t.apply('hermes', row.id, null, { ...row })
+    assert.equal(unmarked.length, 3)
+  } finally { plain.close() }
 })
 
 test('a run poll finds its model-route journal entry without walking the journal, with the same answers', async () => {
