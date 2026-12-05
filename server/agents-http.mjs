@@ -21,6 +21,7 @@ import { fullRetryInput, ownerRetryRows, searchMessageText } from './session-det
 import { createListWindows, selectWindow } from './session-list-window.mjs'
 import { classifyRunError, failureReasonOf, unnamedFailureCopy } from './run-error.mjs'
 import { markHeldFirstSends } from './held-first-send.mjs'
+import { etagMatches } from './history-memo.mjs'
 const listWindows = new WeakMap()
 const agentListSnapshots = new WeakMap()
 const profileRunCache = new WeakMap()
@@ -279,7 +280,10 @@ const GRANT_ROUTE = /^\/wizard\/v1\/agent-grants(?:\/(grant_[a-f0-9]{12}))?$/u
 
 /** True when the agent exists and is private. */
 export function isPrivateAgent(registry, id) {
-  return Boolean(id) && (registry.read(id)?.privacy === 'private' || registry.read(id)?.role === 'recovery')
+  if (!id) return false
+  // One registry read (each one stats the agent and app files): this runs several times on every routed request.
+  const agent = registry.read(id)
+  return agent?.privacy === 'private' || agent?.role === 'recovery'
 }
 
 /** Owner (or the Service itself) may open any agent; an agent credential only its own. */
@@ -914,6 +918,16 @@ export async function proxyToAgent(ctx, { agent, method, upstreamPath, searchPar
   for (const key of ['window','q','overrides','snapshot','cursor','fields','mode','channel']) query.delete(key)
   query.delete('view')
   query.delete('snapshot')
+  // Issue 761, round 16: a routed agent's open chat is re-read every few seconds by each open window, as the main
+  // agent's is, but only the main agent's answer was kept (history-memo.mjs), so every read of a routed chat ran every
+  // projection below over the whole page again (~30 ms of the Service's one thread per page). The agent's page is still
+  // fetched every time (through its queue, so restored owner turns and queue changes are in those bytes); when those
+  // bytes, the agent's record and everything else named in `extra` (switches, the sweep card) are unchanged, the kept
+  // answer is sent again (304 to its ETag), for at most a minute. A page that names files in the agent's home also
+  // names their state (`historyFiles`), and is built again whenever a sandboxed copy is due to be read again, so a file
+  // the agent rewrote shows as before.
+  const historyAsk = ctx.historyMemo && method === 'GET' && searchParams.get('view') === 'wizard' && /^\/api\/sessions\/[^/]+\/messages$/u.test(upstreamPath)
+    ? { key: `${agent.id}\n${upstreamPath}?${searchParams}`, extra: '' } : null
   const controller = new AbortController()
   request.once('aborted', () => controller.abort())
   response.once('close', () => { if (!response.writableEnded) controller.abort() })
@@ -947,6 +961,19 @@ export async function proxyToAgent(ctx, { agent, method, upstreamPath, searchPar
   }
   let result = Buffer.from(await upstream.arrayBuffer())
   if (secrets.some((secret) => result.includes(Buffer.from(secret)))) { sendJson(response, 502, { error: 'unsafe_upstream_response', check: 'agent.response' }); return }
+  const historyPage = historyAsk && upstream.status === 200 && contentType.includes('application/json') ? result : null
+  let historyFiles = ''
+  if (historyPage) {
+    try { historyFiles = ctx.historyFiles ? ctx.historyFiles(agent, historyPage) : '' } catch { historyFiles = null }
+    historyAsk.extra = JSON.stringify([agent, ctx.historyExtra?.(agent.id, sessionIdFromPath(upstreamPath)) ?? '', historyFiles])
+  }
+  const keptHistory = historyPage && historyFiles !== null ? ctx.historyMemo.get(historyAsk.key, historyPage, historyAsk) : null
+  if (keptHistory) {
+    registry.observeSessions?.(agent.id, [sessionIdFromPath(upstreamPath)])
+    if (etagMatches(request, keptHistory.etag)) { response.writeHead(304, { ...responseHeaders, ETag: keptHistory.etag }); response.end() }
+    else { response.writeHead(200, { ...responseHeaders, ETag: keptHistory.etag, 'Content-Length': keptHistory.body.length }); response.end(keptHistory.body) }
+    return
+  }
   if (upstream.ok && contentType.includes('application/json')) {
     const info = registry.threadAgent(agent)
     if (method === 'GET' && /^\/v1\/runs\/[^/]+$/u.test(upstreamPath)) {
@@ -1099,6 +1126,11 @@ export async function proxyToAgent(ctx, { agent, method, upstreamPath, searchPar
     if (messageHistory && ctx.projectAgentHistory) result = await ctx.projectAgentHistory(result, agent, searchParams.get('view') === 'wizard' ? sessionIdFromPath(upstreamPath) : '')
     // A finished run's output carries the same MEDIA lines the history will; project it identically.
     else if (method === 'GET' && /^\/v1\/runs\/[^/]+$/u.test(upstreamPath) && ctx.projectAgentHistory) result = await ctx.projectAgentHistory(result, agent)
+  }
+  if (historyPage) {
+    const kept = ctx.historyMemo.set(historyAsk.key, historyPage, result, { ...historyAsk, contentType })
+    responseHeaders.ETag = kept.etag
+    if (etagMatches(request, kept.etag)) { response.writeHead(304, responseHeaders); response.end(); return }
   }
   response.writeHead(upstream.status, { ...responseHeaders, 'Content-Length': result.length })
   response.end(result)

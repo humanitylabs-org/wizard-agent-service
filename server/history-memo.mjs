@@ -27,6 +27,9 @@ export const HISTORY_LIVE_PEEK_MS = 15_000
 // mark_walks / marks_kept (round 14): how often service.mjs walked a thread's state.db rows for its mark, and how often
 // it reused the walk because state.db had no new commit since.
 export const historyMemoStats = { hits: 0, misses: 0, unchanged: 0, mark_walks: 0, marks_kept: 0 }
+// Issue 761, round 16: the same counters for routed agents' open chats (agents-http.mjs proxyToAgent), kept apart so a
+// box's /wizard/list-cache shows which side its history reads land on.
+export const routedHistoryMemoStats = { hits: 0, misses: 0, unchanged: 0 }
 
 const digest = (bytes) => createHash('sha256').update(bytes).digest('base64url')
 const turnsSignature = (turns) => JSON.stringify((Array.isArray(turns) ? turns : []).map((turn) => [turn?.publicRunId, turn?.status, turn?.terminalAt ?? null,
@@ -57,19 +60,19 @@ function sameQueue(entry, queue) {
   return true
 }
 
-export function createHistoryMemo({ max = 48, maxBytes = 4 * 1024 * 1024, ttlMs = HISTORY_MEMO_TTL_MS, liveMs = HISTORY_LIVE_PEEK_MS, now = Date.now } = {}) {
+export function createHistoryMemo({ max = 48, maxBytes = 4 * 1024 * 1024, ttlMs = HISTORY_MEMO_TTL_MS, liveMs = HISTORY_LIVE_PEEK_MS, now = Date.now, stats = historyMemoStats } = {}) {
   const held = new Map()
   return {
     /** The kept answer for `key` when `upstream` and the thread's state are unchanged, else null. */
     get(key, upstream, { queue = null, extra = '', threadMark = '' } = {}) {
       const entry = held.get(key)
-      if (!entry || now() - entry.at > ttlMs || entry.extra !== extra || entry.upstream !== digest(upstream)) { historyMemoStats.misses++; return null }
-      if (!sameQueue(entry, queue)) { historyMemoStats.misses++; return null }
+      if (!entry || now() - entry.at > ttlMs || entry.extra !== extra || entry.upstream !== digest(upstream)) { stats.misses++; return null }
+      if (!sameQueue(entry, queue)) { stats.misses++; return null }
       // The page itself is unchanged: from here the thread's rows as they are now stand for it.
       entry.threadMark = threadMark
       entry.checkedAt = now()
       held.delete(key); held.set(key, entry)
-      historyMemoStats.hits++
+      stats.hits++
       return entry
     },
     /** The kept answer for `key` without the page: only when the thread's state.db rows are unchanged too. */
@@ -81,7 +84,7 @@ export function createHistoryMemo({ max = 48, maxBytes = 4 * 1024 * 1024, ttlMs 
       try { going ||= Boolean(queue) && !allFinished(queue.turns()) } catch { return null }
       if (going && now() - (entry.checkedAt ?? entry.at) > liveMs) return null
       held.delete(key); held.set(key, entry)
-      historyMemoStats.unchanged++
+      stats.unchanged++
       return entry
     },
     /** Keeps `body` (the finished answer) for `key`. Returns the entry, with its ETag. */

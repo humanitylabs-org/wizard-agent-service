@@ -89,7 +89,8 @@ export const serverChecks = {
     assert.equal(first.status, 200)
     assert.match(first.text, /Synthetic memo words 5/)
     assert.equal(second.text, first.text, 'an unchanged chat reads the same')
-    if (s.kind === 'main') assert.ok(first.etag, 'the main agent\u2019s open-chat answer carries an ETag')
+    // Round 16: routed kinds keep their open-chat answer too, so every kind sends an ETag.
+    assert.ok(first.etag, `${s.kind}: the open-chat answer carries an ETag`)
     if (first.etag) {
       const again = await read({ 'If-None-Match': first.etag })
       assert.equal(again.status, 304)
