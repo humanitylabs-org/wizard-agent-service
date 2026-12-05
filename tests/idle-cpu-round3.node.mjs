@@ -145,9 +145,10 @@ test('schedules: unfinished runs come from a partial index, and an unchanged pol
       AND (json_extract(data,'$.kind')='watch' OR instant > ?)`).all(0).map(row => row.detail).join(' | ')
     assert.match(plan, /schedule_unfinished/)
     for (let i = 0; i < 4; i++) scheduler.create({ name: `Job ${i}`, when: { cron: '0 7 * * *' }, prompt: 'Synthetic prompt' })
+    // Round 10: the read projects from kept jobs (each with its revision), so count projections, not whole-list parses.
     let lists = 0
-    const list = scheduler.list.bind(scheduler)
-    scheduler.list = () => { lists++; return list() }
+    const project = scheduler.project.bind(scheduler)
+    scheduler.project = job => { lists++; return project(job) }
     const get = async (headers = {}) => {
       const sent = []
       const response = { writeHead: (status, h) => sent.push({ status, h }), end: () => {} }
@@ -158,16 +159,16 @@ test('schedules: unfinished runs come from a partial index, and an unchanged pol
     const first = await get()
     assert.equal(first.status, 200)
     assert.equal(first.value.schedules.length, 4)
-    assert.equal(lists, 1)
+    assert.equal(lists, 4)
     const second = await get()
     assert.deepEqual(second.value, first.value)
     assert.equal(second.h.ETag, first.h.ETag)
-    assert.equal(lists, 1, 'an unchanged list is not parsed and projected again')
+    assert.equal(lists, 4, 'an unchanged list is not parsed and projected again')
     assert.equal((await get({ 'if-none-match': first.h.ETag })).status, 304)
     // A change shows on the next poll.
     scheduler.update(first.value.schedules[0].id, { name: 'Renamed job' })
     const third = await get()
-    assert.equal(lists, 2)
+    assert.equal(lists, 5, 'only the renamed job is projected again')
     assert.ok(third.value.schedules.some(job => job.name === 'Renamed job'))
     assert.notEqual(third.h.ETag, first.h.ETag)
 

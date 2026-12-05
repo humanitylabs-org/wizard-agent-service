@@ -275,6 +275,33 @@ export class Scheduler {
     // Issue 761: refreshRuns (every Schedules read and every tick) asks for the admitted occurrences that have not
     // finished. Every occurrence ever run is kept, so without this it read the whole history each time.
     this.db.exec('CREATE INDEX IF NOT EXISTS schedule_unfinished ON schedule_occurrences(admitted) WHERE finished_at IS NULL')
+    // Issue 761, round 10: each job's revision, moved by triggers on any write to the job or to one of its occurrences
+    // (also another connection's). `rev` comes from one counter that only grows, so an unchanged counter means nothing
+    // a Schedules read shows has changed, and a moved one names the jobs to project again. Before this every Schedules
+    // read on a busy box re-projected every job (a `latest` lookup each) after any write anywhere in the file.
+    const revTable = this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schedule_rev'").get()
+    // The trigger bodies use no conflict clause of their own: inside a trigger, the outer statement's (reserve()'s
+    // INSERT OR IGNORE) would replace it, and an ignored revision write would leave a changed job looking unchanged.
+    const bump = id => `UPDATE schedule_rev SET rev = (SELECT n FROM schedule_rev_seq WHERE id = 1) WHERE job_id = ${id};
+        INSERT INTO schedule_rev (job_id, rev) SELECT ${id}, n FROM schedule_rev_seq WHERE id = 1 AND NOT EXISTS (SELECT 1 FROM schedule_rev WHERE job_id = ${id});`
+    this.db.exec(`CREATE TABLE IF NOT EXISTS schedule_rev (job_id TEXT PRIMARY KEY, rev INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS schedule_rev_seq (id INTEGER PRIMARY KEY CHECK (id = 1), n INTEGER NOT NULL);
+      INSERT OR IGNORE INTO schedule_rev_seq (id, n) VALUES (1, 0);
+      ${[['schedules', 'id'], ['schedule_occurrences', 'job_id']].flatMap(([table, column]) => [
+    `CREATE TRIGGER IF NOT EXISTS ${table}_rev_insert AFTER INSERT ON ${table} BEGIN
+        UPDATE schedule_rev_seq SET n = n + 1 WHERE id = 1;
+        ${bump(`NEW.${column}`)}
+      END;`,
+    `CREATE TRIGGER IF NOT EXISTS ${table}_rev_update AFTER UPDATE ON ${table} BEGIN
+        UPDATE schedule_rev_seq SET n = n + 1 WHERE id = 1;
+        ${bump(`NEW.${column}`)}
+        ${bump(`OLD.${column}`)}
+      END;`,
+    `CREATE TRIGGER IF NOT EXISTS ${table}_rev_delete AFTER DELETE ON ${table} BEGIN
+        UPDATE schedule_rev_seq SET n = n + 1 WHERE id = 1;
+        ${bump(`OLD.${column}`)}
+      END;`]).join('\n      ')}`)
+    if (!revTable) this.db.exec('INSERT OR REPLACE INTO schedule_rev (job_id, rev) SELECT id, 0 FROM schedules')
     this.lookup = lookup
     // (occurrence, receipt) => the run queue's own status for receipt.run_id, or null. Read when the run lookup
     // fails, so a finished run whose result can't be fetched still stops counting as in flight.
@@ -309,7 +336,12 @@ export class Scheduler {
   }
   transaction(fn) {
     this.db.exec('BEGIN IMMEDIATE')
-    try { const result = fn(); this.db.exec('COMMIT'); return result } catch (error) { this.db.exec('ROLLBACK'); throw error }
+    try { const result = fn(); this.db.exec('COMMIT'); return result } catch (error) {
+      this.db.exec('ROLLBACK')
+      // A rolled-back write takes its revisions back with it, so jobs kept from inside it may not be reused.
+      this.jobCache = null
+      throw error
+    }
   }
   list() { return this.db.prepare('SELECT data FROM schedules ORDER BY id').all().map(row => JSON.parse(row.data)) }
   // Issue 761: moves on every write to this file, ours (total_changes()) or another connection's commit (PRAGMA
@@ -317,25 +349,63 @@ export class Scheduler {
   changeMark() {
     return `${this.db.prepare('SELECT total_changes() AS n').get().n}:${this.db.prepare('PRAGMA data_version').get().data_version}`
   }
-  // A read kept until the file changes. The value is shared: callers never change it.
+  // Issue 761, round 10: every job kept parsed with its revision (schedule_rev), in `ORDER BY id` order. While the
+  // revision counter stands still this is one O(1) read; after a write only the jobs whose revision moved are read and
+  // parsed again. Each entry also keeps its projection and hash once asked. Shared: callers never change them.
+  kept() {
+    const seq = this.statement('SELECT n FROM schedule_rev_seq WHERE id = 1').get()?.n ?? 0
+    if (this.jobCache?.seq === seq) return this.jobCache
+    const held = this.jobCache?.byId || new Map()
+    const byId = new Map()
+    const read = this.statement('SELECT data FROM schedules WHERE id=?')
+    for (const { id, rev } of this.statement('SELECT s.id AS id, r.rev AS rev FROM schedules s LEFT JOIN schedule_rev r ON r.job_id = s.id ORDER BY s.id').all()) {
+      const prior = held.get(id)
+      if (prior && rev !== null && prior.rev === rev) { byId.set(id, prior); continue }
+      const row = read.get(id)
+      if (row) byId.set(id, { rev, job: JSON.parse(row.data), projected: null, hash: null })
+    }
+    this.jobCache = { seq, byId, jobs: [...byId.values()].map(entry => entry.job), memos: new Map() }
+    return this.jobCache
+  }
+  /** Every job, kept (see kept()). Read-only: copy a job (this.get(id)) before changing it. */
+  jobs() { return this.kept().jobs }
+  projected(entry) { return (entry.projected ??= this.project(entry.job)) }
+  // A read kept until a schedule or one of its occurrences changes (round 10: the per-job revisions, so writes
+  // elsewhere in the file no longer throw it away). The value is shared: callers never change it.
   memoized(name, read) {
-    const mark = this.changeMark()
-    this.memos ??= new Map()
-    const held = this.memos.get(name)
-    if (held?.mark === mark) return held.value
+    const { memos } = this.kept()
+    if (memos.has(name)) return memos.get(name)
     const value = read()
-    this.memos.set(name, { mark, value })
+    memos.set(name, value)
     return value
+  }
+  // The Schedules list (all jobs, or one kind's), projected, with its ETag. Issue 761, round 10: a read after a write
+  // projects only the jobs that changed (a `latest` lookup each), and the ETag is a hash over each job's own hash, so
+  // it still moves exactly when the answer does without hashing the whole (MBs) answer again.
+  scheduleList(kind = null) {
+    return this.memoized(`schedules\n${kind ?? ''}`, () => {
+      const hash = createHash('sha256').update(`${kind ?? ''}\n`)
+      const schedules = []
+      for (const entry of this.kept().byId.values()) {
+        if (kind !== null && (entry.job.kind ?? 'run') !== kind) continue
+        const projected = this.projected(entry)
+        entry.hash ??= createHash('sha256').update(JSON.stringify(projected)).digest('base64url')
+        hash.update(entry.hash)
+        schedules.push(projected)
+      }
+      return { value: { schedules }, etag: `"${hash.digest('base64url').slice(0, 27)}"` }
+    })
   }
   // The active follow-ups of one agent's chats, Map thread -> { count, names, nextRun }. Every Chats list (main and
   // each routed agent) asks for it, and it used to parse and project every schedule each time (issue 761).
   followUpIndex(agent) {
     return this.memoized(`follow-ups\n${agent}`, () => {
       const byThread = new Map()
-      for (const job of this.list()) {
+      for (const entry of this.kept().byId.values()) {
+        const job = entry.job
         if (job.kind !== 'watch' || !job.enabled || !job.thread || job.agent !== agent) continue
         const list = byThread.get(job.thread) || []
-        list.push(this.project(job)); byThread.set(job.thread, list)
+        list.push(this.projected(entry)); byThread.set(job.thread, list)
       }
       const out = new Map()
       for (const [thread, jobs] of byThread) {
@@ -351,19 +421,18 @@ export class Scheduler {
     return this.db.prepare("SELECT data FROM schedules WHERE coalesce(json_extract(data, '$.kind'), 'run') = ? ORDER BY id").all(String(kind)).map(row => JSON.parse(row.data))
   }
   // Who owns each chat a `createThread` job opened: Map thread -> Set of job agents. List builds ask this once per
-  // chat row (issue 584), so it is built once and kept until a schedule write (ours, or another connection's commit
-  // seen through PRAGMA data_version); it never re-parses the whole table per row.
+  // chat row (issue 584), so it is built once and kept until a schedule write (ours, or another connection's commit);
+  // it never re-parses the whole table per row.
   createdThreads() {
-    const version = `${this.scheduleWrites || 0}:${this.db.prepare('PRAGMA data_version').get().data_version}`
-    if (this.createdThreadIndex?.version === version) return this.createdThreadIndex.threads
-    const threads = new Map()
-    for (const job of this.list()) {
-      if (!job.createThread || typeof job.thread !== 'string' || !job.thread) continue
-      if (!threads.has(job.thread)) threads.set(job.thread, new Set())
-      threads.get(job.thread).add(job.agent)
-    }
-    this.createdThreadIndex = { version, threads }
-    return threads
+    return this.memoized('created-threads', () => {
+      const threads = new Map()
+      for (const job of this.jobs()) {
+        if (!job.createThread || typeof job.thread !== 'string' || !job.thread) continue
+        if (!threads.has(job.thread)) threads.set(job.thread, new Set())
+        threads.get(job.thread).add(job.agent)
+      }
+      return threads
+    })
   }
   get(jobId) {
     const row = this.db.prepare('SELECT data FROM schedules WHERE id=?').get(jobId)
@@ -729,8 +798,10 @@ export class Scheduler {
     if (schedule && this.nightly) { try { await this.nightly(this.now()) } catch { console.error('[scheduler] nightly check failed') } }
     if (schedule) this.transaction(() => {
       const now = this.now()
-      for (const job of this.list()) {
-        if (!job.enabled || job.nextAt === null || job.nextAt > now) continue
+      // Issue 761, round 10: the kept jobs pick the due ones; only those are read fresh, since they are changed below.
+      for (const held of this.jobs()) {
+        if (!held.enabled || held.nextAt === null || held.nextAt > now) continue
+        const job = this.get(held.id)
         const pending = this.db.prepare('SELECT 1 FROM schedule_occurrences WHERE job_id=? AND admitted=0 LIMIT 1').get(job.id)
         // A slow check cannot overlap its next poll. Unlike ordinary scheduled work, a watcher never ages out into
         // another admission: its exact run must become terminal, or the owner must explicitly stop the watcher.
@@ -1022,7 +1093,8 @@ export async function handleSchedulesApi(request, response, url, { scheduler, re
       const value = { schedules: jobs.filter(job => kind === null || (job.kind ?? 'run') === kind).map(job => scheduler.project(job)) }
       return { value, etag: `"${createHash('sha256').update(JSON.stringify(value)).digest('base64url').slice(0, 27)}"` }
     }
-    const { value, etag } = typeof scheduler.memoized === 'function' ? scheduler.memoized(`schedules\n${kind ?? ''}`, read) : read()
+    const { value, etag } = typeof scheduler.scheduleList === 'function' ? scheduler.scheduleList(kind)
+      : typeof scheduler.memoized === 'function' ? scheduler.memoized(`schedules\n${kind ?? ''}`, read) : read()
     const asked = String(request.headers['if-none-match'] ?? '').split(',').map(tag => tag.trim().replace(/^W\//, ''))
     if (asked.includes(etag)) { response.writeHead(304, { ETag: etag, 'Cache-Control': 'no-store' }); response.end() }
     else sendJson(response, 200, value, { ETag: etag })
