@@ -66,10 +66,20 @@ export const STALL_NAMES = 8
 export const LAG_LOG_DELAY_MS = 1000
 export const LAG_LOG_UTILIZATION = 0.9
 export const lagWorthy = window => window.delay_max_ms >= LAG_LOG_DELAY_MS || window.utilization >= LAG_LOG_UTILIZATION
-export function lagLine(window, windowRoutes, inFlight, { top = 5, stalls = [], waiting = 0, blocking = [], hot = null, cpuPct = null } = {}) {
-  if (!lagWorthy(window)) return ''
-  const busiest = [...windowRoutes].sort((a, b) => b[1].total_ms - a[1].total_ms).slice(0, top)
+// Issue 761, round 11: the box's quiet ~15% never reached the journal, because only a slow window was logged. A window
+// that used this much of a core is logged too (at most once per CPU_LOG_EVERY_MS unless it was also slow), with its
+// busiest routes and `hot` frames, and the last WINDOWS_KEEP windows are kept for `GET /wizard/list-cache` `speed.windows`.
+export const CPU_LOG_PCT = 5
+export const CPU_LOG_EVERY_MS = 300_000
+export const WINDOWS_KEEP = 15
+export const cpuWorthy = cpuPct => Number.isFinite(cpuPct) && cpuPct >= CPU_LOG_PCT
+export function busiestRoutes(windowRoutes, top = 5) {
+  return [...windowRoutes].sort((a, b) => b[1].total_ms - a[1].total_ms).slice(0, top)
     .map(([key, row]) => { const [method, route] = JSON.parse(key === '[overflow]' ? '["","[overflow]"]' : key); return { method, route, count: row.count, total_ms: Math.round(row.total_ms) } })
+}
+export function lagLine(window, windowRoutes, inFlight, { top = 5, stalls = [], waiting = 0, blocking = [], hot = null, cpuPct = null, busy = false } = {}) {
+  if (!lagWorthy(window) && !busy) return ''
+  const busiest = busiestRoutes(windowRoutes, top)
   const round = value => Math.round(value * 10) / 10
   return `[event-loop] ${JSON.stringify({ window_ms: window.window_ms, delay_p99_ms: round(window.delay_p99_ms),
     delay_max_ms: round(window.delay_max_ms), utilization: Math.round(window.utilization * 100) / 100, ...(Number.isFinite(cpuPct) ? { cpu_pct: round(cpuPct) } : {}),
@@ -218,14 +228,25 @@ export function createSpeedMeter({ windowMs = 60_000, maxRoutes = 256, stallChec
       delay_max_ms: delay.count ? delay.max / 1e6 : 0,
       utilization: performance.eventLoopUtilization(current, previous).utilization }
   }
+  const windows = []
+  let lastCpuLog = -Infinity
   const timer = setInterval(() => {
     completed = sample()
     try {
-      const blocking = profiler?.rotate(lagWorthy(completed)) ?? []
       // The whole process's CPU in the window (every thread: GC and workers too), next to the main thread's utilization,
       // which also counts time blocked on disk or a throttled host (issue 761).
       const cpu = process.cpuUsage(cpuBefore), cpuPct = completed.window_ms > 0 ? (cpu.user + cpu.system) / 10 / completed.window_ms : null
-      const line = lagLine(completed, windowRoutes, inFlight, { stalls, waiting, blocking, hot: profiler?.hot ?? null, cpuPct }); if (line) log(line)
+      const slow = lagWorthy(completed), busy = cpuWorthy(cpuPct)
+      const blocking = profiler?.rotate(slow || busy) ?? []
+      const hot = profiler?.hot ?? null
+      const round = value => Math.round(value * 10) / 10
+      windows.push({ ended_at: new Date().toISOString(), window_ms: completed.window_ms, ...(Number.isFinite(cpuPct) ? { cpu_pct: round(cpuPct) } : {}),
+        utilization: Math.round(completed.utilization * 100) / 100, delay_max_ms: round(completed.delay_max_ms), busiest: busiestRoutes(windowRoutes),
+        ...(hot && (hot.self?.length || hot.under?.length) ? { hot } : {}) })
+      if (windows.length > WINDOWS_KEEP) windows.splice(0, windows.length - WINDOWS_KEEP)
+      const at = now(), logBusy = busy && at - lastCpuLog >= CPU_LOG_EVERY_MS
+      const line = lagLine(completed, windowRoutes, inFlight, { stalls, waiting, blocking, hot, cpuPct, busy: logBusy })
+      if (line) { log(line); if (busy) lastCpuLog = at }
     } catch { /* observational only */ }
     previous = performance.eventLoopUtilization(); started = now(); delay.reset(); windowRoutes = new Map(); stalls = []; cpuBefore = process.cpuUsage()
   }, windowMs)
@@ -280,7 +301,7 @@ export function createSpeedMeter({ windowMs = 60_000, maxRoutes = 256, stallChec
       }
       return done
     },
-    stats: () => ({ event_loop: completed || sample(), routes: Object.fromEntries([...routes].map(([key, row]) => {
+    stats: () => ({ event_loop: completed || sample(), windows: windows.map(window => ({ ...window })), routes: Object.fromEntries([...routes].map(([key, row]) => {
       const sorted = [...row.samples].sort((a, b) => a - b)
       return [key, { count: row.count, total_ms: row.total_ms, sample_count: sorted.length, p95_ms: sorted[Math.ceil(sorted.length * 0.95) - 1] ?? 0 }]
     })) }),
