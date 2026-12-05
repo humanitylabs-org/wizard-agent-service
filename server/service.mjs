@@ -2015,7 +2015,10 @@ export function projectWizardMessageHistory(result, sourceResult = result) {
   const replayKey = (item) => {
     const role = item?.role ?? item?.author
     const at = item?.timestamp
-    return (role === 'user' || role === 'assistant') && typeof replayText(item?.content) === 'string' && typeof at === 'number' && Number.isFinite(at)
+    // replayText gives a string exactly for string or list content: ask that, not the whole text (issue 761, round 13:
+    // this ran visibleMemoryText over every owner and reply row two or three times on each history rebuild).
+    const content = item?.content
+    return (role === 'user' || role === 'assistant') && (typeof content === 'string' || Array.isArray(content)) && typeof at === 'number' && Number.isFinite(at)
       ? `${String(item?.session_id ?? '')}\u0000${role}\u0000${at}` : ''
   }
   const mergedReplay = (earlierText, laterText, pageTexts) => {
@@ -7821,7 +7824,7 @@ function buildWizardServer(options, lifetime) {
   })
   lifetime.own(() => incognito.close(), () => incognito.close())
   const standardRetrievalRate = new Map()
-  const speedMeter = createSpeedMeter({ stallProfile: options.stallProfile === true })
+  const speedMeter = createSpeedMeter({ stallProfile: options.stallProfile === true, ...(Number.isInteger(options.stallProfileEvery) && options.stallProfileEvery >= 1 ? { profileEvery: options.stallProfileEvery } : {}) })
   lifetime.own(() => speedMeter.close(), () => speedMeter.close())
   // One looping device only slows itself (issue 513): identical writes share a result, the rest are capped per device + route.
   const clientStorm = createClientStormGuard(options.clientStorm ?? {})
