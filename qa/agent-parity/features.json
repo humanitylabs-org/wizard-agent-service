@@ -2997,6 +2997,23 @@
       "policy_exemptions": []
     },
     {
+      "id": "chat-follow-up-working",
+      "description": "wizard-ux issue 2482 (a bug fix, on for everyone): a thread whose turn ended done or fyi while an active same-thread follow-up (the row's wizard_follow_up watcher, active with a count) still owes the owner a result stays Working: Smart inbox puts it in Sent › Working with one spinner (not in Inbox with no mark), the Working group and counts hold it, the row icon and the open thread's header show the Working spinner, and a reload keeps it. When the watcher completes, fails or is stopped (the row loses wizard_follow_up) it settles as before; while the thread waits on the owner (needs_you, check, an approval or a recovery) that shows instead; an archived or snoozed thread stays as he left it; a graceful restart never counts a watcher as running work (isRunWorking). Main and routed threads (host-profile, container, restricted) follow the same rule from their own row (WizChatsListModel isListWorking / followUpWorking).",
+      "layer": "ux",
+      "how_to_test": "In wizard-ux run node --test tests/follow-up-working.test.mjs (the real list model and chats.js stiKind plus the thread header's mark rule: done turn with an active watcher, no watcher, stopped, needs_you, check, approval, recovery, archived, snoozed, restart; main, host-profile, container and restricted threads) and the browser proof QA_AGENT_SERVICE=<this repo> node tests/qa-follow-up-working.cjs (the real Agent Service with its Hermes fixture and real scheduler, served shell, phone 412 px; LATE=1 creates the watcher after the list loaded). Synthetic fixtures only.",
+      "source_refs": [
+        "wizard-ux/web/core/chats-list-model.js",
+        "wizard-ux/web/core/chats-status.js",
+        "wizard-ux/web/core/chats-threadpaint.js"
+      ],
+      "reference_tests": [
+        "wizard-ux/tests/follow-up-working.test.mjs",
+        "wizard-ux/tests/qa-follow-up-working.cjs"
+      ],
+      "fixture": null,
+      "policy_exemptions": []
+    },
+    {
       "id": "chat-reply-actions",
       "description": "wizard-ux issue 1973 part 2 (on for everyone, switch wizard/reply-actions removed; on top of the reply buttons): a [WIZARD_BUTTONS_V1] button may declare \"action\":{\"app\",\"tool\",\"args\"}. A tap posts only {thread, message, group, button, agent} to POST /wizard/v1/reply-actions (owner only); the Service reads the action from that message in the thread's own history through its own proxy (main and routed agents alike, scoped to the thread's agent), calls the app's tool through the gateway (agent-bridge callAppTool) on that agent's app grant, starts no run and calls no model, and saves the outcome per thread (GET /wizard/v1/reply-actions?thread=): the picked button and one machine line from the app's answer, or the failure, shown inline with Retry. An unknown, not granted or not installed app is refused and saved as a failure. Buttons without an action keep the chat-reply-buttons behaviour. Every main and routed run carries the action-button note with the reply buttons note wherever the agent bridge runs (server/reply-actions.mjs; WIZARD_AGENT_BRIDGE=off has no route and no note); an old saved wizard/reply-actions value in the Look file changes nothing.",
       "layer": "ux",
