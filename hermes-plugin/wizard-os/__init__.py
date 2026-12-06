@@ -26,6 +26,7 @@ try:  # loaded as a package by Hermes
     from . import messaging_replies as _messaging_replies
     from . import capability_guard as _capability_guard
     from . import wizard_persona as _wizard_persona
+    from . import cron_notified as _cron_notified
 except ImportError:  # loaded as a plain module (tests)
     import kernel as _kernel  # type: ignore[no-redef]
     import media as _media  # type: ignore[no-redef]
@@ -34,6 +35,7 @@ except ImportError:  # loaded as a plain module (tests)
     import messaging_replies as _messaging_replies  # type: ignore[no-redef]
     import capability_guard as _capability_guard  # type: ignore[no-redef]
     import wizard_persona as _wizard_persona  # type: ignore[no-redef]
+    import cron_notified as _cron_notified  # type: ignore[no-redef]
 
 logger = logging.getLogger(__name__)
 SECTION_ID = "wizard-os.kernel"
@@ -214,6 +216,9 @@ def register(ctx) -> None:
     if hasattr(ctx, "register_hook"):
         ctx.register_hook("transform_llm_output", _media.transform_llm_output)
         # Look up before installing (issue 463): refuses only installs that duplicate a capability the box has.
+        # A scheduled run that already told the owner with notify: note it for the Notifications relay, so its
+        # end-of-run reply is not posted again (notifications issue 39; cron_notified.py).
+        _cron_notified.register(ctx)
         _capability_guard.register(ctx)
         _app_skill_guard.register(ctx)
     # Replies typed in WizardOS into a Telegram/Slack chat go through that chat's own connection (issue 427; the
