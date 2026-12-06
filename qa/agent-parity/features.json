@@ -3014,6 +3014,23 @@
       "policy_exemptions": []
     },
     {
+      "id": "chat-one-stop",
+      "description": "wizard-os issue 1381 (switch wizard/one-stop, off by default): while a chat runs (its run, or an active same-thread follow-up watcher keeping it Working), the red square in the message box is its only Stop. The row under the last reply drops its Stop pill (Stop watching); the red square stops the run and, when one is active, the watcher (LIVE.stopWatching with the thread's own owner scope); a chat kept Working only by a watcher gets the red square too. Settled chats and the chats list keep Stop watching. Switch off: unchanged.",
+      "layer": "ux",
+      "how_to_test": "In wizard-ux run node --test tests/one-stop.test.mjs (the real switch reader, the thread paint's canStop/oneStop and row statements and the red square's click line, switch on and off, for main, host-profile, container and restricted threads: the watcher stop carries each thread's owner) and the browser proof QA_AGENT_SERVICE=<this repo> node tests/qa-one-stop.cjs (the real Agent Service with its Hermes fixture and real scheduler, served shell, phone 412 px: off keeps the row's Stop pill, on shows only the red square and tapping it stops the watcher). Synthetic fixtures only.",
+      "source_refs": [
+        "wizard-ux/web/core/chats-threadacts.js",
+        "wizard-ux/web/core/chats-threadpaint.js",
+        "wizard-ux/web/core/chats-bind.js"
+      ],
+      "reference_tests": [
+        "wizard-ux/tests/one-stop.test.mjs",
+        "wizard-ux/tests/qa-one-stop.cjs"
+      ],
+      "fixture": null,
+      "policy_exemptions": []
+    },
+    {
       "id": "chat-reply-actions",
       "description": "wizard-ux issue 1973 part 2 (on for everyone, switch wizard/reply-actions removed; on top of the reply buttons): a [WIZARD_BUTTONS_V1] button may declare \"action\":{\"app\",\"tool\",\"args\"}. A tap posts only {thread, message, group, button, agent} to POST /wizard/v1/reply-actions (owner only); the Service reads the action from that message in the thread's own history through its own proxy (main and routed agents alike, scoped to the thread's agent), calls the app's tool through the gateway (agent-bridge callAppTool) on that agent's app grant, starts no run and calls no model, and saves the outcome per thread (GET /wizard/v1/reply-actions?thread=): the picked button and one machine line from the app's answer, or the failure, shown inline with Retry. An unknown, not granted or not installed app is refused and saved as a failure. Buttons without an action keep the chat-reply-buttons behaviour. Every main and routed run carries the action-button note with the reply buttons note wherever the agent bridge runs (server/reply-actions.mjs; WIZARD_AGENT_BRIDGE=off has no route and no note); an old saved wizard/reply-actions value in the Look file changes nothing.",
       "layer": "ux",
