@@ -97,6 +97,15 @@ class CronNotifiedTests(unittest.TestCase):
         self.assertEqual(len(got), notes.KEEP_LINES)
         self.assertNotIn('cron_old', [x['session'] for x in got])
 
+    def test_notes_of_retired_jobs_are_purged(self):
+        gone = notes.record('retired000001', 'cron_x', at=time.time() - 20 * 86400)
+        fresh = notes.record('active000001', 'cron_y', at=time.time() - 86400)
+        old = time.time() - 20 * 86400
+        os.utime(gone, (old, old))
+        self.call()
+        self.assertFalse(gone.exists())
+        self.assertTrue(fresh.exists())
+
     def test_a_job_id_that_is_not_a_plain_name_is_refused(self):
         self.assertIsNone(notes.record('../escape'))
         self.call(session='cron_../../x_20261206_052400')

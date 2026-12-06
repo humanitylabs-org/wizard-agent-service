@@ -83,7 +83,18 @@ def record(job_id: str, session_id: str = "", at: float | None = None, home: Pat
         tmp = folder / ("." + job_id + ".tmp")
         tmp.write_text("\n".join(kept) + "\n")
         os.replace(tmp, path)
+        _purge_stale(folder, now)
     return path
+
+
+def _purge_stale(folder: Path, now: float) -> None:
+    """Notes of jobs that were removed or stopped notifying go too, so the folder never outgrows 14 days."""
+    for old in folder.glob("*.jsonl"):
+        try:
+            if now - old.stat().st_mtime >= KEEP_SECONDS:
+                old.unlink()
+        except OSError:
+            pass
 
 
 def _fresh(line: str, now: float) -> bool:
