@@ -3676,6 +3676,22 @@
       ],
       "fixture": null,
       "policy_exemptions": []
+    },
+    {
+      "id": "new-chat-plus",
+      "description": "Plain plus on the phone Agents list's New chat button (wizard-ux issue 2502, shell switch wizard/new-chat-plus, off by default): with the switch on, the round pale New chat button keeps its plain centred plus instead of the bubble with a pen; size, colour, place, label and tap stay the same. Off changes nothing.",
+      "layer": "ux",
+      "how_to_test": "Run the real New chat button line and penFab of wizard-ux web/core/chats-listpaint.js in vm for the main agent's list and routed lists of host-profile, container and restricted agents (synthetic records), switch off and on: on draws the plus with the same class, data-chnew/data-chfab hooks and 'New chat with <agent>' label, off keeps the bubble with a pen. Browser: QA_PLUS=1 node tests/qa-inbox-sent-tabs.cjs (main agent, phone 393 and 320 px, two skins, synthetic box). Synthetic fixtures only; no browser or live evidence is claimed for routed threads.",
+      "source_refs": [
+        "wizard-ux/web/core/chats-listpaint.js",
+        "wizard-ux/web/core/chats-events.js"
+      ],
+      "reference_tests": [
+        "wizard-ux/tests/new-chat-plus.test.mjs",
+        "wizard-ux/tests/qa-inbox-sent-tabs.cjs"
+      ],
+      "fixture": null,
+      "policy_exemptions": []
     }
   ]
 }
