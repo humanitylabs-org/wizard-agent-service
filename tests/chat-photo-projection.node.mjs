@@ -111,3 +111,18 @@ test('canonical inline and older incoming history; no prose/fenced/private file 
     set('assistant', content); assert.equal((await createCanonicalChatPhotoResolver(opts)(candidate)).photos.length, 0)
   }
 })
+// Issue 869: an owner's picture kept by Hermes 0.23 under cache/documents/native-inputs/<sha256>/ is archived like the
+// history shows it; an agent MEDIA: line into that folder is still not read.
+test('owner native-inputs picture is archived; agent MEDIA into native-inputs is not', async t => {
+  const { root, db, candidate, opts } = fixture(t)
+  const images = join(root, 'home', 'cache', 'images'), folder = join(root, 'home', 'cache', 'documents', 'native-inputs', 'b'.repeat(64))
+  mkdirSync(images, { recursive: true }); mkdirSync(folder, { recursive: true })
+  const path = join(folder, 'api_b.png'); writeFileSync(path, PNG)
+  const scoped = { ...opts, artifactRoots: [images] }
+  const set = (role, content) => db.prepare('UPDATE messages SET role=?,content=?').run(role, content)
+  set('user', `Synthetic look\n\n[Image attached at: ${path}]\n[screenshot]`)
+  const owner = await createCanonicalChatPhotoResolver(scoped)({ ...candidate, role: 'user' })
+  assert.equal(owner.photos.length, 1); assert.deepEqual(owner.unavailable, [])
+  set('assistant', `MEDIA:${path}`)
+  assert.equal((await createCanonicalChatPhotoResolver(scoped)(candidate)).photos.length, 0)
+})

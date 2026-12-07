@@ -325,6 +325,37 @@ export const serverChecks = {
       assert.equal(item.hermesPinned, true, `the list row keeps Hermes' pin (${query})`)
     }
   },
+  // Issue 869: Hermes 0.23 keeps an owner's attached picture under <home>/cache/documents/native-inputs/<sha256>/ and
+  // names it in the stored user message. History shows it once (by its Files card when it has one), never with a
+  // "[file: … unavailable]" line, a raw path or a leftover [screenshot] (tests/native-input-images.test.ts: agent MEDIA:).
+  'owner-native-input-images': async s => {
+    const sha = bytes => createHash('sha256').update(bytes).digest('hex')
+    const carded = png, loose = Buffer.concat([png, Buffer.from([0])])
+    const place = bytes => {
+      const rel = `cache/documents/native-inputs/${sha(bytes)}/api_${sha(bytes).slice(0, 32)}.png`
+      mkdirSync(dirname(join(s.agentHome, rel)), { recursive: true }); writeFileSync(join(s.agentHome, rel), bytes)
+      return ['container', 'restricted'].includes(s.kind) ? `/opt/data/${rel}` : join(s.agentHome, rel)
+    }
+    const card = `[WIZARD_FILES_V1]\n${JSON.stringify([{ id: 'wf_parity_869', filename: 'Screenshot.png', mime: 'image/png', bytes: carded.length, sha256: sha(carded) }])}\n[/WIZARD_FILES_V1]`
+    const at = Date.now() / 1000 - 30, row = s.sessions.get('wizard_parity'), cardedPath = place(carded), loosePath = place(loose)
+    row.messages.push(
+      { id: 'native-carded', role: 'user', timestamp: at, content: `Synthetic what is on this image\n\n${card}\n\n[Image attached at: ${cardedPath}]\n[screenshot]` },
+      { id: 'native-loose', role: 'user', timestamp: at + 1, content: `Synthetic and this one\n\n[Image attached at: ${loosePath}]\n[screenshot]` })
+    const r = await s.request('/api/sessions/wizard_parity/messages?view=wizard&order=oldest'); assert.equal(r.status, 200)
+    const data = (await r.json()).data, text = id => { const c = data.find(m => m.id === id)?.content; return typeof c === 'string' ? c : JSON.stringify(c ?? '') }
+    const pictures = c => [...c.matchAll(/<helm_attachments>([\s\S]*?)<\/helm_attachments>/g)].flatMap(m => JSON.parse(m[1]).items)
+    for (const id of ['native-carded', 'native-loose']) {
+      const c = text(id)
+      assert.match(c, /Synthetic/u, `${s.kind}: ${id} keeps the owner's words`)
+      assert.ok(!c.includes('unavailable'), `${s.kind}: ${id} has no unavailable line: ${c.slice(0, 300)}`)
+      assert.ok(!c.includes('[screenshot]'), `${s.kind}: ${id} has no leftover [screenshot]`)
+      assert.ok(!c.includes('native-inputs'), `${s.kind}: ${id} shows no raw path`)
+    }
+    assert.equal((text('native-carded').match(/\[WIZARD_FILE_CHIPS_V1\]/g) || []).length, 1, `${s.kind}: the carded picture keeps its one Files card`)
+    assert.deepEqual(pictures(text('native-carded')), [], `${s.kind}: the carded picture is not shown a second time`)
+    // A restricted agent's home is unreadable to the Service on a real box: there the loose picture is simply left out.
+    if (s.kind !== 'restricted') assert.deepEqual(pictures(text('native-loose')).map(p => p.sha256), [sha(loose)], `${s.kind}: a picture with no Files card shows`)
+  },
   // wizard-ux issue 2055: an owner turn cut inside its attachment marker (no closer) never makes the title index
   // (fields=slim) or the other list reads fail with 502; the row's preview keeps the words before the marker.
   'chats-slim-cut-file-marker': async s => {

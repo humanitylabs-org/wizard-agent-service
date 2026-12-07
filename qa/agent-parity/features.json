@@ -110,6 +110,16 @@
       "policy_exemptions": []
     },
     {
+      "id": "owner-native-input-images",
+      "description": "Issue 869: an owner's attached picture that Hermes 0.23 keeps under <home>/cache/documents/native-inputs/<sha256>/ and names in the stored user message ([Image attached at: <path>] plus [screenshot]) shows once in view=wizard history: by its Files card when it has one, as its own picture when it has none and the Service can read it, and never with a '[file: … unavailable]' line, a raw path or a leftover [screenshot].",
+      "layer": "server",
+      "fixture": "owner-native-input-images",
+      "how_to_test": "For main, host-profile, container and restricted: write two synthetic PNGs into the agent home's cache/documents/native-inputs/<sha256>/ folders, add one owner turn with a WIZARD_FILES_V1 card for the first plus its [Image attached at: <path>] and [screenshot] lines (container and restricted name it under /opt/data), and one owner turn with only the second picture's lines, then read ?view=wizard history: both keep the owner's words with no unavailable line, no [screenshot] and no native-inputs path; the carded one keeps exactly one Files card and no second picture; the loose one shows its picture (not required on restricted, whose home a real box can't read). Before the fix every kind showed the carded picture a second time. tests/native-input-images.test.ts covers the unavailable line, the owner-only native-inputs root and an agent MEDIA: line into native-inputs still refused. Synthetic HTTP fixture evidence, not live box proof.",
+      "source_refs": ["server/service.mjs"],
+      "reference_tests": ["tests/native-input-images.test.ts", "qa/agent-parity/server-checks.mjs"],
+      "policy_exemptions": []
+    },
+    {
       "id": "chats-helper-row-time",
       "description": "wizard-ux issue 1994: a thread whose newest turn is a helper result with no owner message since (listed running, waiting on the helper, with no assigned, request or owner clock) still has a list time: its latest activity. Its Chats row shows a time and sorts by it among the other rows; a working row with a request clock keeps that clock.",
       "layer": "server",

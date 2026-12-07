@@ -2613,17 +2613,31 @@ export function projectRoutedInlinePaths(result, { home, artifactDir, containerR
   return Buffer.from(JSON.stringify(payload))
 }
 
+// Issue 869: Hermes 0.23 keeps an owner's attached picture content-addressed under
+// <HERMES_HOME>/cache/documents/native-inputs/<sha256>/<name> and names it in the stored message. Owner image lines
+// (never agent MEDIA: lines) may also resolve from that folder next to each configured cache/<kind> root.
+const NATIVE_INPUT_IMAGE = /[/\\]cache[/\\]documents[/\\]native-inputs[/\\]([0-9a-f]{64})[/\\][^/\\]+$/
+export function ownerImageRoots(artifactRoots) {
+  const roots = artifactRoots.flatMap(root => {
+    const match = String(root).match(/^(.*)[/\\]cache[/\\](?:images|audio|videos|screenshots)$/)
+    return match ? [join(match[1], 'cache', 'documents', 'native-inputs')] : []
+  })
+  return canonicalArtifactRoots(roots).filter(root => !artifactRoots.includes(root))
+}
+
 export function projectAgentMedia(result, artifactDir, artifactRoots, aliases = [], imageResolver = null, scoped = false) {
   if (!artifactDir || !artifactRoots.length) return result
   let payload
   try { payload = JSON.parse(result.toString('utf8')) } catch { return result }
+  let ownerRoots = null
   const projectText = (value, userImageReferences = false) => {
     const artifacts = []
     const positioned = new Set()
     const fences = []
     value = value.replace(/```[^\n]*\n[\s\S]*?```/g, block => `\u0000photo-fence-${fences.push(block) - 1}\u0000`)
     const durableImageHashes = new Set()
-    if (userImageReferences) value.replace(/\[WIZARD_FILE_CHIPS_V1\]\s*([\s\S]*?)\s*\[\/WIZARD_FILE_CHIPS_V1\]/gi, (_marker, raw) => {
+    // The history route turns WIZARD_FILES_V1 into WIZARD_FILE_CHIPS_V1 first; other callers may pass either.
+    if (userImageReferences) value.replace(/\[(WIZARD_FILE_CHIPS_V1|WIZARD_FILES_V1)\]\s*([\s\S]*?)\s*\[\/\1\]/gi, (_marker, _tag, raw) => {
       try {
         for (const file of JSON.parse(raw)) {
           if (String(file?.mime ?? '').startsWith('image/') && /^[0-9a-f]{64}$/.test(file?.sha256 ?? '')) durableImageHashes.add(file.sha256)
@@ -2651,7 +2665,28 @@ export function projectAgentMedia(result, artifactDir, artifactRoots, aliases = 
     // Historical visible image forms use the very same image resolver as MEDIA.
     text = text.replace(/!\[[^\]\n]*\]\((\/[^)\s]+)\)/g, register)
     if (userImageReferences) {
-      text = text.replace(/^\s*\[Image(?: attached at)?:\s*(\/[^\]\n]+)\]\s*$/gm, register)
+      // Issue 869: the owner's own picture. Already shown by its Files card (the native-inputs folder name or the
+      // bytes' hash): drop the line and its [screenshot] marker. Otherwise show it when it can be read; an owner
+      // reference never turns into "[file: … unavailable]", since the owner's text and card are already there.
+      text = text.replace(/^[ \t]*\[Image(?: attached at)?:[ \t]*(\/[^\]\n]+)\][ \t]*(?:\r?\n[ \t]*\[screenshot\][ \t]*)?$/gmi, (_line, sourcePath) => {
+        const named = String(sourcePath).trim().match(NATIVE_INPUT_IMAGE)?.[1]
+        if (named && durableImageHashes.has(named)) return ''
+        let artifact
+        // An injected resolver (the chat-photo archive) is told this is an owner line, so it may use the same roots.
+        if (imageResolver) artifact = imageResolver(sourcePath, { owner: true })
+        else {
+          artifact = registerAgentArtifact(sourcePath, artifactDir, artifactRoots, aliases, scoped)
+          if (!artifact && named) {
+            ownerRoots ??= ownerImageRoots(artifactRoots)
+            if (ownerRoots.length) artifact = registerAgentArtifact(sourcePath, artifactDir, ownerRoots, aliases, scoped)
+          }
+          artifact ??= registerAgentFile(sourcePath, artifactDir, artifactRoots, aliases)
+            ?? recallAgentSend(sourcePath, artifactDir, artifactRoots, aliases)
+        }
+        if (artifact && !(artifact.kind === 'image' && durableImageHashes.has(artifact.sha256))
+            && !artifacts.some((item) => item.id === artifact.id)) artifacts.push(artifact)
+        return ''
+      })
       text = text.replace(AGENT_IMAGE_REFERENCE_LINE, (_line, backtick, doubleQuote, singleQuote, bare) => {
         const sourcePath = backtick || doubleQuote || singleQuote || bare
         const artifact = imageResolver ? imageResolver(sourcePath) : registerAgentArtifact(sourcePath, artifactDir, artifactRoots, aliases, scoped)
