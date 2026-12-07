@@ -288,6 +288,8 @@ describe('attention votes on every agent kind', () => {
       // wizard-ux issue 2182: the no-thread list names this thread once, with its agent on a routed kind.
       const all = (await (await s.raw('/wizard/v1/attention-votes')).json()).votes.filter((v: any) => v.thread_id === id)
       expect(all.map((v: any) => [v.agent ?? '', v.turn, v.vote])).toEqual([[agent, '701', 'needed']])
+      // wizard-ux issue 2524: with the reply he voted on (the status line's ask), on every kind.
+      expect(all[0].ask).toBe('Booked the table')
       expect((await (await s.raw(`/wizard/v1/attention-votes/${id}${q('turn=701')}`, { method: 'DELETE' })).json()).removed).toBe(true)
       expect((await (await s.raw('/wizard/v1/attention-votes')).json()).votes.filter((v: any) => v.thread_id === id)).toEqual([])
       expect((await s.raw(`/wizard/v1/attention-votes/wizard_unknown_746${q()}`)).status).toBe(404)
