@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { Scheduler, notificationFromOutput, importHermesSchedules, isSilentResult, isScheduleInput, projectFollowUps, resolveWindow, SCHEDULE_INPUT, scheduledRunEvents } from '../server/scheduler.mjs'
+import { Scheduler, admissionError, notificationFromOutput, importHermesSchedules, isSilentResult, isScheduleInput, projectFollowUps, resolveWindow, SCHEDULE_INPUT, scheduledRunEvents } from '../server/scheduler.mjs'
 import { DurableRunQueue, queueRequestHash } from '../server/run-queue.mjs'
 import { createWizardServer, listen, latestVisibleSessionMessages, projectWizardMessageHistory, titleClash } from '../server/service.mjs'
 import { followUpTool } from '../server/follow-ups.mjs'
@@ -279,11 +279,11 @@ describe('schedule last/next run projections', () => {
   it('issue 795: a refusal that can never change ends as failed after 3 tries and tells the owner once', async () => {
     let calls = 0
     const notes: any[] = []
-    const s = scheduler(async () => { calls++; throw Object.assign(Error('schedule thread creation failed'), { status: 400 }) },
+    const s = scheduler(async () => { calls++; throw Object.assign(Error('schedule thread creation failed'), { status: 400, step: 'schedule thread creation failed', code: 'invalid_title' }) },
       { notifier: { available: () => true, send: async (note: any) => { notes.push(note) } } })
     const j = s.create({ name: 'Reminder · Synthetic review', kind: 'remind', prompt: 'Synthetic.', when: { once: new Date(clock + 60_000).toISOString() } })
     clock += 60_000; await s.tick()
-    expect(s.project(s.get(j.id)).lastRun).toMatchObject({ outcome: 'failed', error: 'Admission failed; will retry', finishedAt: null })
+    expect(s.project(s.get(j.id)).lastRun).toMatchObject({ outcome: 'failed', error: 'Admission failed: schedule thread creation failed (400 invalid_title); will retry', finishedAt: null })
     await s.tick(); await s.tick(); await s.tick(); await s.tick()
     expect(calls).toBe(3)
     expect(s.project(s.get(j.id)).lastRun).toMatchObject({ outcome: 'failed', error: 'Could not be delivered' })
@@ -312,6 +312,22 @@ describe('schedule last/next run projections', () => {
     expect(titleClash({ error: 'invalid_title' })).toBe(true)
     expect(titleClash({ error: { message: 'Invalid session ID', code: 'invalid_session_id' } })).toBe(false)
     expect(titleClash({})).toBe(false)
+  })
+
+  it('issue 871: a failed admission keeps its step, status and error code, never raw text', async () => {
+    expect(admissionError(Object.assign(Error('schedule thread creation failed'), { status: 503, step: 'schedule thread creation failed', code: 'agent_unavailable', check: 'agent.history' })))
+      .toBe('Admission failed: schedule thread creation failed (503 agent_unavailable agent.history); will retry')
+    expect(admissionError(Object.assign(Error('token=credential-fixture'), { status: 502 }))).toBe('Admission failed (502); will retry')
+    expect(admissionError(Object.assign(Error('x'), { step: 'Bearer credential-fixture', code: 'sk-credential fixture', check: 'x'.repeat(80), status: 9999 }))).toBe('Admission failed; will retry')
+    expect(admissionError(Error('credential-fixture'))).toBe('Admission failed; will retry')
+    let fail = true
+    const s = scheduler(async () => { if (fail) throw Object.assign(Error('schedule thread creation failed: credential-fixture'), { status: 503, step: 'schedule thread creation failed', code: 'agent_unavailable', check: 'agent.history' }); return { run_id: 'fixture' } })
+    const j = s.create(job()); clock += 5 * 60_000; await s.tick()
+    const last = s.project(s.get(j.id)).lastRun
+    expect(last).toMatchObject({ outcome: 'failed', error: 'Admission failed: schedule thread creation failed (503 agent_unavailable agent.history); will retry', finishedAt: null })
+    expect(JSON.stringify(last)).not.toContain('credential-fixture')
+    fail = false; await s.tick(false)
+    expect(s.project(s.get(j.id)).lastRun).toMatchObject({ outcome: 'running', error: null })
   })
 
   it('issue 795: an outage (5xx, no status) keeps retrying', async () => {

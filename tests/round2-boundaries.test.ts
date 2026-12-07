@@ -182,6 +182,25 @@ it('an unreachable optional agent does not block a new chat with a fresh client 
   expect(s.histories.get('hermes')!.has(runId)).toBe(true)
 })
 
+// Issue 871: the ids this service mints for scheduled deliveries are just as new as a client's.
+it('an unreachable optional agent does not block a schedule-minted new thread; a private one still does', async () => {
+  const s = await scene(), pi = await s.create('Pi'), phil = await s.create('Phil')
+  s.down.add(pi.id)
+  for (const prefix of ['schedule', 'agent', 'tips', 'supervisor', 'builder']) {
+    const id = `wizard_${prefix}_${crypto.randomUUID()}`
+    const r = await s.call(`/wizard/hermes/api/sessions?agent=${phil.id}`, 'POST', { id, title: 'Notes · Weekly reflection' })
+    expect([prefix, r.status, (await r.json()).error]).toEqual([prefix, 201, undefined])
+    expect(s.histories.get(phil.id)!.has(id)).toBe(true)
+  }
+  // A look-alike that is not a full UUID is not covered.
+  const odd = await s.call(`/wizard/hermes/api/sessions?agent=${phil.id}`, 'POST', { id: 'wizard_schedule_daily', title: 'x' })
+  expect([odd.status, (await odd.json()).error]).toEqual([503, 'agent_unavailable'])
+  const hidden = await s.create('Hidden', 'private')
+  s.down.add(hidden.id)
+  const sealed = await s.call(`/wizard/hermes/api/sessions?agent=${phil.id}`, 'POST', { id: `wizard_schedule_${crypto.randomUUID()}` })
+  expect([sealed.status, (await sealed.json()).error]).toEqual([503, 'agent_unavailable'])
+})
+
 it('an unreachable agent still refuses ids it is known to hold, and answering agents still collide', async () => {
   const s = await scene(), pi = await s.create('Pi'), other = await s.create('Other')
   const seen = freshId(), held = freshId()

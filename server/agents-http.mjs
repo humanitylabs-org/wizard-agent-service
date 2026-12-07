@@ -752,6 +752,10 @@ export async function resolveProxyAgent(ctx, { method, upstreamPath, searchParam
 
 // The shape every Wizard client mints for a brand-new chat: wizard_<ms>_<12 hex> (shell live.js / outbox.js).
 export const FRESH_CLIENT_THREAD_ID = /^wizard_\d{13}_[0-9a-f]{12}$/u
+// Issue 871: the new-thread ids this service mints itself for scheduled deliveries (scheduler `wizard_schedule_`,
+// agent reach-out `wizard_agent_`, onboarding `wizard_tips_`, supervisor `wizard_supervisor_` / `wizard_builder_`):
+// a prefix plus a random UUID, as new by construction as a client-minted one.
+export const FRESH_SERVICE_THREAD_ID = /^wizard_(?:schedule|agent|tips|supervisor|builder)_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u
 
 /**
  * Other agents that already hold `sessionId` (the anti-claim scan for a client-chosen thread id).
@@ -761,9 +765,10 @@ export const FRESH_CLIENT_THREAD_ID = /^wizard_\d{13}_[0-9a-f]{12}$/u
  * answer cannot hold it either: its positive sightings live in the session catalog, which
  * sessionExists consults before it throws. A later real collision still gets 409 thread_agent_pinned.
  * Only standard (non-private) agents are skipped this way; an unreachable private agent still fails closed.
+ * Issue 871: the same holds for the fresh ids the service mints for scheduled deliveries (FRESH_SERVICE_THREAD_ID).
  */
 async function heldByOtherAgents(ctx, registry, agentId, sessionId, { tolerateUnreachable = false } = {}) {
-  const tolerate = tolerateUnreachable && FRESH_CLIENT_THREAD_ID.test(sessionId)
+  const tolerate = tolerateUnreachable && (FRESH_CLIENT_THREAD_ID.test(sessionId) || FRESH_SERVICE_THREAD_ID.test(sessionId))
   const others = []
   for (const agent of registry.list()) {
     if (agent.id === agentId || agent.role === 'recovery') continue

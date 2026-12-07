@@ -114,6 +114,16 @@ const TERMINAL_RUN = ['completed', 'failed', 'cancelled', 'interrupted']
 const FINAL_REFUSALS = new Set([400, 404, 410, 422])
 const ADMISSION_TRIES = 3
 export const UNDELIVERED = 'Could not be delivered'
+const SAFE_STEP = /^[a-z][a-z ]{0,59}$/u, SAFE_CODE = /^[a-z][a-z0-9_.]{0,63}$/u
+/** Issue 871: why an admission failed, from the deliver step's fixed name, HTTP status and short error codes only.
+ * Arbitrary exception or body text never reaches state (it may contain credentials). */
+export function admissionError(error) {
+  const step = typeof error?.step === 'string' && SAFE_STEP.test(error.step) ? error.step : ''
+  const status = Number(error?.status)
+  const detail = [Number.isInteger(status) && status >= 100 && status <= 599 ? String(status) : '',
+    ...[error?.code, error?.check].map(value => typeof value === 'string' && SAFE_CODE.test(value) ? value : '')].filter(Boolean).join(' ')
+  return `Admission failed${step ? `: ${step}` : ''}${detail ? ` (${detail})` : ''}; will retry`
+}
 // How long a finished run's report rewrite or unreadable result may hold its occurrence open (issue 564).
 export const RUN_DONE_GRACE_MS = 15 * 60_000
 function normalizeTarget(target) {
@@ -842,7 +852,7 @@ export class Scheduler {
         // Issue 795: Hermes refusing the request itself (bad title, gone agent or thread) answers the same on every
         // tick. After a few tries the occurrence ends as failed and the owner is told, instead of a silent loop.
         if (FINAL_REFUSALS.has(Number(error?.status)) && attempts >= ADMISSION_TRIES) await this.giveUp(row.key, occurrence, attempts)
-        else this.db.prepare("UPDATE schedule_occurrences SET error=?, outcome='failed', attempts=? WHERE key=?").run('Admission failed; will retry', attempts, row.key)
+        else this.db.prepare("UPDATE schedule_occurrences SET error=?, outcome='failed', attempts=? WHERE key=?").run(admissionError(error), attempts, row.key)
       }
     }
     await this.refreshRuns()
