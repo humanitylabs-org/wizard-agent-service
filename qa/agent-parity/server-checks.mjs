@@ -3681,7 +3681,17 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     assert.ok(s.sessions.has(created), `${s.kind}: created on this agent's own runtime`)
     const sent = fresh(), run = await s.request('/v1/runs', post({ session_id: sent, input: 'First message of a new chat' }))
     assert.equal(run.status, 202, `${s.kind}: first send of a new chat is admitted`)
-    // An id that is not a fresh client mint keeps the fail-closed anti-claim answer.
+    // Issue 871: the new-thread ids the Service mints for scheduled deliveries (prefix + random UUID) are as fresh.
+    for (const prefix of ['schedule', 'agent', 'tips', 'supervisor', 'builder']) {
+      const minted = `wizard_${prefix}_${crypto.randomUUID()}`, m = await s.request('/api/sessions', post({ id: minted, title: 'Parity scheduled thread' }))
+      assert.equal(m.status, 201, `${s.kind}: service-minted wizard_${prefix}_<uuid> thread while another agent is unreachable`)
+      assert.ok(s.sessions.has(minted), `${s.kind}: service-minted thread created on this agent's own runtime`)
+    }
+    // An id that is not a fresh client or service mint keeps the fail-closed anti-claim answer.
+    for (const id of ['wizard_schedule_daily']) {
+      const lookalike = await s.request('/api/sessions', post({ id, source: 'wizard-mobile' }))
+      assert.deepEqual([lookalike.status, (await lookalike.json()).error], [503, 'agent_unavailable'], `${s.kind}: a look-alike service id still fails closed`)
+    }
     const odd = await s.request('/api/sessions', post({ id: 'wizard_not_fresh', source: 'wizard-mobile' }))
     assert.deepEqual([odd.status, (await odd.json()).error], [503, 'agent_unavailable'], `${s.kind}: arbitrary ids still fail closed`)
     if (s.kind === 'main') {

@@ -64,9 +64,16 @@ async function fakeHermes(name: string, sessions: string[] = []) {
   return { port: address.port, origin: `http://127.0.0.1:${address.port}`, seen, rows, messages }
 }
 
+// A port nothing listens on: connecting is refused (ECONNREFUSED), like an exited agent's ingress.
+async function closedPort() {
+  const probe = createServer(); const address = await listen(probe) as import('node:net').AddressInfo
+  await new Promise((r) => probe.close(() => r(undefined)))
+  return address.port
+}
+
 const post = (body: unknown, headers: Record<string, string> = {}) => ({ method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) })
 
-async function box(timezone = 'Asia/Bangkok') {
+async function box(timezone = 'Asia/Bangkok', { unreachable = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'reach-out-e2e-')); roots.push(dir)
   writeFileSync(join(dir, 'apps.json'), JSON.stringify({ schema: 1, apps: [] }))
   // The owner's clock: schedules use the settings timezone.
@@ -96,6 +103,8 @@ async function box(timezone = 'Asia/Bangkok') {
   }
   const philosopher = await make('Philosopher', 'standard', phil.port)
   const privateAgent = await make('Private', 'private', priv.port)
+  // Issue 871: a standard agent still desired running whose runtime refuses connections (catalog never sealed).
+  const gone = unreachable ? await make('Gone', 'standard', await closedPort()) : null
   let rpcId = 0
   const mcp = async (key: string, method: string, params: any = {}) => {
     const r = await fetch(`${base}/wizard/mcp`, post({ jsonrpc: '2.0', id: ++rpcId, method, params }, { Authorization: ['Bearer', key].join(' ') }))
@@ -106,7 +115,7 @@ async function box(timezone = 'Asia/Bangkok') {
     const result = await mcp(key, 'tools/call', { name, arguments: args })
     return { error: result.isError === true, value: result.isError ? result.content[0].text : JSON.parse(result.content[0].text) }
   }
-  return { dir, base, svc, main, phil, priv, philosopher, privateAgent, mcp, tool, setClock: (ms: number) => { clock = ms } }
+  return { dir, base, svc, main, phil, priv, philosopher, privateAgent, gone, mcp, tool, setClock: (ms: number) => { clock = ms } }
 }
 
 describe('routed agents reach out (service end to end)', () => {
@@ -191,4 +200,39 @@ describe('routed agents reach out (service end to end)', () => {
     expect((await s.tool(s.philosopher.key, 'wizard_schedule', { action: 'list' })).value.schedules).toEqual([])
     expect((await s.tool(s.philosopher.key, 'wizard_schedule', { when: 'morning', session_id: opened.value.session_id, text: 'x' })).error).toBe(true)
   })
+
+  it('issue 871: an unreachable other agent does not block a schedule opening its own new thread', async () => {
+    const s = await box('Asia/Bangkok', { unreachable: true })
+    // Titled (its own named thread, wizard_agent_<uuid>) and untitled (wizard_schedule_<uuid>): both minted here.
+    const titled = await s.tool(s.philosopher.key, 'wizard_schedule', { action: 'create', when: 'daily 08:30', title: 'Notes · Weekly reflection', text: 'Reflect on the week.' })
+    expect(titled.error).toBe(false)
+    expect(titled.value.thread).toMatch(/^wizard_agent_[0-9a-f-]{36}$/)
+    // The owner's own schedule for that agent, run by hand (the box's report: "Run now" on it).
+    const created = await fetch(`${s.base}/wizard/v1/schedules`, post({ name: 'Notes · Weekly reflection', kind: 'run', agent: s.philosopher.id, when: { cron: '0 9 * * 0' }, prompt: 'Reflect on the week.' }))
+    expect(created.status).toBe(201)
+    const plain = { value: await created.json() }
+    expect((await fetch(`${s.base}/wizard/v1/schedules/${plain.value.id}/run`, post({}))).status).toBe(202)
+    s.setClock(Date.parse('2026-11-01T01:30:10Z'))
+    for (const _ of [1, 2, 3]) await s.svc.scheduler.tick()
+    for (const made of [titled, plain]) {
+      const job = s.svc.scheduler.get(made.value.id)
+      expect(job.thread).toMatch(/^wizard_(agent|schedule)_[0-9a-f-]{36}$/)
+      const last = s.svc.scheduler.project(job).lastRun
+      expect([last.error, ['running', 'posted'].includes(last.outcome)]).toEqual([null, true])
+      expect(s.phil.seen.find((r) => r.method === 'POST' && r.path === '/v1/runs' && r.body.session_id === job.thread)).toBeTruthy()
+    }
+    expect(s.phil.rows.get(titled.value.thread)).toMatchObject({ title: 'Notes · Weekly reflection' })
+
+    // An unreachable private agent still fails closed, and the occurrence now says why instead of a fixed string.
+    const sealed = await fetch(`${s.base}/wizard/v1/agents/${s.privateAgent.id}`).then((r) => r.json())
+    expect(sealed.agent?.privacy ?? sealed.privacy).toBe('private')
+    const privFile = join(s.dir, 'agents', s.privateAgent.id, 'agent.json')
+    const priv = JSON.parse(readFileSync(privFile, 'utf8')); priv.runtime.port = await closedPort(); writeFileSync(privFile, JSON.stringify(priv))
+    const next = await (await fetch(`${s.base}/wizard/v1/schedules`, post({ name: 'Notes · Second', kind: 'run', agent: s.philosopher.id, when: { cron: '0 9 * * 0' }, prompt: 'Again.' }))).json()
+    expect((await fetch(`${s.base}/wizard/v1/schedules/${next.id}/run`, post({}))).status).toBe(202)
+    await s.svc.scheduler.tick()
+    expect(s.svc.scheduler.project(s.svc.scheduler.get(next.id)).lastRun).toMatchObject({ outcome: 'failed',
+      error: 'Admission failed: schedule thread creation failed (503 agent_unavailable agent.history); will retry' })
+  })
+
 })

@@ -7504,6 +7504,13 @@ function buildWizardServer(options, lifetime) {
     if (!run.ok) throw Object.assign(new Error('share run admission failed'), { status: run.status })
     return { run_id: String(run.payload?.run_id || run.payload?.id || '') }
   })
+  // Issue 871: a failed deliver step carries a fixed step name, the HTTP status and the answer's short error code
+  // (e.g. 503 agent_unavailable / agent.history), so the occurrence can say why; never the raw upstream text.
+  const deliveryFailure = (step, result = {}, message = step) => {
+    const payload = result.payload && typeof result.payload === 'object' ? result.payload : {}
+    const code = typeof payload.error === 'string' ? payload.error : typeof payload.error?.code === 'string' ? payload.error.code : ''
+    return Object.assign(new Error(message), { status: result.status, step, ...(code ? { code } : {}), ...(typeof payload.check === 'string' ? { check: payload.check } : {}) })
+  }
   const deliverBackgroundOccurrence = async occurrence => {
       // 'main' is the portable schedule spelling; Hermes is the registry's main id.
       const agent = occurrence.agent === 'main' ? MAIN_AGENT_ID : occurrence.agent
@@ -7514,13 +7521,13 @@ function buildWizardServer(options, lifetime) {
         return { returned: true }
       }
       const query = agents ? `?agent=${encodeURIComponent(agent)}` : ''
-      if (!agents && agent !== MAIN_AGENT_ID) throw Object.assign(new Error('agent unavailable'), { status: 404 })
-      if (agents && (!agents.read(agent) || agents.read(agent)?.role === 'recovery')) throw Object.assign(new Error('agent unavailable'), { status: 409 })
-      if (agent === MAIN_AGENT_ID && !runQueue) throw Object.assign(new Error('durable run queue required'), { status: 503 })
+      if (!agents && agent !== MAIN_AGENT_ID) throw deliveryFailure('agent unavailable', { status: 404 })
+      if (agents && (!agents.read(agent) || agents.read(agent)?.role === 'recovery')) throw deliveryFailure('agent unavailable', { status: 409 })
+      if (agent === MAIN_AGENT_ID && !runQueue) throw deliveryFailure('durable run queue required', { status: 503 })
       let wasArchived = false
       if (occurrence.kind === 'watch') {
         const state = await deliverySession(`${PROXY_PREFIX}/api/sessions/${encodeURIComponent(occurrence.thread)}${query}`)
-        if (!state.ok) throw Object.assign(new Error('watcher thread lookup failed'), { status: state.status })
+        if (!state.ok) throw deliveryFailure('watcher thread lookup failed', state)
         const session = state.payload?.session ?? state.payload?.data ?? state.payload
         wasArchived = session?.archived === true
       }
@@ -7534,7 +7541,7 @@ function buildWizardServer(options, lifetime) {
           for (let n = 2; clash && created.status === 400 && n <= SCHEDULE_TITLE_TRIES; n += 1) created = await create(`${occurrence.title} #${n}`)
           if (created.status === 400) created = await create('')
         }
-        if (!created.ok && created.status !== 409) throw Object.assign(new Error('schedule thread creation failed'), { status: created.status })
+        if (!created.ok && created.status !== 409) throw deliveryFailure('schedule thread creation failed', created)
         // Filed once, by the occurrence that first opens the chat: an owner's later move or unfile stands.
         // A notification job's thread is hidden history, not a chat, so it is not filed.
         if (occurrence.opensThread && occurrence.deliver !== 'notification') fileOpenedThread(agent, occurrence)
@@ -7544,11 +7551,11 @@ function buildWizardServer(options, lifetime) {
       if ((occurrence.deliver === 'notification' || occurrence.fallback) && occurrence.thread.startsWith('wizard_schedule_')) {
         const hidden = occurrence.deliver === 'notification'
         const marked = await deliveryCall(`${PROXY_PREFIX}/api/sessions/${encodeURIComponent(occurrence.thread)}${query}`, { hidden }, '', 'PATCH')
-        if (!marked.ok) throw Object.assign(new Error('schedule thread visibility failed'), { status: marked.status })
+        if (!marked.ok) throw deliveryFailure('schedule thread visibility failed', marked)
       }
       const run = await deliveryCall(`${PROXY_PREFIX}/v1/runs${query}`, occurrence.body, occurrence.key, 'POST', { 'X-Wizard-Schedule-Kind': occurrence.kind,
         ...(occurrence.kind === 'watch' ? { 'X-Wizard-Watcher-Preserve': wasArchived ? '1' : '0' } : {}) })
-      if (!run.ok) throw Object.assign(new Error(`schedule admission failed: ${String(run.payload?.error?.message || run.payload?.error || run.payload?.message || '').slice(0, 160)}`), { status: run.status })
+      if (!run.ok) throw deliveryFailure('schedule admission failed', run, `schedule admission failed: ${String(run.payload?.error?.message || run.payload?.error || run.payload?.message || '').slice(0, 160)}`)
       return { run_id: run.payload.run_id || run.payload.id, ...(occurrence.kind === 'watch' ? { was_archived: wasArchived } : {}) }
     }
   const lookupBackgroundOccurrence = async (occurrence, receipt) => {
@@ -7593,7 +7600,7 @@ function buildWizardServer(options, lifetime) {
       threadDispositionStore.clearSession(job.thread.startsWith(OPERATOR_SESSION_PREFIX) ? 'operator' : 'direct', job.thread, agent)
       const query = agents ? `?agent=${encodeURIComponent(agent)}` : ''
       const restored = await deliverySession(`${PROXY_PREFIX}/api/sessions/${encodeURIComponent(job.thread)}${query}`, 'PATCH', { archived: false }, { [ARCHIVE_SOURCE_HEADER]: 'watch:result' })
-      if (!restored.ok) throw Object.assign(new Error('watcher thread restoration failed'), { status: restored.status })
+      if (!restored.ok) throw deliveryFailure('watcher thread restoration failed', restored)
     },
     deliver: deliverBackgroundOccurrence,
   }) : null
