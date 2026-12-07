@@ -2617,7 +2617,7 @@ export function projectRoutedInlinePaths(result, { home, artifactDir, containerR
 // <HERMES_HOME>/cache/documents/native-inputs/<sha256>/<name> and names it in the stored message. Owner image lines
 // (never agent MEDIA: lines) may also resolve from that folder next to each configured cache/<kind> root.
 const NATIVE_INPUT_IMAGE = /[/\\]cache[/\\]documents[/\\]native-inputs[/\\]([0-9a-f]{64})[/\\][^/\\]+$/
-function ownerImageRoots(artifactRoots) {
+export function ownerImageRoots(artifactRoots) {
   const roots = artifactRoots.flatMap(root => {
     const match = String(root).match(/^(.*)[/\\]cache[/\\](?:images|audio|videos|screenshots)$/)
     return match ? [join(match[1], 'cache', 'documents', 'native-inputs')] : []
@@ -2672,7 +2672,8 @@ export function projectAgentMedia(result, artifactDir, artifactRoots, aliases = 
         const named = String(sourcePath).trim().match(NATIVE_INPUT_IMAGE)?.[1]
         if (named && durableImageHashes.has(named)) return ''
         let artifact
-        if (imageResolver) artifact = imageResolver(sourcePath)
+        // An injected resolver (the chat-photo archive) is told this is an owner line, so it may use the same roots.
+        if (imageResolver) artifact = imageResolver(sourcePath, { owner: true })
         else {
           artifact = registerAgentArtifact(sourcePath, artifactDir, artifactRoots, aliases, scoped)
           if (!artifact && named) {

@@ -2,7 +2,7 @@
 import { DatabaseSync } from 'node:sqlite'
 import { createHash } from 'node:crypto'
 import { realpathSync } from 'node:fs'
-import { projectWizardMessageHistory, projectWizardFileMarkers, projectAgentMedia, resolveAgentImage, durableInlineImage } from './service.mjs'
+import { projectWizardMessageHistory, projectWizardFileMarkers, projectAgentMedia, resolveAgentImage, durableInlineImage, ownerImageRoots } from './service.mjs'
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex')
 export function photoAuthorityId({ database, runtimeHome, registryPath, upstreamOrigin, hermesKey, ownerId, singleOwner }) {
@@ -81,8 +81,10 @@ export function createCanonicalChatPhotoResolver({ database, ownerId, authorityI
     const put = photo => { if (photo) photos.set(digest(photo.bytes), { bytes: photo.bytes, mime: photo.mime }) }
     // Invoke the history projector itself. The injected image registrar observes the
     // exact images it would deliver, without creating a second artifact copy.
-    raw = projectAgentMedia(raw, 'projection-only', artifactRoots, aliases, path => {
-      const photo = resolveAgentImage(path.trim(), artifactRoots, aliases, [registry.agentsDir].filter(Boolean))
+    // Issue 869: an owner's own picture may also come from Hermes's native-inputs folder (owner lines only).
+    raw = projectAgentMedia(raw, 'projection-only', artifactRoots, aliases, (path, { owner = false } = {}) => {
+      const roots = owner ? [...artifactRoots, ...ownerImageRoots(artifactRoots)] : artifactRoots
+      const photo = resolveAgentImage(path.trim(), roots, aliases, [registry.agentsDir].filter(Boolean))
       if (!photo) { unavailable.push('local_bytes_unavailable_or_denied'); return null }
       const sha256 = digest(photo.bytes), id = sha256.slice(0, 32)
       local.set(id, photo)
