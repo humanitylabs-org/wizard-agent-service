@@ -48,6 +48,27 @@ describe('durable Wizard run queue', () => {
     expect(queue.latestProjections(['missing'])).toEqual([])
   })
 
+  it('heals stored Claude Fable runs that failed only on the dotted/dashed model id, and keeps real failures (issue 874)', async () => {
+    const queue = new DurableRunQueue({ statePath: await statePath(), pollIntervalMs: 0, canDispatch: () => false,
+      launch: async () => { throw new Error('must not launch') }, lookup: async () => ({}) })
+    queues.push(queue)
+    const insert = queue.database.prepare(`INSERT INTO wizard_run_queue
+      (public_run_id,runtime,session_id,idempotency_key,request_hash,body,status,payload_json,created_at,updated_at)
+      VALUES (?,'direct',?,?, 'hash',?,'failed',?,?,?)`)
+    const mismatch = (actual: string) => JSON.stringify({ status: 'failed', output: null,
+      error: `confirmed model lock runtime mismatch: expected provider=anthropic model=claude-fable-5.1; actual provider=anthropic model=${actual}` })
+    insert.run('wizardq_874f0000000000000000000000000000', 'fable', 'key-fable', JSON.stringify({ input: 'synthetic' }), mismatch('claude-fable-5-1'), 1, 1)
+    insert.run('wizardq_874e0000000000000000000000000000', 'other', 'key-other', JSON.stringify({ input: 'synthetic' }), mismatch('claude-opus-5-5'), 2, 2)
+    expect(queue.latestProjections(['fable'])[0].status).toBe('failed')
+    await queue.initialize()
+    const [fable] = queue.latestProjections(['fable'])
+    expect(fable.status).toBe('completed')
+    expect(fable.safeError).toBe('')
+    expect(queue.get('wizardq_874f0000000000000000000000000000')?.payload).toMatchObject({ status: 'completed' })
+    expect(queue.get('wizardq_874f0000000000000000000000000000')?.payload.error).toBeUndefined()
+    expect(queue.latestProjections(['other'])[0].status).toBe('failed')
+  })
+
   it('starts at most the configured number of threads and drains queued work FIFO', async () => {
     const statuses = new Map<string, string>()
     const launches: string[] = []

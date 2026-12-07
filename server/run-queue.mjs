@@ -5,6 +5,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { withSqliteMigration, qualifyContinuation } from './thread-reference.mjs'
 import { DatabaseSync } from 'node:sqlite'
 import { normalizeProviderPreflightFailure } from './run-provider-failure.mjs'
+import { healSpellingMismatch } from './locked-run-bridge.mjs'
 import { annotateProviderSignOut } from './provider-reconnect.mjs'
 import { classifyRunError, failureReasonOf, unnamedFailureCopy } from './run-error.mjs'
 import { admissionFailure, retryDelaySeconds } from './hermes-compat.mjs'
@@ -530,6 +531,11 @@ export class DurableRunQueue {
     for (const record of this._rows("status IN ('completed','failed') AND runtime = 'direct' AND (payload_json LIKE '%Provider authentication failed:%' OR payload_json LIKE '%credentials%' OR payload_json LIKE '%Codex%')")) {
       const payload = normalizeProviderPreflightFailure(record.payload)
       if (payload !== record.payload) this._update(record.publicRunId, { status: 'failed', payload, updatedAt: record.updatedAt })
+    }
+    // Issue 874: Claude Fable turns that delivered their reply but failed Hermes' dotted/dashed model-id compare.
+    for (const record of this._rows("status = 'failed' AND payload_json LIKE '%confirmed model lock runtime mismatch%'")) {
+      const payload = healSpellingMismatch({ ...record.payload, status: 'failed' })
+      if (payload) this._update(record.publicRunId, { status: 'completed', payload, updatedAt: record.updatedAt })
     }
     // Only failure-time admission creates provider_access intent. Enabling this
     // feature must not resurrect old failures; persisted waits resume in tick().

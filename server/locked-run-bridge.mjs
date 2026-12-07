@@ -4,6 +4,7 @@ import { dirname } from 'node:path'
 import { abortKeeperStream, keeperFetch, keeperUnavailable } from './run-stream-keeper.mjs'
 import { migrateJson, atomicStoreWrite } from './thread-reference.mjs'
 import { RunEventLog } from './run-event-log.mjs'
+import { claudeModelId } from './agents.mjs'
 
 const idPattern = /^[A-Za-z0-9._:-]{1,180}$/
 // Connect-phase failures: the request never reached Hermes, so a replay cannot duplicate it.
@@ -42,8 +43,34 @@ export function selectLockedRoute(value, stored, log) {
   return explicit || confirmed
 }
 
+// Issue 874: Hermes runs a Claude model on the Anthropic route under its dashed id (claude-fable-5-1) even when the
+// lock names the catalogue's dotted spelling (claude-fable-5.1), then fails the finished turn on a literal compare.
+// So a lock on that route always names the dashed id, and the two spellings count as the same model.
+const DASHED_CLAUDE_PROVIDER = /^(?:anthropic|claude)(?:-|$)/u
+export function canonicalModelRoute(route) {
+  if (typeof route?.model !== 'string' || typeof route.provider !== 'string' || !DASHED_CLAUDE_PROVIDER.test(route.provider)) return route
+  const model = claudeModelId(route.model)
+  return model === route.model ? route : { ...route, model }
+}
+const sameModel = (a, b) => a === b || (typeof a === 'string' && typeof b === 'string' && /^claude-/u.test(a) && claudeModelId(a) === claudeModelId(b))
+// Hermes' "confirmed model lock runtime mismatch" raised only because of the dotted/dashed spelling above. Hermes raises it
+// after the turn finished and its reply was written, so such a run delivered its answer.
+const SPELLING_MISMATCH = /confirmed model lock runtime mismatch: expected provider=(\S+) model=(\S+); actual provider=(\S+) model=(\S+)/u
+export function spellingOnlyMismatch(error) {
+  const text = typeof error === 'string' ? error : typeof error?.message === 'string' ? error.message : ''
+  const found = SPELLING_MISMATCH.exec(text)
+  return Boolean(found) && found[1] === found[3] && found[2] !== found[4] && /^claude-/u.test(found[2]) && sameModel(found[2], found[4])
+}
+// A run payload that failed only for that spelling, told as the completed run it was (null when it is not one).
+export function healSpellingMismatch(payload) {
+  if (payload?.status !== 'failed' || !spellingOnlyMismatch(payload.error)) return null
+  const healed = { ...payload, status: 'completed' }
+  delete healed.error; delete healed.safe_error
+  return healed
+}
+
 export function runtimeMatches(runtime, route) {
-  if (runtime?.model !== route.model) return false
+  if (!sameModel(runtime?.model, route.model)) return false
   if (runtime.provider === route.provider) return true
   // Hermes names the transport "custom"; the requested slug may disambiguate ONLY that actual transport.
   return runtime.provider === 'custom' && route.provider.startsWith('custom:')
@@ -137,7 +164,8 @@ export class LockedRunBridge {
     if (target.origin === new URL(this.origin).origin && /^\/v1\/runs\/[^/]+$/.test(target.pathname) && (!init.method || init.method === 'GET')) {
       const response = await this.rawFetch(url, init)
       if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) return response
-      const value = await response.json()
+      let value = await response.json()
+      value = healSpellingMismatch(value) ?? value
       const entry = this.entryForRun(target.pathname.split('/').at(-1))
       const actual = value.runtime || value.usage?.runtime || entry?.runtime
       if (actual) value.runtime = actual
@@ -154,21 +182,24 @@ export class LockedRunBridge {
     // Resolve once: the effective route must drive launch, the journal and runtime checks alike.
     const stored = this.sessionRoute(value.session_id)
     if (!value.require_model_lock && !stored) return this.rawFetch(url, init)
-    const route = selectLockedRoute(value, stored, this.log)
+    const selected = selectLockedRoute(value, stored, this.log)
+    const route = canonicalModelRoute(selected)
     if (!route && !value.require_model_lock) return this.rawFetch(url, init)
     if (!route?.model || !route?.provider || !idPattern.test(value.session_id || ''))
       // A send with no route into a thread with no saved route either (wizard-ux issue 1973): the owner's words say what to do.
       throw Object.assign(fail('No confirmed model/provider for this message', 400), { code: 'no_model_route' })
-    return this.start(value, route, init)
+    return this.start(value, route, init, selected)
   }
-  async start(value, route, init) {
+  async start(value, route, init, selected = route) {
     const headers = new Headers(init.headers)
     const idem = headers.get('Idempotency-Key')
     if (!idem) throw fail('Model-locked sends need an idempotency key', 400)
     const key = createHash('sha256').update(value.session_id + '\0' + idem).digest('hex')
     const requestHash = createHash('sha256').update(JSON.stringify({ ...value, ...route })).digest('hex')
     const existing = this.entries.get(key)
-    if (existing && existing.requestHash !== requestHash) throw fail('Idempotency key belongs to a different selected model or message')
+    // A send journalled before issue 874 hashed the dotted Claude id it was sent with.
+    const sentHash = selected === route ? requestHash : createHash('sha256').update(JSON.stringify({ ...value, ...selected })).digest('hex')
+    if (existing && existing.requestHash !== requestHash && existing.requestHash !== sentHash) throw fail('Idempotency key belongs to a different selected model or message')
     if (this.pending.has(key)) return this.response(await this.pending.get(key), true)
     if (existing?.runId) return this.response(existing, true)
     if (existing && !(await this.provablyUndelivered(key, existing, value.session_id, probeText(value.input))))
