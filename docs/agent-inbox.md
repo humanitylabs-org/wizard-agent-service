@@ -75,7 +75,9 @@ feedback, never an action. Code: `server/attention-votes.mjs`, store methods on 
 - `GET /wizard/v1/attention-votes` (no thread; wizard-ux issue 2182) -> `{ votes: [{ agent?, thread_id, turn, vote, at }] }`:
   the newest vote of every thread (one per agent and thread, newest first, at most 300), so the shell's lists can put a
   voted thread in Sent (`not_needed`) or Inbox (`needed`) on every device while that turn is still the thread's last
-  agent reply. Read only, the same gates; other methods 405.
+  agent reply. Each also carries, when there is one, the voted thread's `title`, `ask` (the reply's status line when he
+  voted; wizard-ux issue 2524) and `said` (his words in it), so Smart inbox can learn what kind of thread and reply it
+  was. Read only, the same gates; other methods 405.
 - Errors: unknown thread (or a private agent's thread the caller may not open) 404, a bad `vote`, `shown_in` or
   `turn` 400, other methods 405. Owner only, the same gate as `/wizard/v1/sent`; agent inbox off
   (`WIZARD_AGENT_INBOX=0`): 404.
