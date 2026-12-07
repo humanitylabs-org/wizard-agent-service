@@ -54,7 +54,9 @@ export const voteView = row => ({ ...(row.agent ? { agent: row.agent } : {}), th
  *  device's lists need it, not only the open thread's), newest first, at most `limit`. Only what the lists need: since
  *  wizard-ux issue 2340 (Smart inbox learns from the votes: later threads of the same kind follow them) also what the
  *  voted thread was, so the shell can tell its kind after the thread left its list: its title when he voted and
- *  `said(row)`, his newest words in that thread up to the vote (the Sent log), each only when there is one. */
+ *  `said(row)`, his newest words in that thread up to the vote (the Sent log), each only when there is one. Since
+ *  wizard-ux issue 2524 (it learns the kind of reply too: "filed for the builder" on any topic) also the reply he
+ *  voted on: the status line's ask when he voted. */
 export const LATEST_VOTES_LIMIT = 300
 export function latestVotes(rows = [], limit = LATEST_VOTES_LIMIT, { said = null } = {}) {
   const seen = new Set(), out = []
@@ -62,9 +64,9 @@ export function latestVotes(rows = [], limit = LATEST_VOTES_LIMIT, { said = null
     const key = `${row.agent || ''}\n${row.thread_id}`
     if (seen.has(key)) continue
     seen.add(key)
-    const title = clip(row.title, 120), words = typeof said === 'function' ? clip(said(row), 280) : ''
+    const title = clip(row.title, 120), ask = clip(row.ask, 140), words = typeof said === 'function' ? clip(said(row), 280) : ''
     out.push({ ...(row.agent ? { agent: row.agent } : {}), thread_id: row.thread_id, turn: row.turn_id, vote: row.vote, at: row.at,
-      ...(title ? { title } : {}), ...(words ? { said: words } : {}) })
+      ...(title ? { title } : {}), ...(ask ? { ask } : {}), ...(words ? { said: words } : {}) })
     if (out.length >= limit) break
   }
   return out
