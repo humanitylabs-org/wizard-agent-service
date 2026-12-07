@@ -2407,14 +2407,17 @@
       "id": "swipe-gestures",
       "description": "Swipe a main and routed thread back, and short-swipe it",
       "layer": "ux",
-      "how_to_test": "In a main and routed thread, a short or subtle sideways swipe keeps the thread and snaps it fully back; an intentional swipe right returns one step to that agent's list; the app never exits.",
+      "how_to_test": "In a main and routed thread, a short or subtle sideways swipe keeps the thread and snaps it fully back; an intentional swipe right returns one step to that agent's list; the app never exits. Issue 2522: in the phone app's document-scrolled thread the whole chat (top bar, messages, message box) follows the finger as one page and both bars stay on screen mid-swipe, also through a live repaint: in wizard-ux run node qa/scripts/qa-thread-swipe-whole-page.cjs (412 px, WizardOS-DocScroll; QA_KINDS=main,claude,host,container,restricted by default: the main thread and a routed Claude, host-profile, container and restricted agent's thread, each checked the same way; QA_DOC=0 for a browser tab; QA_WEB_DIR=<main tree> for the baseline, which fails for every kind) and node --test tests/thread-swipe-whole-page.test.mjs. The gesture reads no agent or runtime field. Synthetic browser evidence, not live box proof.",
       "source_refs": [
         "wizard-ux/web/core/thread-swipe-back.js",
-        "wizard-ux/web/core/swipe-intent.js"
+        "wizard-ux/web/core/swipe-intent.js",
+        "wizard-ux/web/core/chats-threadpaint.js"
       ],
       "reference_tests": [
         "wizard-ux/qa-thread-swipe-back.cjs",
-        "wizard-ux/tests/thread-swipe-snapback.test.mjs"
+        "wizard-ux/tests/thread-swipe-snapback.test.mjs",
+        "wizard-ux/qa/scripts/qa-thread-swipe-whole-page.cjs",
+        "wizard-ux/tests/thread-swipe-whole-page.test.mjs"
       ],
       "fixture": null,
       "policy_exemptions": []
