@@ -3706,6 +3706,24 @@
       ],
       "fixture": null,
       "policy_exemptions": []
+    },
+    {
+      "id": "lost-reply-shown",
+      "description": "Completed reply missing from the thread history (issue 882, on for everyone): when a main-chat run ends completed with non-empty saved output but Hermes' history for the thread holds no assistant row at or after the run's start (the transcript went to another profile's state.db), the list row and detail read say status failed with wizard_safe_error 'The reply was produced but not saved…' and wizard_transcript_missing {run_id, output_chars}, the view=wizard history shows the owner's request and the saved output as the reply, and the Service logs one [transcript-missing] line per run. The queue row stays completed, so nothing re-runs it; Retry and Dismiss stay the owner's. Main only: routed agents read their own runtime's history through their own queue, unchanged.",
+      "layer": "server",
+      "how_to_test": "Through each runtime's actual Service HTTP routes: admit a turn, complete the upstream run with output and token usage, read the run until completed, then empty the thread's Hermes history. On main the list row is failed with the line and flag, history shows the request and the saved reply, the run stays completed, and once the reply is back in the history nothing is flagged or added (negative control). On host-profile, container and restricted the same synthetic turn adds no flag and no saved-reply row (executable evidence that routed threads are unchanged). tests/lost-reply.test.ts covers the real Service with a durable queue and state.db (lost vs kept thread, detail read, one log line, no re-run) and hermesReplySince (compacted rows, compression continuation, helper children, unknown thread). Synthetic HTTP fixture evidence, not live box proof.",
+      "source_refs": [
+        "server/lost-reply.mjs",
+        "server/service.mjs",
+        "server/run-queue.mjs",
+        "server/session-truth.mjs"
+      ],
+      "reference_tests": [
+        "tests/lost-reply.test.ts",
+        "qa/agent-parity/server-checks.mjs"
+      ],
+      "fixture": "lost-reply-shown",
+      "policy_exemptions": []
     }
   ]
 }

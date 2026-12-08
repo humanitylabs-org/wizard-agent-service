@@ -36,12 +36,12 @@ describe('completed reply missing from the thread history (issue 882)', () => {
     const statePath = join(directory, 'state.db')
     const state = new DatabaseSync(statePath)
     state.exec(`
-      CREATE TABLE sessions (id TEXT PRIMARY KEY, started_at REAL, parent_session_id TEXT);
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, started_at REAL, parent_session_id TEXT, end_reason TEXT);
       CREATE TABLE messages (session_id TEXT, role TEXT, finish_reason TEXT, content TEXT, display_kind TEXT, timestamp REAL, active INTEGER DEFAULT 1);
       CREATE TABLE session_turn_leases (conversation_id TEXT, expires_at REAL);
     `)
-    state.prepare('INSERT INTO sessions VALUES (?, ?, NULL)').run('wizard_lost', now - 60)
-    state.prepare('INSERT INTO sessions VALUES (?, ?, NULL)').run('wizard_kept', now - 60)
+    state.prepare('INSERT INTO sessions VALUES (?, ?, NULL, NULL)').run('wizard_lost', now - 60)
+    state.prepare('INSERT INTO sessions VALUES (?, ?, NULL, NULL)').run('wizard_kept', now - 60)
     state.close()
     // Hermes' history: the kept thread has its request and reply, the lost thread has nothing (it went elsewhere).
     const history: Record<string, any[]> = { wizard_lost: [], wizard_kept: [] }
@@ -139,14 +139,16 @@ describe('completed reply missing from the thread history (issue 882)', () => {
 
   it('counts only a definite "no reply anywhere" as lost', () => {
     const db = new DatabaseSync(':memory:')
-    db.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, parent_session_id TEXT);
+    db.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, parent_session_id TEXT, end_reason TEXT);
       CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT, timestamp REAL, active INTEGER);
-      INSERT INTO sessions VALUES ('empty', NULL), ('answered', NULL), ('compressed', NULL), ('child', 'compressed'), ('old', NULL);
+      INSERT INTO sessions VALUES ('empty', NULL, NULL), ('answered', NULL, NULL), ('compressed', NULL, 'compression'),
+        ('child', 'compressed', NULL), ('old', NULL, NULL), ('helped', NULL, NULL), ('helper', 'helped', NULL);
       INSERT INTO messages VALUES ('answered', 'assistant', 'hi', 105, 0), ('old', 'assistant', 'earlier', 90, 1)`)
     expect(hermesReplySince(db, 'empty', 100)).toBe(false)
     expect(hermesReplySince(db, 'old', 100)).toBe(false)
     expect(hermesReplySince(db, 'answered', 100)).toBe(true) // compacted/inactive rows count too
     expect(hermesReplySince(db, 'compressed', 100)).toBe(true) // the reply lives in the continuation
+    expect(hermesReplySince(db, 'helped', 100)).toBe(false) // a helper/branch child is not where the reply went
     expect(hermesReplySince(db, 'missing', 100)).toBeNull()
     expect(hermesReplySince(null, 'empty', 100)).toBeNull()
     db.close()
