@@ -119,7 +119,7 @@ import { createRestartGate, restartRequestRefusal } from './restart-gate.mjs'
 import { onboardingTools } from './onboarding.mjs'
 import { followUpThreadNote, followUpTool } from './follow-ups.mjs'
 import { agentReachOutTools, reachOutNote } from './agent-reach-out.mjs'
-import { ARCHIVE_HOLD_SWITCH, ownerRunReturns } from './owner-run-return.mjs'
+import { ownerRunReturns } from './owner-run-return.mjs'
 import { RETURN_RUN_PREFIX, Scheduler, handleSchedulesApi, importAgentHistorySchedules, isSilentResult, isScheduleInput, projectFollowUps, projectFollowUpsPayload, scheduledRunEvents, scheduledThreadOf } from './scheduler.mjs'
 import { createAgentSocketGateway } from './agent-sockets.mjs'
 import { handleAgentNotesApi } from './agent-notes-http.mjs'
@@ -3381,10 +3381,6 @@ function buildWizardServer(options, lifetime) {
   // inbox behave exactly as before.
   const smartInboxSwitchOn = createChannelsSwitch({ id: SMART_INBOX_SWITCH, readLook: () => pages?.read('wizard-look', 'look.json')?.text, ttlMs: options.smartInboxTtlMs ?? 3000 })
   const smartInboxOn = () => channelPart(options.smartInbox, smartInboxSwitchOn)
-  // Archive stays archived (wizard-ux issue 2063): the owner's `wizard/archive-hold` switch in the Look file;
-  // WIZARD_ARCHIVE_HOLD '1' forces it on, '0' off. Off: a thread archived mid-run comes back with its reply (issue 1997).
-  const archiveHoldSwitchOn = createChannelsSwitch({ id: ARCHIVE_HOLD_SWITCH, readLook: () => pages?.read('wizard-look', 'look.json')?.text, ttlMs: options.archiveHoldTtlMs ?? 3000 })
-  const archiveHoldOn = () => channelPart(options.archiveHold, archiveHoldSwitchOn)
   const osInstructions = (sessionId) => {
     if (!bridge || gatewayOnly) return ''
     const apps = bridge.apps()
@@ -3854,7 +3850,7 @@ function buildWizardServer(options, lifetime) {
   // Who archived a chat (issue 764): one log line per archive change, kept in archive-log.jsonl beside the thread state.
   const archiveLog = options.archiveLog ?? createArchiveLog({ path: options.archiveLogPath ? resolve(String(options.archiveLogPath))
     : options.threadTitleStatePath ? join(dirname(resolve(String(options.threadTitleStatePath))), 'archive-log.jsonl') : '' })
-  const routedQueues = agents && options.runQueueStatePath ? createRoutedQueues({ recordArchive: change => archiveLog.record(change), launchHold, archiveHold: () => archiveHoldOn(), registry: agents, queuedHistory: queuedOwnerHistory, restoreOwnerTurns: routedOwnerTurns || routedFoldedTurns, keepOwnerTurns: ownerTurnLedger, own: dispose => lifetime.own(dispose), ...providerRecoveryOptions, pollIntervalMs: options.runQueuePollIntervalMs ?? 1500, maxActive: Number(options.runQueueMaxActive ?? 8),
+  const routedQueues = agents && options.runQueueStatePath ? createRoutedQueues({ recordArchive: change => archiveLog.record(change), launchHold, registry: agents, queuedHistory: queuedOwnerHistory, restoreOwnerTurns: routedOwnerTurns || routedFoldedTurns, keepOwnerTurns: ownerTurnLedger, own: dispose => lifetime.own(dispose), ...providerRecoveryOptions, pollIntervalMs: options.runQueuePollIntervalMs ?? 1500, maxActive: Number(options.runQueueMaxActive ?? 8),
     ...(options.runQueueLaunchWaitMs !== undefined ? { launchWaitMs: Number(options.runQueueLaunchWaitMs) } : {}),
     decorateDispatch: (agentId, sessionId, body) => {
       // Mark done (wizard-ux issue 2166): the owner's done events as they stand at dispatch, not at admission.
@@ -5873,10 +5869,10 @@ function buildWizardServer(options, lifetime) {
     const settleAgentStartedRun = async (record, payload) => {
       const started = agentStartedRun(record)
       if (!record.sessionId || record.runtime !== 'direct') return
-      // wizard-ux issue 1997: a thread the owner archived while his own run worked comes back with its visible reply
-      // (or its approval wait); [SILENT] keeps it archived (server/owner-run-return.mjs).
+      // wizard-ux issue 1997: a thread the owner archived while his own run worked comes back only on an approval
+      // wait; a visible or [SILENT] reply keeps it archived (issue 2063, on for everyone; server/owner-run-return.mjs).
       if (!started) {
-        if (ownerRunReturns(record, payload, ownerApprovalReturned, { hold: archiveHoldOn() })) await unarchiveForNewTurn(record.sessionId, 'run-return')
+        if (ownerRunReturns(record, payload, ownerApprovalReturned)) await unarchiveForNewTurn(record.sessionId, 'run-return')
         return
       }
       let restore = false
@@ -9189,9 +9185,10 @@ function buildWizardServer(options, lifetime) {
             voice: await sttAvailable(), router: Boolean(resolveFastRouter(settings, router)), files: Boolean(inboxToken || mediaFiles),
             resumable_uploads: Boolean(uploads), upload_destinations: Boolean(uploads && userFiles),
             approvals: true, steer: true, joined_delegation: joinedDelegation !== 'off' && contract.join, markdown: contract.markdown,
-            // An archived thread comes back to Inbox when the owner's own run ends with a visible reply (owner-run-return.mjs,
-            // wizard-ux issue 1997): the shell only promises "comes back when it's done" when this is true.
-            archive_returns_with_reply: true,
+            // Archive now holds for everyone (wizard-ux#2063): a run finishing with a visible reply no longer
+            // un-archives the thread by itself (owner-run-return.mjs). Kept false, not removed, for clients still
+            // reading this field.
+            archive_returns_with_reply: false,
           },
         }), { 'Cache-Control': 'no-store' })
         return
