@@ -139,7 +139,7 @@ import { readArchivedSessions, readSessionStates } from './archived-sessions.mjs
 import { ARCHIVE_SOURCE_HEADER, archivePatch, createArchiveLog } from './archive-log.mjs'
 import { createHermesStateHealth } from './hermes-state-health.mjs'
 import { createMainProviderAttach } from './main-provider-attach.mjs'
-import { createPrivateFirst, PRIVATE_FIRST_SWITCH, PRIVATE_AGENT_AHEAD_SWITCH } from './private-first.mjs'
+import { createPrivateFirst, PRIVATE_FIRST_SWITCH } from './private-first.mjs'
 import { createPrivateMode, isPersonalDataApp } from './private-mode.mjs'
 import { createResultReader, readerFacts } from './result-reader.mjs'
 import { routingNames, nameRule, chooseAgent, privateLabelBlock } from './private-routing.mjs'
@@ -3409,10 +3409,6 @@ function buildWizardServer(options, lifetime) {
   const privateFirstSwitchOn = createChannelsSwitch({ id: PRIVATE_FIRST_SWITCH, readLook: () => pages?.read('wizard-look', 'look.json')?.text, ttlMs: options.privateFirstTtlMs ?? 3000 })
   // Standard first (wizard-ux issue 1800): the owner's Set up private AI in the Welcome turns it on for this box too.
   const privateFirstOn = () => channelPart(options.privateFirst, () => privateFirstSwitchOn() || privateFirst?.optedIn?.() === true)
-  // Private agent ahead (issue 809, private-first.mjs): the owner's `wizard/private-agent-ahead` switch in the Look
-  // file; option privateAgentAhead (env WIZARD_PRIVATE_AGENT_AHEAD, '1' on / '0' off) wins, like private first.
-  const privateAgentAheadSwitchOn = createChannelsSwitch({ id: PRIVATE_AGENT_AHEAD_SWITCH, readLook: () => pages?.read('wizard-look', 'look.json')?.text, ttlMs: options.privateFirstTtlMs ?? 3000 })
-  const privateAgentAheadOn = () => channelPart(options.privateAgentAhead, () => privateAgentAheadSwitchOn())
   // Local app routes (wizard-app-manager issue 629, local-app-routes.mjs): on for everyone (switch removed); only a
   // box's option localAppRoutes false (env WIZARD_LOCAL_APP_ROUTES=0) turns them off.
   const localAppRoutesOn = () => channelOn(options.localAppRoutes)
@@ -3487,7 +3483,6 @@ function buildWizardServer(options, lifetime) {
     // Issue 1800: the first run lasts until the Welcome posts setup/seen; env WIZARD_PRIVATE_FIRST=0 blocks an opt-in.
     firstRun: () => Boolean(settingsPath) && !readSettings(settingsPath).settings.setup?.seen_at,
     blocked: () => options.privateFirst === false,
-    ahead: privateAgentAheadOn,
     log: line => process.stdout.write(`[private-first] ${line}\n`),
     setDefaultAgent: (id) => privateFirstSetDefault(id),
   }) : null

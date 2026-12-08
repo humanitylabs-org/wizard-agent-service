@@ -1150,7 +1150,7 @@ export function createAgentRegistry(options = {}) {
   }
 
   /**
-   * `background` (issue 809, switch wizard/private-agent-ahead): answer once the agent is written and run its first
+   * `background` (issue 809): answer once the agent is written and run its first
    * runtime apply behind the answer; the result carries `applied`, a promise of { ok, error } that never rejects.
    */
   async function create(body, { idempotencyKey = '', deferStart = false, background = false } = {}) {
