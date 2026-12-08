@@ -130,7 +130,7 @@ export const serverChecks = {
   // Issue 764: who archived a chat. Every archive change through this kind's sessions PATCH names its source (body
   // `source` or the X-Wizard-Archive-Source header, else unknown), `source` never reaches Hermes (it refuses unknown
   // session fields), the record is kept in archive-log.jsonl across a restart, and the Service's own run-return
-  // unarchive names itself.
+  // unarchive (an approval wait; wizard-ux issue 2063, on for everyone, keeps a visible reply archived) names itself.
   'archive-source-log': async s => {
     const file = join(s.root, 'archive-log.jsonl')
     const rows = () => createArchiveLog({ path: file }).read('wizard_parity').map(r => [r.archived, r.source, r.by, r.agent ?? ''])
@@ -148,19 +148,19 @@ export const serverChecks = {
     assert.deepEqual(rows(), [[true, 'owner-key', 'owner', agent], [false, 'row', 'owner', agent], [true, 'unknown', 'owner', agent]], `${s.kind}: one record per archive change`)
     await s.restart()
     assert.equal(rows().length, 3, `${s.kind}: the record survives a restart`)
-    // The owner's run ends with a visible reply in the archived chat: the Service brings it back and says so.
+    // The owner's run stops to wait for his approval in the archived chat: the Service brings it back and says so.
     const admitted = await s.request('/v1/runs', post({ session_id: 'wizard_parity', input: 'Synthetic long task' }))
     assert.equal(admitted.status, 202)
     const runId = (await admitted.json()).run_id
     assert.equal((await patch({ archived: true, source: 'swipe' })).status, 200)
     const run = [...s.runs.values()].at(-1)
-    Object.assign(run, { status: 'completed', updated_at: Date.now() / 1000, output: 'Synthetic visible reply' })
-    s.sessions.get('wizard_parity').messages.push({ role: 'assistant', content: 'Synthetic visible reply', timestamp: Date.now() / 1000 + 1 })
+    Object.assign(run, { status: 'waiting_for_approval', updated_at: Date.now() / 1000, approval: { timestamp: Date.now() / 1000 } })
     for (let n = 0; n < 3; n++) assert.equal((await s.request(`/v1/runs/${runId}`)).status, 200)
     assert.deepEqual(rows().slice(-2), [[true, 'swipe', 'owner', agent], [false, 'run-return', 'service', agent]], `${s.kind}: the run-return unarchive names its source`)
   },
-  // wizard-ux issue 1997: the owner archives a thread while his own run still works. Archive never stops the run;
-  // its visible reply brings the thread back to Inbox, and a [SILENT] reply keeps it archived, for every kind.
+  // wizard-ux issue 1997: the owner archives a thread while his own run still works. Archive never stops the run.
+  // Issue 2063 (on for everyone since 8 Dec 2026) replaces 1997's reply-brings-it-back rule: a visible reply, same
+  // as [SILENT], keeps the thread archived, for every kind.
   'archive-while-working': async s => {
     assert.equal((await s.request('/api/sessions/wizard_parity', { ...post({ hidden: false }), method: 'PATCH' })).status, 200)
     const archivedNow = async () => (await (await s.request('/api/sessions/wizard_parity')).json()).session.archived === true
@@ -177,7 +177,7 @@ export const serverChecks = {
       for (let n = 0; n < 3; n++) assert.equal((await s.request(`/v1/runs/${runId}`)).status, 200)
       return archivedNow()
     }
-    assert.equal(await round('Synthetic long task', 'Synthetic visible reply'), false, `${s.kind}: the visible reply brought the thread back`)
+    assert.equal(await round('Synthetic long task', 'Synthetic visible reply'), true, `${s.kind}: the visible reply kept the thread archived`)
     assert.equal(await round('Synthetic quiet task', '[SILENT]'), true, `${s.kind}: a [SILENT] reply keeps it archived`)
   },
   // wizard-ux issue 1766: a chat started in another app (Hermes source telegram) keeps that source on every Chats list
