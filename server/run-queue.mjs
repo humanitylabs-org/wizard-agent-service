@@ -9,6 +9,7 @@ import { healSpellingMismatch } from './locked-run-bridge.mjs'
 import { annotateProviderSignOut } from './provider-reconnect.mjs'
 import { classifyRunError, failureReasonOf, unnamedFailureCopy } from './run-error.mjs'
 import { admissionFailure, retryDelaySeconds } from './hermes-compat.mjs'
+import { savedReplyText } from './lost-reply.mjs'
 
 const TERMINAL = new Set(['completed', 'failed', 'cancelled', 'interrupted'])
 const TERMINAL_READ_TICK_MS = 5_000
@@ -1204,6 +1205,16 @@ export class DurableRunQueue {
     const latest = this._statement('SELECT MAX(rowid) AS rowid FROM wizard_run_queue WHERE session_id=?').get(sessionId)
     const row = latest?.rowid == null ? null : this._statement(`SELECT ${this._lightColumns()} FROM wizard_run_queue WHERE rowid=?`).get(latest.rowid)
     return row ? this._lazyRecord(row) : null
+  }
+
+  // Issue 882: the reply the newest turn completed with, as the queue saved it (lost-reply.mjs decides if it is lost).
+  savedReply(sessionId) {
+    const record = this.latestForSession(sessionId)
+    if (!record || record.status !== 'completed' || record.mergedInto || record.runtime !== 'direct') return null
+    const output = savedReplyText(record.payload)
+    if (!output) return null
+    return { publicRunId: record.publicRunId, sessionId: record.sessionId, createdAt: record.createdAt,
+      updatedAt: record.updatedAt, output, get body() { return record.body } }
   }
 
   /** Retry references are scoped to the original thread; the queue, not display history, owns bytes. */
