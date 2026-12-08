@@ -276,7 +276,23 @@ export function createHermesSessionTruthReader(path) {
       try { return !!preparedRead(db, 'SELECT 1 FROM session_turn_leases WHERE conversation_id=? AND expires_at>? LIMIT 1').get(id, nowSeconds) }
       catch { return false }
     },
+    replySince: (id, at) => hermesReplySince(connection.get(), id, at),
   }
+}
+// Issue 882: does Hermes' history for this thread hold an assistant row at or after `at` (seconds)? true / false, or
+// null when it cannot tell (no state.db, no such thread). Any row counts (compacted or inactive too), and so does a
+// thread Hermes ended by compression, whose reply lives in its continuation (provenanceTip above uses the same
+// sign). Helper, branch or reset children leave end_reason alone, so they never hide a lost reply.
+export function hermesReplySince(db, id, at) {
+  if (!db || typeof id !== 'string' || !id || !Number.isFinite(Number(at))) return null
+  try {
+    if (!preparedRead(db, 'SELECT 1 FROM sessions WHERE id=? LIMIT 1').get(id)) return null
+    if (preparedRead(db, "SELECT 1 FROM messages WHERE session_id=? AND role='assistant' AND timestamp>=? LIMIT 1").get(id, Number(at))) return true
+    let ended
+    try { ended = preparedRead(db, 'SELECT end_reason FROM sessions WHERE id=?').get(id)?.end_reason }
+    catch { return null } // a schema without end_reason cannot rule a continuation out
+    return ended === 'compression'
+  } catch { return null }
 }
 export function readHermesSessionTruth(path, sessionIds, nowSeconds = Date.now() / 1000, options = {}) {
   const ids = boundedIds(sessionIds)

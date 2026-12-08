@@ -50,6 +50,7 @@ import { connectedProviderModels, createAiUsageReader } from './ai-usage.mjs'
 import { confirmedClaudePoolExhaustion, CLAUDE_POOL_SAFE_ERROR } from './claude-cooldown-bridge.mjs'
 import { decorateReconnect } from './provider-reconnect.mjs'
 import { projectProviderSignInHistory, providerSignInEvents } from './run-provider-failure.mjs'
+import { createLostReplyFinder, projectLostReplyHistory, LOST_REPLY_ERROR, lostReplyFlag } from './lost-reply.mjs'
 import { bootstrapPayload, readApps, readSettings, normalizeSettings, ownerLinks, recordResponseStyleSwitch, RESPONSE_STYLES, validTimeZone, resolveFastRouter, wizardOsHome } from './wizard-os-settings.mjs'
 import { readUiPreferences, updateUiPreferences, patchUiPreferences, seedUiPreferences, UI_PREFERENCES_MAX_BYTES } from './ui-preferences.mjs'
 import { createSpacesTools } from './spaces-tools.mjs'
@@ -635,7 +636,7 @@ function newestRun(runs, sessionId) {
 }
 
 
-function filterSessionList(result, operator, records = [], directRuns = [], externalRuns = [], sessionTruth = new Map(), helmActivities = [], trustActiveTruth = false, dismissedFailures = null) {
+function filterSessionList(result, operator, records = [], directRuns = [], externalRuns = [], sessionTruth = new Map(), helmActivities = [], trustActiveTruth = false, dismissedFailures = null, findLostReply = null) {
   try {
     const payload = JSON.parse(result.toString('utf8'))
     const collections = ['data', 'sessions'].filter((key) => payload && Array.isArray(payload[key]))
@@ -719,6 +720,17 @@ function filterSessionList(result, operator, records = [], directRuns = [], exte
                 if (!projected.title) projected.title = (words || 'Voice message').replace(/\s+/gu, ' ').slice(0, 60)
                 if (latestDirect.status === 'failed' && (!latestDirect.safeError || /could not start this queued work/u.test(latestDirect.safeError))) projected.wizard_safe_error = 'Not sent: Wizard could not deliver this message. Tap Retry.'
               }
+            } else if (latestDirect?.status === 'completed' && !projected.status && typeof findLostReply === 'function'
+              && Number(latestDirect.createdAt ?? 0) > Number(truth?.lastAssistantAt ?? 0)) {
+              // Issue 882: the newest run completed with words, but Hermes' history holds no reply since it started
+              // (the transcript went to another state.db). Flag it; history shows the saved reply (lost-reply.mjs).
+              const lost = findLostReply(session.id)
+              if (lost?.publicRunId === latestDirect.publicRunId) {
+                projected.status = 'failed'
+                projected.wizard_safe_error = LOST_REPLY_ERROR
+                projected.wizard_transcript_missing = lostReplyFlag(lost)
+                if (!projected.preview) projected.preview = lost.output.slice(0, 300)
+              }
             }
             // Upstream status may already say failed. A diagnosis still belongs to this latest run.
             if (latestDirect?.status === 'failed' && latestDirect.reconnect && projected.status === 'failed') {
@@ -736,6 +748,7 @@ function filterSessionList(result, operator, records = [], directRuns = [], exte
                 delete projected.status
                 delete projected.wizard_reconnect
                 delete projected.wizard_last_run_error
+                if (projected.wizard_safe_error === LOST_REPLY_ERROR) delete projected.wizard_safe_error
                 if (projected.wizard_pending_first_send) return null  // James dismissed a send that never went through
               }
             }
@@ -6145,6 +6158,13 @@ function buildWizardServer(options, lifetime) {
 
   const listTruthReader = createHermesSessionTruthReader(hermesStatePath)
   lifetime.own(() => listTruthReader.close())
+  // Issue 882: a completed main-chat reply Hermes' history lacks (lost-reply.mjs).
+  const findLostReply = createLostReplyFinder({ runQueue, replySince: (id, at) => listTruthReader.replySince(id, at),
+    requestOf: (saved) => {
+      const body = JSON.parse(String(saved.body || '{}'))
+      const input = visibleInputText(body?.input).trim()
+      return !body?._wizard_background_recovery && input && (Array.isArray(body?.input) || !MACHINE_INPUT.test(input)) ? input : ''
+    } })
   const listEvidenceLane = createListEvidenceLane({ hermesStatePath, enabled: options.listEvidenceWorker !== false })
   lifetime.own(() => listEvidenceLane.close(), () => listEvidenceLane.close())
   // A Chats list read of Hermes' state.db through the list worker (issue 584); { failed } comes back as a throw.
@@ -6797,6 +6817,7 @@ function buildWizardServer(options, lifetime) {
             helmActivities,
             Boolean(canonicalPage),
             dismissedFailureStore,
+            findLostReply,
           )
           if (!operator) {
             const work = decorateReconnectRows(result); recordProjectionSlice(sliceStarted)
@@ -10808,6 +10829,15 @@ function buildWizardServer(options, lifetime) {
                 }
               }
             }
+            // Issue 882: the open thread's detail read says what its list row says, so Retry sees a failed turn.
+            const lost = !saved && !ACTIVE_RUN_STATUSES.has(String(detailed.status ?? '')) ? findLostReply(row.id) : null
+            if (lost && runQueue.latestProjections([row.id])[0]?.publicRunId === lost.publicRunId
+              && !dismissedFailureStore.isDismissed(row.id, lost.publicRunId)) {
+              detailed.status = 'failed'
+              detailed.wizard_safe_error = LOST_REPLY_ERROR
+              detailed.wizard_transcript_missing = lostReplyFlag(lost)
+              if (lost.request) detailed.wizard_retry_input = lost.request
+            }
             result = Buffer.from(JSON.stringify(payload.session ? { ...payload, session: detailed } : detailed))
           }
         }
@@ -10857,6 +10887,7 @@ function buildWizardServer(options, lifetime) {
             result = restoreOwnerTurns(result, runQueue, decodeURIComponent(upstreamPath.split('/')[3]), ownerTurnRowMeta, { screenshots: ownerScreenshotTurns })
             result = projectInFlightOwnerTurns(result, runQueue, decodeURIComponent(upstreamPath.split('/')[3]))
             result = projectProviderSignInHistory(result, runQueue?.latestForSession(decodeURIComponent(upstreamPath.split('/')[3])), url.searchParams)
+            result = projectLostReplyHistory(result, findLostReply(decodeURIComponent(upstreamPath.split('/')[3])), decodeURIComponent(upstreamPath.split('/')[3]), url.searchParams)
             result = restoreDurableScreenshots(result, runQueue, upstreamPath.split('/')[3])
           }
           // These display transforms retain row order/identity. Keep the original

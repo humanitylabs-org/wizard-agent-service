@@ -4496,4 +4496,43 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
       assert.ok(target.path.includes(s.kind === 'host-profile' ? '/p/parity-profile/v1/runs/' : '/v1/runs/'))
     }
   },
+  // Issue 882: a main-chat run completed with its reply saved in the Wizard queue while Hermes wrote the transcript
+  // elsewhere (another profile's state.db). Main shows the saved reply and flags the thread; routed agents read their
+  // own runtime's history through their own queue, so the same synthetic turn changes nothing there.
+  'lost-reply-shown': async s => {
+    const row = s.sessions.get('wizard_parity'); row.hidden = false
+    const receipt = await admit(s, { input: 'Synthetic analyze request' })
+    Object.assign([...s.runs.values()].at(-1), { status: 'completed', output: 'Synthetic saved reply', updated_at: Date.now() / 1000,
+      usage: { input_tokens: 20, output_tokens: 5, total_tokens: 25 } })
+    let status = ''
+    for (let n = 0; n < 40 && status !== 'completed'; n++) {
+      status = (await (await s.request(`/v1/runs/${receipt.run_id}`)).json()).status
+      if (status !== 'completed') await new Promise(resolve => setTimeout(resolve, 25))
+    }
+    assert.equal(status, 'completed', `${s.kind}: run completed`)
+    // The transcript went to another state.db: this history keeps only Hermes' session_meta row (as on Telos).
+    row.messages = [{ role: 'session_meta', content: '', timestamp: Date.now() / 1000 }]
+    const listed = (await (await s.request('/api/sessions')).json()).data.find(x => x.id === 'wizard_parity')
+    const history = (await (await s.request('/api/sessions/wizard_parity/messages?view=wizard&order=latest&limit=50')).json()).data
+    const replies = history.filter(m => String(m.id).startsWith('wizard-transcript-missing:'))
+    if (s.kind === 'main') {
+      assert.equal(listed?.status, 'failed', 'main: thread flagged')
+      assert.equal(listed?.wizard_transcript_missing?.run_id, receipt.run_id)
+      assert.ok(/produced but not saved/u.test(listed?.wizard_safe_error || ''))
+      assert.deepEqual(replies.map(m => m.content), ['Synthetic saved reply'], 'main: saved reply shown')
+      assert.ok(history.some(m => m.role === 'user' && m.content === 'Synthetic analyze request'), 'main: request shown')
+      assert.equal((await (await s.request(`/v1/runs/${receipt.run_id}`)).json()).status, 'completed', 'main: never re-run')
+      // The negative control: once the reply is in Hermes' history, nothing is added or flagged.
+      row.messages = [{ role: 'user', content: 'Synthetic analyze request', timestamp: Date.now() / 1000 },
+        { role: 'assistant', content: 'Synthetic saved reply', timestamp: Date.now() / 1000 + 1 }]
+      const kept = (await (await s.request('/api/sessions')).json()).data.find(x => x.id === 'wizard_parity')
+      assert.equal(kept?.wizard_transcript_missing, undefined, 'main: saved transcript is not flagged')
+      assert.notEqual(kept?.status, 'failed')
+      const again = (await (await s.request('/api/sessions/wizard_parity/messages?view=wizard&order=latest&limit=50')).json()).data
+      assert.ok(!again.some(m => String(m.id).startsWith('wizard-transcript-missing:')))
+    } else {
+      assert.equal(listed?.wizard_transcript_missing, undefined, `${s.kind}: routed list unchanged`)
+      assert.deepEqual(replies, [], `${s.kind}: routed history unchanged`)
+    }
+  },
 }
