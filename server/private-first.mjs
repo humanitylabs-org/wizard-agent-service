@@ -24,19 +24,18 @@
 // finished, no other agent) it also marks the box fresh, so the Tinfoil hand-off that follows makes the private agent
 // the default with every app (DECISIONS 115), also when Claude or ChatGPT gave the standard agent a model first; that
 // standard agent then stays shown with its apps. `later` and `declined` are only remembered (`offer` in the state).
-// Private agent ahead (issue 809, switch `wizard/private-agent-ahead`, off by default; env WIZARD_PRIVATE_AGENT_AHEAD):
-// Tinfoil's Connect waited for the whole private agent build (pull, Runtipi install, restart: about 40 s), because
-// the hand-off ran the runtime apply before it answered, and the Welcome waits for that answer. With it on, the
-// hand-off writes the agent (record, default, apps, bindings) and answers at once; the build runs behind it, and the
-// state says `private_agent_ready` (false while it builds) and `private_agent_error` (it failed). Before any private
-// agent exists, the first state read asks the runtime helper once to fetch the images such an agent needs, so the
-// build no longer downloads anything. With it off nothing here changes.
+// Private agent ahead (issue 809, on for everyone, switch `wizard/private-agent-ahead` removed): Tinfoil's Connect
+// waited for the whole private agent build (pull, Runtipi install, restart: about 40 s), because the hand-off ran
+// the runtime apply before it answered, and the Welcome waits for that answer. Now the hand-off writes the agent
+// (record, default, apps, bindings) and answers at once; the build runs behind it, and the state says
+// `private_agent_ready` (false while it builds) and `private_agent_error` (it failed). Before any private agent
+// exists, the first state read asks the runtime helper once to fetch the images such an agent needs, so the build
+// no longer downloads anything.
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { MAIN_AGENT_ID, isConfidentialProvider, isStandardOnlyApp } from './agents.mjs'
 
 export const PRIVATE_FIRST_SWITCH = 'wizard/private-first-setup'
-export const PRIVATE_AGENT_AHEAD_SWITCH = 'wizard/private-agent-ahead'
 export const PRIVATE_FIRST_SCHEMA = 'wizard.private-first/1'
 const SLUG_RE = /^[a-z0-9][a-z0-9._:-]{0,99}$/u
 const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@[\]-]{0,119}$/u
@@ -64,11 +63,7 @@ export const PRIVATE_FIRST_OFFERS = ['setup', 'later', 'declined']
  * firstRun(): true while the box's first run is not finished (the Welcome has not posted setup/seen). blocked(): true
  * when the box forces private first off (env WIZARD_PRIVATE_FIRST=0), which an opt-in never overrides.
  */
-/**
- * ahead(): the private agent ahead switch (issue 809): true builds the private agent behind the hand-off's answer and
- * prepares the runtime before Connect.
- */
-export function createPrivateFirst({ on, registry, agentsDir, mainOptions, setDefaultAgent, bindings = () => null, attach = () => null, runtime = () => true, firstRun = () => false, blocked = () => false, ahead = () => false, log = () => {} }) {
+export function createPrivateFirst({ on, registry, agentsDir, mainOptions, setDefaultAgent, bindings = () => null, attach = () => null, runtime = () => true, firstRun = () => false, blocked = () => false, log = () => {} }) {
   const recordPath = join(agentsDir, '.private-first.json')
   const record = () => {
     const value = readJson(recordPath)
@@ -95,9 +90,8 @@ export function createPrivateFirst({ on, registry, agentsDir, mainOptions, setDe
 
   const otherAgents = () => registry.list().filter((agent) => agent.id !== MAIN_AGENT_ID && agent.runtime?.kind !== 'external')
 
-  // Private agent ahead (issue 809). `builds` in the record: per agent id, the background build's { state:
-  // 'building' | 'ready' | 'failed', error, at }. `building` holds this process's builds in flight.
-  const isAhead = () => { try { return ahead() === true } catch { return false } }
+  // Private agent ahead (issue 809, on for everyone). `builds` in the record: per agent id, the background build's
+  // { state: 'building' | 'ready' | 'failed', error, at }. `building` holds this process's builds in flight.
   const building = new Map()
   const buildOf = (id) => {
     const row = id ? record()?.builds?.[id] : null
@@ -165,16 +159,14 @@ export function createPrivateFirst({ on, registry, agentsDir, mainOptions, setDe
     const ready = switchOn && hasRuntime()
     if (switchOn && !ready) noRuntime('state')
     const privateAgent = privateAgentId()
-    // Issue 809: with the switch on, the default private agent's build is named while it runs (or failed).
+    // Issue 809: the default private agent's build is named while it runs (or failed).
     let readiness = {}
-    if (isAhead()) {
-      // Only where the hand-off can come (private first on, a runtime there): never pull images for nothing.
-      if (!privateAgent && ready) prepareAhead()
-      const build = buildOf(privateAgent)
-      if (build) {
-        if (build.state === 'building') resumeBuild(privateAgent)
-        readiness = { private_agent_ready: build.state === 'ready', ...(build.state === 'failed' ? { private_agent_error: build.error || 'runtime_failed' } : {}) }
-      }
+    // Only where the hand-off can come (private first on, a runtime there): never pull images for nothing.
+    if (!privateAgent && ready) prepareAhead()
+    const build = buildOf(privateAgent)
+    if (build) {
+      if (build.state === 'building') resumeBuild(privateAgent)
+      readiness = { private_agent_ready: build.state === 'ready', ...(build.state === 'failed' ? { private_agent_error: build.error || 'runtime_failed' } : {}) }
     }
     return {
       schema: PRIVATE_FIRST_SCHEMA, on: switchOn, ...(switchOn && !ready ? { reason: 'runtime_unavailable' } : {}),
@@ -215,8 +207,7 @@ export function createPrivateFirst({ on, registry, agentsDir, mainOptions, setDe
       // (issue 598). agentOptions entries carry no provides line, so ask the registry.
       const standardOnly = registry.standardOnlyApps?.() ?? new Set()
       const ids = (list) => list.map((app) => app.id).filter((id) => !standardOnly.has(id))
-      // Issue 809: with the switch on, the build runs behind the answer (followed in `builds`).
-      const background = isAhead()
+      // Issue 809: the build runs behind the answer (followed in `builds`).
       const { agent, applied } = await registry.create({
         label: 'Private',
         permissions: {
@@ -225,7 +216,7 @@ export function createPrivateFirst({ on, registry, agentsDir, mainOptions, setDe
           ...(fresh ? { wizard_apps: ids(apps.wizard_apps), agent_apps: ids(apps.agent_apps) } : {}),
         },
         model: { provider, model: allowed[0], allowed_models: allowed, fallback: false },
-      }, background ? { background: true } : undefined)
+      }, { background: true })
       if (applied) { saveBuild(agent.id, { state: 'building' }); followBuild(agent.id, applied) }
       if (!fresh) return { ok: true, agent: agent.id, created: true, ...(applied ? { building: true } : {}) }
       save({ private_agent: agent.id, private_at: Math.floor(Date.now() / 1000) })

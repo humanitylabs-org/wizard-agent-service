@@ -220,9 +220,6 @@ server = createWizardServer({
   // Private first (issue 545): a fresh install's default agent is a private Tinfoil agent; Claude/ChatGPT switch on
   // the standard agent. Follows the owner's `wizard/private-first-setup` switch; '1' forces it on, '0' off.
   privateFirst: envChoice(process.env.WIZARD_PRIVATE_FIRST),
-  // Private agent ahead (issue 809): Tinfoil's Connect answers before the private agent's build finishes, and the
-  // runtime fetches its images ahead. Follows the owner's `wizard/private-agent-ahead` switch; '1' on, '0' off.
-  privateAgentAhead: envChoice(process.env.WIZARD_PRIVATE_AGENT_AHEAD),
   // Smart inbox (issue 667): follows the owner's `wizard/smart-inbox` switch; '1' forces it on, '0' off.
   smartInbox: envChoice(process.env.WIZARD_SMART_INBOX),
   // Attention triage (issue 771): follows the owner's `wizard/attention-triage` switch; '1' forces it on, '0' off.
