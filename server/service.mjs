@@ -9185,9 +9185,10 @@ function buildWizardServer(options, lifetime) {
             voice: await sttAvailable(), router: Boolean(resolveFastRouter(settings, router)), files: Boolean(inboxToken || mediaFiles),
             resumable_uploads: Boolean(uploads), upload_destinations: Boolean(uploads && userFiles),
             approvals: true, steer: true, joined_delegation: joinedDelegation !== 'off' && contract.join, markdown: contract.markdown,
-            // An archived thread comes back to Inbox when the owner's own run ends with a visible reply (owner-run-return.mjs,
-            // wizard-ux issue 1997): the shell only promises "comes back when it's done" when this is true.
-            archive_returns_with_reply: true,
+            // Archive now holds for everyone (wizard-ux#2063): a run finishing with a visible reply no longer
+            // un-archives the thread by itself (owner-run-return.mjs). Kept false, not removed, for clients still
+            // reading this field.
+            archive_returns_with_reply: false,
           },
         }), { 'Cache-Control': 'no-store' })
         return
