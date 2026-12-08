@@ -137,9 +137,10 @@ describe('an agent-started run in an archived thread (issue 675)', () => {
   })
 })
 
-// wizard-ux issue 1997 (James, 27 Nov 2026): the owner archives a thread while his own run is still working and
-// trusts it to come back when there is news. Archive never stops the run; its visible reply brings the thread back
-// to Inbox, and a [SILENT] answer keeps it archived. An archive after the reply has landed stays put.
+// wizard-ux issue 1997: the owner archives a thread while his own run is still working. Archive never stops the
+// run. Issue 2063 (on for everyone since 8 Dec 2026) replaces 1997's "a visible reply brings it back" rule: now a
+// visible reply keeps the thread archived too, same as [SILENT]; see "Archive stays archived" below for the rules
+// that do bring a thread back (an approval wait, his own next message).
 describe('the owner archives a thread while his own run works (wizard-ux issue 1997)', () => {
   const ownerRun = async (f: Awaited<ReturnType<typeof fixture>>, key: string) => {
     const sent = await fetch(`${f.origin}/wizard/hermes/v1/runs`, { method: 'POST', headers: { ...f.headers, 'Idempotency-Key': key },
@@ -157,7 +158,7 @@ describe('the owner archives a thread while his own run works (wizard-ux issue 1
     return last
   }
 
-  it('a visible reply brings the thread back to Inbox, and archiving never stopped the run', async () => {
+  it('a visible reply keeps the thread archived, and archiving never stopped the run', async () => {
     const f = await fixture(report('done', 'Launch week planned'))
     const runId = await ownerRun(f, 'owner-1997-visible')
     expect(f.archived()).toBe(false)
@@ -165,7 +166,7 @@ describe('the owner archives a thread while his own run works (wizard-ux issue 1
     expect(f.archived()).toBe(true)
     const run = await finish(f, runId)
     expect(run.status).toBe('completed')
-    expect(f.archived()).toBe(false)
+    expect(f.archived()).toBe(true)
   })
 
   it('a [SILENT] reply keeps it archived', async () => {
@@ -195,9 +196,9 @@ describe('which runs bring an archived thread back (wizard-ux issue 1997)', () =
     expect(isOwnerRun(run('owner-turn-2', { continuation: { kind: 'watch' } }))).toBe(false)
     expect(isOwnerRun(run('owner-turn-3', { recoveryAuthorized: true }))).toBe(false)
   })
-  it('a visible reply or one approval wait returns; [SILENT], empty and failed runs do not', () => {
+  it('an approval wait returns once; a visible reply, [SILENT], empty and failed runs do not', () => {
     const approvals = new Set<string>()
-    expect(ownerRunReturns(run('a'), { status: 'completed', output: 'Done: the plan is ready.' }, approvals)).toBe(true)
+    expect(ownerRunReturns(run('a'), { status: 'completed', output: 'Done: the plan is ready.' }, approvals)).toBe(false)
     expect(ownerRunReturns(run('b'), { status: 'completed', output: '[SILENT]' }, approvals)).toBe(false)
     expect(ownerRunReturns(run('c'), { status: 'completed', output: '  ' }, approvals)).toBe(false)
     expect(ownerRunReturns(run('d'), { status: 'failed' }, approvals)).toBe(false)
@@ -206,10 +207,10 @@ describe('which runs bring an archived thread back (wizard-ux issue 1997)', () =
   })
 })
 
-// wizard-ux issue 2063 (Miguel, 28 Nov 2026): with the owner's `wizard/archive-hold` switch on, his Archive wins: the
-// reply of the run that was going when he archived it keeps the thread archived on every device; an approval wait
-// and his own next message still bring it back. Off (the default), issue 1997's rule above is unchanged.
-describe('Archive stays archived (wizard-ux issue 2063, switch wizard/archive-hold)', () => {
+// wizard-ux issue 2063 (on for everyone since 8 Dec 2026): the owner's Archive wins, so the reply of the run that was
+// going when he archived it never brings the thread back on any device; an approval wait and his own next message
+// still do.
+describe('Archive stays archived (wizard-ux issue 2063, on for everyone)', () => {
   const ownerRun = async (f: Awaited<ReturnType<typeof fixture>>, key: string, input = 'Please plan the launch week.') => {
     const sent = await fetch(`${f.origin}/wizard/hermes/v1/runs`, { method: 'POST', headers: { ...f.headers, 'Idempotency-Key': key },
       body: JSON.stringify({ session_id: 'wizard_origin', input }) })
@@ -226,8 +227,8 @@ describe('Archive stays archived (wizard-ux issue 2063, switch wizard/archive-ho
     return last
   }
 
-  it('switch on: a visible reply to the run that was going keeps the thread archived', async () => {
-    const f = await fixture(report('done', 'Launch week planned'), 'running', { archiveHold: true })
+  it('a visible reply to the run that was going keeps the thread archived', async () => {
+    const f = await fixture(report('done', 'Launch week planned'), 'running')
     const runId = await ownerRun(f, 'owner-2063-visible')
     await archive(f)
     const run = await finish(f, runId)
@@ -236,21 +237,13 @@ describe('Archive stays archived (wizard-ux issue 2063, switch wizard/archive-ho
     expect(f.patches.filter(p => p.archived === false)).toEqual([])
   })
 
-  it('switch on: his own next message still brings it back at once', async () => {
-    const f = await fixture(report('done', 'Launch week planned'), 'running', { archiveHold: true })
+  it('his own next message still brings it back at once', async () => {
+    const f = await fixture(report('done', 'Launch week planned'), 'running')
     const first = await ownerRun(f, 'owner-2063-first')
     await archive(f)
     await finish(f, first)
     expect(f.archived()).toBe(true)
     await ownerRun(f, 'owner-2063-again', 'One more thing.')
-    expect(f.archived()).toBe(false)
-  })
-
-  it('switch off (forced): the reply brings it back as before (issue 1997)', async () => {
-    const f = await fixture(report('done', 'Launch week planned'), 'running', { archiveHold: false })
-    const runId = await ownerRun(f, 'owner-2063-off')
-    await archive(f)
-    await finish(f, runId)
     expect(f.archived()).toBe(false)
   })
 })
