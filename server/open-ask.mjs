@@ -41,14 +41,32 @@ const doneAnswers = (ask, status) => {
   const verdict = itemVerdict(ask, status)
   return verdict ? verdict === 'resolved' : !(askItemIds(ask).size && status.items?.length)
 }
+const clipAsk = value => {
+  const text = String(value || '').trim()
+  return text.length > 140 ? `${text.slice(0, 139).trimEnd()}…` : text
+}
 // An fyi/done reply whose item tracker still lists an item as needs_you keeps that owner action
 // on the thread's Ready line, so the line and the tracker strip agree (issue 525).
 function itemAsk(status) {
   const item = Array.isArray(status?.items) ? status.items.find(entry => entry.state === 'needs_you') : null
   if (!item) return null
-  const text = String(item.ask || item.title || '').trim()
-  const ask = text.length > 140 ? `${text.slice(0, 139).trimEnd()}…` : text
+  const ask = clipAsk(item.ask || item.title)
   return ask ? { state: 'needs_you', ask, items: [item], ...(status.subject ? { subject: status.subject } : {}) } : null
+}
+// A later reply re-lists a pending ask's item as needs_you: the open action is that item, so the
+// banner shows the item's own ask, never the earlier reply's whole status sentence (issue 888).
+// The earlier sentence stays only when that ask listed this one item alone and the newer
+// reply gives the item no ask of its own (issue 525: it is the item's ask).
+function reopenedAsk(pending, status) {
+  const ids = askItemIds(pending)
+  const item = status.items.find(entry => ids.has(entry.id) && entry.state === 'needs_you')
+  const listed = Array.isArray(pending.items) ? pending.items : []
+  const earlier = listed.find(entry => entry.id === item.id)
+  if (!item.ask && listed.length === 1) return pending
+  const ask = clipAsk(item.ask || earlier?.ask || item.title || earlier?.title)
+  if (!ask) return pending
+  const subject = status.subject || pending.subject
+  return { state: 'needs_you', ask, items: [item], ...(subject ? { subject } : {}) }
 }
 
 // Replies are visible final assistant replies only, in arrival order (oldest first).
@@ -76,7 +94,7 @@ export function resolveThreadSection({ replies = [], lastUserAt = 0, background 
     }
     if (carried) {
       // The same background guards as a fresh ask: a check waits for heavy work, a promise is not an action.
-      if (itemVerdict(carried, status) === 'open' && !(heavyPending && carried.state === 'check') && !(background && FUTURE_ASK.test(carried.ask))) ask = carried
+      if (itemVerdict(carried, status) === 'open' && !(heavyPending && carried.state === 'check') && !(background && FUTURE_ASK.test(carried.ask))) ask = reopenedAsk(carried, status)
       carried = null
     }
     const original = status
@@ -86,6 +104,7 @@ export function resolveThreadSection({ replies = [], lastUserAt = 0, background 
     if (ASK_STATES.has(status.state)) { ask = status; continue }
     const verdict = ask ? itemVerdict(ask, status) : ''
     if (verdict === 'resolved' || ask && !background && status.state === 'done' && doneAnswers(ask, status)) ask = null
+    else if (verdict === 'open' && status === original) ask = reopenedAsk(ask, status)
     // A status a background guard demoted never turns its own items back into an open ask.
     if (!ask && status === original) {
       const listed = itemAsk(status)
