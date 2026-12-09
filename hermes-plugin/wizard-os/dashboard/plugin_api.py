@@ -4,7 +4,8 @@ GET /ai-usage/chatgpt -> this agent's own ChatGPT (openai-codex) usage in the wi
 shape, so the ChatGPT connection app can report usage without ever holding a token. Read-only: Hermes' own
 usage reader with read_only=True (no refresh, rotation or store write). Never returns a token.
 
-POST /infer/chatgpt and GET /models/chatgpt implement the raw connection boundary.
+POST /infer/chatgpt and GET /models/chatgpt implement the raw connection boundary. POST /infer/claude is the same
+boundary for a Claude sign-in held in the agent account pool (wizard-app-store#104).
 See CHATGPT_INFERENCE.md for auth, limits, SSE and Hermes-internal compatibility.
 """
 from __future__ import annotations
@@ -15,6 +16,7 @@ import json
 import logging
 import math
 import os
+import re
 import threading
 import time
 from contextlib import contextmanager
@@ -299,7 +301,8 @@ def _error_response(exc):
                         headers={"Cache-Control": "no-store"})
 
 
-async def _read_body(request, config):
+async def _read_body(request, config, known=None):
+    """`known(model)` says which model ids a route serves (default: the ChatGPT catalogue in the config)."""
     limit = config["limits"]["request_bytes"]
     if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
         raise InferenceError("provider_error", 415)
@@ -329,7 +332,8 @@ async def _read_body(request, config):
     if (not isinstance(data, dict) or set(data) - {"model", "system", "messages", "max_tokens", "stream"}
             or not {"model", "messages"} <= set(data)):
         raise InferenceError("provider_error", 400)
-    if not isinstance(data["model"], str) or data["model"] not in {m["id"] for m in config["models"]}:
+    if not isinstance(data["model"], str) or not (known(data["model"]) if known
+                                                  else data["model"] in {m["id"] for m in config["models"]}):
         raise InferenceError("provider_error", 400)
     data.setdefault("system", "")
     data.setdefault("stream", False)
@@ -404,7 +408,9 @@ class _PrivateSDKLogFilter(logging.Filter):
 _SDK_LOG_FILTER = _PrivateSDKLogFilter()
 # OpenAI debug logging includes the entire JSON request and upstream error body.
 # Context-local suppression leaves concurrent normal Hermes logging unchanged.
-for _logger_name in ("openai._base_client", "agent.credential_pool", "hermes_cli.auth_codex"):
+# The Claude route (wizard-app-store#104) adds the Anthropic SDK and Hermes' Anthropic adapter: same rule.
+for _logger_name in ("openai._base_client", "agent.credential_pool", "hermes_cli.auth_codex",
+                     "anthropic._base_client", "agent.anthropic_adapter", "agent.anthropic_credentials"):
     logging.getLogger(_logger_name).addFilter(_SDK_LOG_FILTER)
 
 
@@ -595,6 +601,12 @@ async def get_chatgpt_models(request: Request):
 
 @router.post("/infer/chatgpt")
 async def post_chatgpt_infer(request: Request):
+    return await _raw_infer(request, None, _credentials_private, _events)
+
+
+async def _raw_infer(request, known, resolve, open_events):
+    """One raw inference: boundary, slot, body, a credential from `resolve(model)` (in a thread) and the
+    `open_events(data, token, deadline)` stream as SSE or one JSON answer. Shared by ChatGPT and Claude."""
     global _ACTIVE
     acquired = transferred = False
     credential_task = events = None
@@ -611,14 +623,14 @@ async def post_chatgpt_infer(request: Request):
                 raise InferenceError("limit", 429)
             _ACTIVE += 1
             acquired = True
-        data = await _read_body(request, config)
+        data = await _read_body(request, config, known)
         deadline = time.monotonic() + config["limits"]["timeout_seconds"]
-        credential_task = asyncio.create_task(asyncio.to_thread(_credentials_private, data["model"]))
+        credential_task = asyncio.create_task(asyncio.to_thread(resolve, data["model"]))
         # Cancellation cannot kill a locked refresh thread. Keep its slot until
         # the thread exits; never admit an unbounded queue of abandoned refreshes.
         async with asyncio.timeout_at(deadline):
             token = await asyncio.shield(credential_task)
-        events = _events(data, token, deadline)
+        events = open_events(data, token, deadline)
         first = await anext(events)  # Credential/provider failures before first output remain HTTP errors.
         if data["stream"]:
             async def body():
@@ -657,3 +669,135 @@ async def post_chatgpt_infer(request: Request):
                     credential_task.add_done_callback(finished)
                 else:
                     _release_slot()
+
+
+# ---------- Claude: the same raw boundary for the Claude connection app (wizard-app-store#104) ----------
+# A Claude sign-in added through the account pool lives only in Hermes (its token never leaves this process), so
+# the Claude app's own /api/infer had nothing to run with and answered signed_out while chat worked. The app now
+# relays here when it holds no sign-in of its own. The credential is the one the agent itself would use next:
+# Hermes' own pool selection for `anthropic` (priority, cooldowns, refresh), never a guess. Subscription (OAuth)
+# rows only, to api.anthropic.com only: an API-key row would bill per token, and a relay must never see the token.
+_CLAUDE_MODEL = re.compile(r"claude-[a-z0-9][a-z0-9.-]{0,79}")
+
+
+def _claude_model(model):
+    return bool(_CLAUDE_MODEL.fullmatch(model))
+
+
+def _claude_credential(model):
+    from agent.credential_pool import load_pool
+    from agent.anthropic_credentials import _is_oauth_token, is_native_anthropic_host
+
+    pool = load_pool("anthropic")
+    entries = pool.entries()
+    if not entries:
+        raise InferenceError("signed_out", 401)
+    # Unlike the ChatGPT route (one pinned row, never select()), this deliberately uses Hermes' own select(): the
+    # issue asks for the account the agent itself uses, and select() is exactly the agent's pick, refresh included.
+    entry = pool.select(model=model)
+    if entry is None:
+        # Nothing selectable: every row was refused for good (expired) or is resting (limit).
+        if all(e.last_status == "dead" for e in entries):
+            raise InferenceError("expired", 401)
+        raise InferenceError("limit", 429)
+    token = entry.runtime_api_key
+    if not isinstance(token, str) or not _is_oauth_token(token):
+        raise InferenceError("signed_out", 401)
+    if not is_native_anthropic_host(entry.runtime_base_url):
+        raise InferenceError()
+    return token
+
+
+def _claude_credential_private(model):
+    with _private_logs():
+        return _claude_credential(model)
+
+
+def _claude_open(data, token, seconds):
+    """Hermes' own Claude client and request shape (Claude Code identity for a subscription), no tools."""
+    from agent.anthropic_adapter import build_anthropic_client, build_anthropic_kwargs
+
+    client = build_anthropic_client(token, None, timeout=seconds)
+    messages = ([{"role": "system", "content": data["system"]}] if data["system"] else []) + data["messages"]
+    kwargs = build_anthropic_kwargs(model=data["model"], messages=messages, tools=None,
+                                    max_tokens=data["max_tokens"], reasoning_config=None, is_oauth=True)
+    manager = client.messages.stream(**kwargs)
+    return manager, manager.__enter__()
+
+
+_CLAUDE_BLOCKS = {"text", "thinking", "redacted_thinking"}
+
+
+def _close_late(task):
+    with _private_logs():
+        try:
+            if not task.cancelled() and task.exception() is None:  # retrieve, never log an exception
+                task.result()[0].__exit__(None, None, None)
+        except Exception:
+            pass
+
+
+async def _claude_events(data, token, deadline):
+    """The Messages stream as delta/done events. The sync SDK stream runs in threads; the deadline bounds the
+    whole answer. A tool call, a cut-off answer or a missing usage is never a success."""
+    manager = stream = None
+    try:
+        with _private_logs():
+            opening = asyncio.ensure_future(asyncio.to_thread(_claude_open, data, token,
+                                                              max(1.0, deadline - time.monotonic())))
+        try:
+            async with asyncio.timeout_at(deadline):
+                manager, stream = await asyncio.shield(opening)
+        except BaseException:
+            # Cancelling the wait does not stop the worker: close a stream it opens after we gave up.
+            opening.add_done_callback(_close_late)
+            raise
+        events = iter(stream)
+        content, count = [], 0
+        while True:
+            with _private_logs():
+                async with asyncio.timeout_at(deadline):
+                    event = await asyncio.to_thread(next, events, None)
+            if event is None:
+                break
+            count += 1
+            if count > 100000:
+                raise InferenceError("limit", 429)
+            kind = _value(event, "type", "")
+            if kind == "content_block_start" and _value(_value(event, "content_block"), "type") not in _CLAUDE_BLOCKS:
+                raise InferenceError()  # No tools on this route.
+            if kind == "content_block_delta" and _value(_value(event, "delta"), "type") == "text_delta":
+                text = _value(_value(event, "delta"), "text")
+                if not isinstance(text, str):
+                    raise InferenceError()
+                content.append(text)
+                yield "delta", {"text": text}
+        with _private_logs():
+            final = await asyncio.to_thread(stream.get_final_message)
+        stop = _value(final, "stop_reason")
+        if stop == "max_tokens":
+            raise InferenceError("limit", 429)  # A cut-off answer is not a success.
+        model = _value(final, "model")
+        usage = _value(final, "usage")
+        counts = {key: _value(usage, key) for key in ("input_tokens", "output_tokens")}
+        if (not isinstance(model, str) or not model or len(model) > 200 or stop not in {"end_turn", "stop_sequence"}
+                or any(type(v) is not int or v < 0 for v in counts.values())):
+            raise InferenceError()
+        text = "".join(_value(b, "text", "") for b in _value(final, "content", ()) or () if _value(b, "type") == "text")
+        if text != "".join(content):
+            raise InferenceError()  # Missing/duplicated deltas are not a successful answer.
+        counts["total_tokens"] = counts["input_tokens"] + counts["output_tokens"]
+        yield "done", {"ok": True, "model": model, "content": text, "usage": counts}
+    finally:
+        import anyio
+        with _private_logs(), anyio.move_on_after(2, shield=True):
+            try:
+                if manager is not None:
+                    await asyncio.to_thread(manager.__exit__, None, None, None)
+            except Exception:
+                pass  # Never let a cleanup exception disclose the upstream request.
+
+
+@router.post("/infer/claude")
+async def post_claude_infer(request: Request):
+    return await _raw_infer(request, _claude_model, _claude_credential_private, _claude_events)
