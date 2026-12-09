@@ -17,7 +17,9 @@ const ANSWER = 'The Timaeus is a late dialogue in which Plato describes a divine
 const MODELS = {
   claude: [{ id: 'claude-sonnet-5', label: 'Sonnet', tier: 'standard', abilities: ['text'] }, { id: 'claude-haiku-4-5', label: 'Haiku', tier: 'fast', abilities: ['text', 'streaming'] }],
   chatgpt: [{ id: 'gpt-5.4-mini', label: 'GPT mini', tier: 'fast', abilities: ['text', 'streaming'] }],
+  tinfoil: [{ id: 'kimi-k3', label: 'kimi-k3', tier: 'standard', abilities: ['text', 'streaming'] }, { id: 'deepseek-v4-1-flash', label: 'deepseek-v4-1-flash', tier: 'fast', abilities: ['text', 'streaming'] }],
 }
+const NAMES = { claude: 'Claude', chatgpt: 'ChatGPT', tinfoil: 'Tinfoil' }
 
 const sse = (res, events) => {
   res.writeHead(200, { 'Content-Type': 'text/event-stream' })
@@ -53,8 +55,8 @@ async function boot(apps, { primary = '', options = {} } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'lookup-state-'))
   const appsDir = mkdtempSync(join(tmpdir(), 'lookup-apps-'))
   const appsJsonPath = join(appsDir, 'apps.json')
-  writeFileSync(appsJsonPath, JSON.stringify({ schema: 1, apps: apps.map((app) => ({ id: `wizard-${app.provider}`, name: app.provider === 'claude' ? 'Claude' : 'ChatGPT', status: 'running',
-    provides: ['ai-connection', `${app.provider}-subscription`], view: { local: `${app.url}/` } })) }))
+  writeFileSync(appsJsonPath, JSON.stringify({ schema: 1, apps: apps.map((app) => ({ id: `wizard-${app.provider}`, name: NAMES[app.provider], status: 'running',
+    provides: app.provider === 'tinfoil' ? ['ai-connection', 'tinfoil-api-key', 'private-inference'] : ['ai-connection', `${app.provider}-subscription`], view: { local: `${app.url}/` } })) }))
   const server = createWizardServer({ requireAccess: false, agentBridge: false, followThrough: false, appsJsonPath,
     lookupRoutes: () => fastModelRoutes(appsJsonPath, { primary }), lookupLimits: { perRouteMs: 1500 }, ...options })
   const address = await listen(server)
@@ -164,6 +166,43 @@ test('primary order: ChatGPT primary is asked before Claude; a Tinfoil primary n
   assert.equal(connectionProviderOf('anthropic'), 'claude')
   assert.equal(connectionProviderOf('openai-codex'), 'chatgpt')
   assert.equal(connectionProviderOf('custom:wizard-tinfoil'), 'tinfoil')
+  assert.equal(connectionProviderOf('claude-subscription-directsdk-experimental'), 'claude')
+})
+
+test('a Tinfoil primary answers with Tinfoil\'s fast private model; when it fails, nothing goes to a cloud model', async () => {
+  const claude = await fakeApp('claude', good('claude-haiku-4-5'))
+  const chatgpt = await fakeApp('chatgpt', good('gpt-5.4-mini'))
+  let tinfoilWorks = true
+  const tinfoil = await fakeApp('tinfoil', (call, res) => tinfoilWorks ? good('deepseek-v4-1-flash')(call, res)
+    : (res.writeHead(401, { 'Content-Type': 'application/json' }), res.end('{"type":"error","code":"signed_out","message":"secret upstream detail"}')))
+  const t = await boot([claude, chatgpt, tinfoil], { primary: 'custom:wizard-tinfoil' })
+  try {
+    const events = lines((await post(t.port, ok)).text)
+    assert.deepEqual([events.at(-1).type, events.at(-1).provider, events.at(-1).model], ['done', 'tinfoil', 'deepseek-v4-1-flash'])
+    const [call] = inferCalls(tinfoil)
+    assert.equal(call.body.model, 'deepseek-v4-1-flash')
+    assert.equal(call.body.messages.length, 1)
+    tinfoilWorks = false
+    const r = await post(t.port, ok)
+    assert.equal(r.status, 503)
+    const body = JSON.parse(r.text)
+    assert.equal(body.error, 'lookup_provider_failed')
+    assert.match(body.detail, /private subscription: Tinfoil is signed out\. Nothing was sent to a cloud model/)
+    assert.ok(!r.text.includes('secret upstream detail'))
+    assert.equal(inferCalls(claude).length + inferCalls(chatgpt).length, 0)
+  } finally { await t.close() }
+  // A Tinfoil app too old to answer one-off calls (contract /1): the plain private reason, no cloud call.
+  const cloud = await fakeApp('claude', good('claude-haiku-4-5'))
+  const old = await fakeApp('tinfoil', good('deepseek-v4-1-flash'), { contract: 'wizard.ai-connection/1' })
+  const o = await boot([cloud, old], { primary: 'custom:wizard-tinfoil' })
+  try {
+    const r = await post(o.port, ok)
+    assert.equal(r.status, 503)
+    const body = JSON.parse(r.text)
+    assert.equal(body.error, 'lookup_private_primary')
+    assert.match(body.detail, /Tinfoil cannot answer one-off questions yet\. Nothing was sent to a cloud model/)
+    assert.equal(inferCalls(cloud).length + inferCalls(old).length, 0)
+  } finally { await o.close() }
 })
 
 test('Retry re-reads the routes: a subscription signed in after a failure answers the next request', async () => {
@@ -196,7 +235,7 @@ test('no usable route: plain reasons that differ from bad input and private refu
     assert.equal(r.status, 503)
     const body = JSON.parse(r.text)
     assert.equal(body.error, 'lookup_no_provider')
-    assert.match(body.detail, /needs a connected Claude or ChatGPT subscription/)
+    assert.match(body.detail, /needs a connected Claude, ChatGPT or Tinfoil subscription/)
   } finally { await none.close() }
   // Every connected route fails.
   const claude = await fakeApp('claude', (_c, res) => { res.writeHead(502, { 'Content-Type': 'application/json' }); res.end('{"type":"error","code":"unreachable","message":"secret upstream detail"}') })
