@@ -22,6 +22,8 @@ export const post = body => ({ method: 'POST', headers: { ...owner, 'Content-Typ
 // Real Wizard server, synthetic upstream API. Restricted really uses an ingress
 // Unix socket; profile really uses /p/<profile>. No production agent is opened.
 export async function scene(kind, serverOptions = {}) {
+  // The main agent's provider as Hermes reports it (/api/model/options); a check may switch it (Look up's primary).
+  let mainProvider = 'anthropic'
   const supervisorParity = serverOptions.supervisorParity === true
   const followUpParity = serverOptions.followUpParity === true
   // Generated per scene: the main agent's gateway credential when the follow-up gateway is under test.
@@ -111,7 +113,7 @@ export async function scene(kind, serverOptions = {}) {
     if (path === '/v1/models') return json(200, { data: [] })
     if (path === '/v1/audio/transcriptions') return json(200, { text: stt.text, model: 'fixture-stt' })
     if (path === '/v1/capabilities') return json(200, { features: {} })
-    if (path === '/api/model/options') return json(200, { model: 'fixture-model', provider: 'anthropic', providers: [{ slug: 'anthropic', authenticated: true, models: ['fixture-model', 'fixture-other'] }] })
+    if (path === '/api/model/options') return json(200, { model: 'fixture-model', provider: mainProvider, providers: [{ slug: 'anthropic', authenticated: true, models: ['fixture-model', 'fixture-other'] }] })
     const locked = path.match(/^\/api\/sessions\/([^/]+)\/chat\/stream$/)
     if (locked && req.method === 'POST') {
       const sessionId=locked[1],key=req.headers['idempotency-key']
@@ -266,7 +268,7 @@ export async function scene(kind, serverOptions = {}) {
   // deadline. A fresh connection avoids ECONNRESET unrelated to the contract.
   const request = (path, init = {}) => { syncMessages(); return fetch(`${base}/wizard/hermes${path}${path.includes('?') ? '&' : '?'}agent=${id}`, { ...init, headers: { ...owner, Connection: 'close', ...init.headers } }) }
   const closeServer = async s => { await new Promise(resolve => { s.closeAllConnections(); s.close(resolve) }); await s.drained }
-  return { runtimePorts: { main: Number(new URL(upstreamOrigin).port), container: containerPort }, dropSearchIndex:()=>{ if(hasSearchIndex) searchStore.exec('DROP TABLE messages_fts_trigram'); hasSearchIndex=false }, kind, id, root, seen, sessions, runs, eventScript, placed, placedStreams, request, media, agentHome, stt, signin, origin: () => base, ownerHeaders: owner, get server() { return wizard },
+  return { setMainProvider: (provider) => { mainProvider = provider }, runtimePorts: { main: Number(new URL(upstreamOrigin).port), container: containerPort }, dropSearchIndex:()=>{ if(hasSearchIndex) searchStore.exec('DROP TABLE messages_fts_trigram'); hasSearchIndex=false }, kind, id, root, seen, sessions, runs, eventScript, placed, placedStreams, request, media, agentHome, stt, signin, origin: () => base, ownerHeaders: owner, get server() { return wizard },
     // The runtime's own gateway credential and transport, never owner proof: main and unrestricted agents over TCP,
     // a restricted agent only through its own per-agent socket.
     setSupervisorSeal: (privacy, shared) => {
