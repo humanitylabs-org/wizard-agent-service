@@ -9,6 +9,7 @@ import types
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
+from urllib.parse import urlsplit
 from unittest.mock import Mock, patch
 
 from fastapi import FastAPI
@@ -80,7 +81,7 @@ class ClaudeInferTests(unittest.TestCase):
             "agent.credential_pool": types.SimpleNamespace(load_pool=self.load),
             "agent.anthropic_credentials": types.SimpleNamespace(
                 _is_oauth_token=lambda t: t.startswith("sk-ant-oat"),
-                is_native_anthropic_host=lambda url: not url or "api.anthropic.com" in url),
+                is_native_anthropic_host=lambda url: not url or urlsplit(url).hostname == "api.anthropic.com"),
             "agent.anthropic_adapter": types.SimpleNamespace(build_anthropic_client=self.build_client,
                                                              build_anthropic_kwargs=self.build_kwargs)}))
         app = FastAPI()
