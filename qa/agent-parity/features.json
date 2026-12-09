@@ -930,6 +930,22 @@
       "policy_exemptions": []
     },
     {
+      "id": "catch-up-listing-retry",
+      "description": "Issue 891: one transient Hermes 5xx on the chat listing (GET /api/sessions answering 503 Session database unavailable / session_db_unavailable) no longer empties the main agent's catch me up. Each catch-up build reads the listing once, tries it up to 3 times (0.5 s then 1 s apart, longer when Hermes sends Retry-After, capped at 3 s; a 4xx is not retried), and the chat read and the Sent read share that one listing (server/catch-up.mjs readListingWithRetry, server/service.mjs catchUpListing). Only after the last try does the note say the chat list or Sent can't be read. Routed agents never run the catch-up, unchanged.",
+      "layer": "server",
+      "how_to_test": "Through each runtime's actual Service HTTP routes with a Hermes fetch that answers the next listing page 503 once: on main, \"catch me up\" reaches the agent with the catch-up note listing the answered chat, no \"could not be read\" line, and exactly two listing page reads (one retried listing shared by chats and Sent); host-profile, container and restricted turns carry no catch-up and no failure line. tests/catch-up-listing-retry.node.mjs covers 503 then 200, always failing (3 tries, honest lines) and Retry-After; tests/catch-up-listing-retry.test.ts covers the retry helper. Synthetic HTTP fixture evidence, not live box proof.",
+      "source_refs": [
+        "server/catch-up.mjs",
+        "server/service.mjs"
+      ],
+      "reference_tests": [
+        "tests/catch-up-listing-retry.node.mjs",
+        "tests/catch-up-listing-retry.test.ts"
+      ],
+      "fixture": "catch-up-listing-retry",
+      "policy_exemptions": []
+    },
+    {
       "id": "result-reader",
       "description": "Result reader (issue 630, on for everyone with the agent inbox; its switch wizard/result-reader was removed at show-and-tell, an old Look file entry is ignored): when a worker run on a linked inbox record finishes, a fixed stateless reader (server/result-reader.mjs, no memory, no tools) calls ONLY the private fast router (privateRouter endpoint host) at temperature 0 with bounded facts (agent, agent kind, duration, ok/failed/killed, error text, owed background work, the status line as a hint, the last 4,000 characters of the final reply) and the owner's latest 8 corrections (Not urgent / Should have alerted, Open / Send to inbox, attention votes with the newest 3 needed votes always kept, issue 746). Its strict JSON (kind needs_you | result | fyi, urgent, failed, ask capped at 140, options only on needs_you) files the record through the inbox's own mapping (owed work, confirm lines and answered records behave as before); urgent raises the severity to high so the alert gate (rules, examples, 3-a-day cap) decides. The reader wins over the status line; the record keeps classified_by (reader | status_line | fallback), status_line and reader, a disagreement (another kind, or done on a failed run) is counted, GET /wizard/v1/agent-inbox carries reader counts, and a Sent row whose record it filed shows filed_by. One read per finished run however often it is polled. Invalid JSON, an HTTP error or a timeout: filed exactly as today (classified_by status_line, or fallback with no status line), logged. No private router: never called, logged once, records exactly as today.",
       "layer": "server",
