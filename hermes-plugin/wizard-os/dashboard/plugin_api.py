@@ -408,7 +408,9 @@ class _PrivateSDKLogFilter(logging.Filter):
 _SDK_LOG_FILTER = _PrivateSDKLogFilter()
 # OpenAI debug logging includes the entire JSON request and upstream error body.
 # Context-local suppression leaves concurrent normal Hermes logging unchanged.
-for _logger_name in ("openai._base_client", "agent.credential_pool", "hermes_cli.auth_codex"):
+# The Claude route (wizard-app-store#104) adds the Anthropic SDK and Hermes' Anthropic adapter: same rule.
+for _logger_name in ("openai._base_client", "agent.credential_pool", "hermes_cli.auth_codex",
+                     "anthropic._base_client", "agent.anthropic_adapter", "agent.anthropic_credentials"):
     logging.getLogger(_logger_name).addFilter(_SDK_LOG_FILTER)
 
 
@@ -690,6 +692,8 @@ def _claude_credential(model):
     entries = pool.entries()
     if not entries:
         raise InferenceError("signed_out", 401)
+    # Unlike the ChatGPT route (one pinned row, never select()), this deliberately uses Hermes' own select(): the
+    # issue asks for the account the agent itself uses, and select() is exactly the agent's pick, refresh included.
     entry = pool.select(model=model)
     if entry is None:
         # Nothing selectable: every row was refused for good (expired) or is resting (limit).
