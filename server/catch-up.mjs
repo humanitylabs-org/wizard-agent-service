@@ -49,6 +49,8 @@ export const SENT_READS = 200
 export const SENT_TITLES = 20
 // No catch-up reads more Sent threads than this while looking for finished ones.
 export const SENT_MAX_READS = 600
+// Issue 889: no catch-up spends longer than this reading Sent; the threads left unread are on its "not checked" line.
+export const READ_BUDGET_MS = 25_000
 const MAX_CLEARED = 2000
 
 // Issue 812 (James, 3 Dec 2026: "give me buttons for those next time ... Don't make me type the words"): reply buttons
@@ -193,7 +195,7 @@ function emptyState() { return { schema: 1, last: null, history: [], shown_recor
  * reads; `archived` is only known for those; `smart`: Smart inbox is on, `last` his newest Sent row, `delivery` a
  * scheduled or pinned thread), and `readSession(id)` reads one unlisted thread's Hermes row (null when it is gone).
  */
-export function createCatchUp({ statePath = '', now = Date.now, inbox = null, readChats, readTurns, archiveChat, skipThreads = () => [], sentOn = () => false, readSent = async () => [], readSession = async () => null, log = line => console.warn(`[catch-up] ${line}`) } = {}) {
+export function createCatchUp({ statePath = '', now = Date.now, inbox = null, readChats, readTurns, archiveChat, skipThreads = () => [], sentOn = () => false, readSent = async () => [], readSession = async () => null, readBudgetMs = READ_BUDGET_MS, clock = () => performance.now(), log = line => console.warn(`[catch-up] ${line}`) } = {}) {
   let state = emptyState()
   if (statePath && existsSync(statePath)) {
     try {
@@ -248,7 +250,7 @@ export function createCatchUp({ statePath = '', now = Date.now, inbox = null, re
    *  waiting on the owner (his message is the newest, or the last reply needs him or asks for a check), not Daily/Alerts
    *  or a catch-up, not kept or deferred (unless it changed since).
    *  `{ list: [{ id, title, at, listed }], more, failed }`. */
-  async function sentChats(threadId) {
+  async function sentChats(threadId, deadline = Infinity) {
     let rows = []
     try { rows = await readSent() } catch (error) { log(`sent unreadable: ${error?.message || error}`); return { list: [], more: 0, failed: true } }
     const skip = new Set([threadId, ...(state.history || []).map(h => h.thread_id), ...(skipThreads() || [])])
@@ -271,8 +273,8 @@ export function createCatchUp({ statePath = '', now = Date.now, inbox = null, re
     const out = []
     let read = 0
     // Read newest first until SENT_READS finished threads are found; threads that turn out not to be finished never
-    // use up the room, but no catch-up reads more than SENT_MAX_READS.
-    while (read < fresh.length && out.length < SENT_READS && read < SENT_MAX_READS) {
+    // use up the room, but no catch-up reads more than SENT_MAX_READS, nor past its read budget (issue 889).
+    while (read < fresh.length && out.length < SENT_READS && read < SENT_MAX_READS && clock() < deadline) {
       const slice = fresh.slice(read, read + 5)
       read += slice.length
       const batch = await Promise.all(slice.map(async row => {
@@ -319,11 +321,12 @@ export function createCatchUp({ statePath = '', now = Date.now, inbox = null, re
    */
   async function compose({ threadId }) {
     const t = now()
+    const deadline = clock() + Math.max(0, Number(readBudgetMs) || 0)
     pruneDeferred(t)
     const prev = state.last
     const listed = await chats(threadId, t)
     // Issue 710 (switch on): every finished chat in Sent is on the one Sent count line, not listed on its own.
-    const sent = isOn() ? await sentChats(threadId) : null
+    const sent = isOn() ? await sentChats(threadId, deadline) : null
     if (sent) { const inSent = new Set(sent.list.map(c => c.id)); listed.list = listed.list.filter(c => !inSent.has(c.id)) }
     const shownBefore = prev?.chats || {}
     const newChats = listed.list.filter(c => !Object.hasOwn(shownBefore, c.id) || c.at > shownBefore[c.id])
@@ -503,9 +506,10 @@ function sentLines(sent) {
   if (sent.failed) return ['Finished chats in Sent: the Sent list could not be read right now. Say so in one line; do not guess.']
   const n = sent.list.length
   const out = [`Finished chats in Sent (any age: the owner sent them, they finished and need nothing from him; none is running, waiting on him or snoozed). They go in "Clear all" as ONE count line, "${n} finished chat${n === 1 ? '' : 's'} in Sent"; name the titles only if he asks:`]
-  if (!n) return [...out, '- None.']
+  if (!n) out.push('- None.')
   for (const c of sent.list.slice(0, SENT_TITLES)) out.push(`- id ${c.id} | "${c.title}"`)
   if (n > SENT_TITLES) out.push(`- and ${n - SENT_TITLES} more (cleared with the rest by "sent": true).`)
+  // Issue 889: also when none of the ones read was finished (a read budget that ran out still says what it left).
   if (sent.more > 0) out.push(`- ${sent.more} older Sent chats were not checked this time; the next catch-up offers them.`)
   return out
 }

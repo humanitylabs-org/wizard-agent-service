@@ -5255,7 +5255,8 @@ function buildWizardServer(options, lifetime) {
     if (smart) for (const [id] of listed) if (!fromSent.has(id)) thread(id, 0, null, listed.get(id)?.title || '')
     return out
   }
-  // Catch me up (issue 668): built before the turn is admitted (the queue may dispatch at once); its run note carries it.
+  // Catch me up (issue 668): built for the turn, its run note carries it. Issue 889: built after the turn is admitted
+  // (a big Sent made the send outlast the shell's 45 s timeout); the queue holds the run until the note is ready.
   catchUp = createCatchUp({
     statePath: options.catchUpStatePath ? resolve(String(options.catchUpStatePath))
       : options.agentInboxStatePath ? join(dirname(resolve(String(options.agentInboxStatePath))), 'catch-up.json') : '',
@@ -5280,25 +5281,50 @@ function buildWizardServer(options, lifetime) {
       catch { return null }
     },
   })
+  // Issue 889: one build per thread. "catch me up" starts it and is admitted at once; a resend while it runs joins it.
+  // `note` stays null while it builds; the queue's launch waits (catchUpBuilding) and the run note then carries it.
   const catchUpNotes = new Map()
-  const catchUpForTurn = async (sessionId, body) => {
-    if (!sessionId) return false
+  const CATCH_UP_UNREAD = 'Catch me up: the owner asked for a catch-up, but the Wizard Agent Service could not read his chats and agent inbox just now. Say so in one short line; do not make up a catch-up.'
+  const CATCH_UP_WAIT_MS = Number(options.catchUpWaitMs ?? 90_000)
+  const catchUpForTurn = (sessionId, body) => {
+    if (!sessionId) return null
     let text = ''
-    try { text = ownerWords(parseJsonBody(body).input) } catch { return false }
-    if (!startsCatchUp(text.trim())) return false
-    let note = ''
-    try { note = (await catchUp.compose({ threadId: sessionId })).note }
-    catch (error) {
+    try { text = ownerWords(parseJsonBody(body).input) } catch { return null }
+    if (!startsCatchUp(text.trim())) return null
+    const building = catchUpNotes.get(sessionId)
+    if (building && building.note === null) return { joined: true }
+    const entry = { note: null, at: Date.now(), started: Date.now() }
+    const settle = note => { if (entry.note === null) Object.assign(entry, { note, at: Date.now() }) }
+    entry.promise = catchUp.compose({ threadId: sessionId }).then(out => settle(out.note), error => {
       console.warn(`[catch-up] failed: ${error?.message || error}`)
-      note = 'Catch me up: the owner asked for a catch-up, but the Wizard Agent Service could not read his chats and agent inbox just now. Say so in one short line; do not make up a catch-up.'
-    }
-    catchUpNotes.set(sessionId, { note, at: Date.now() })
+      settle(CATCH_UP_UNREAD)
+    })
+    catchUpNotes.set(sessionId, entry)
     if (catchUpNotes.size > 50) catchUpNotes.delete(catchUpNotes.keys().next().value)
-    return true
+    return { joined: false }
+  }
+  // True while this thread's catch-up is still being built; one that outlasts CATCH_UP_WAIT_MS gives the honest note.
+  const catchUpBuilding = sessionId => {
+    const entry = sessionId ? catchUpNotes.get(sessionId) : null
+    if (!entry || entry.note !== null) return false
+    if (Date.now() - entry.started < CATCH_UP_WAIT_MS) return true
+    console.warn(`[catch-up] ${sessionId}: not built after ${CATCH_UP_WAIT_MS} ms; the run says it could not read`)
+    Object.assign(entry, { note: CATCH_UP_UNREAD, at: Date.now() })
+    return false
+  }
+  // The launch waits a moment for a quick build (the usual case: sent at once, as before), then lets the queue retry.
+  const CATCH_UP_LAUNCH_WAIT_MS = 1_500
+  const catchUpReady = async sessionId => {
+    const entry = catchUpBuilding(sessionId) ? catchUpNotes.get(sessionId) : null
+    if (!entry) return true
+    let timer
+    await Promise.race([entry.promise, new Promise(done => { timer = setTimeout(done, CATCH_UP_LAUNCH_WAIT_MS); timer.unref?.() })])
+    clearTimeout(timer)
+    return !catchUpBuilding(sessionId)
   }
   const catchUpRunNote = sessionId => {
     const pending = sessionId ? catchUpNotes.get(sessionId) : null
-    if (!pending) return ''
+    if (!pending || pending.note === null) return ''
     catchUpNotes.delete(sessionId)
     return Date.now() - pending.at > 10 * 60_000 ? '' : pending.note
   }
@@ -5932,6 +5958,10 @@ function buildWizardServer(options, lifetime) {
       if (agents?.read(record.agent_id ?? MAIN_AGENT_ID)?.role === 'recovery' && !record.recoveryAuthorized) throw Object.assign(new Error('Recovery agent requires explicit owner admission'), { status: 410 })
       const messaging = messagingAdmission(record)
       if (messaging) return messaging
+      // Issue 889: a "catch me up" turn goes to Hermes once its catch-up is built; until then the queue retries it shortly.
+      if (record.runtime === 'direct' && !record.dispatchBody && !(await catchUpReady(record.sessionId))) {
+        throw Object.assign(new Error('catch-up still being built'), { status: 503 })
+      }
       let queuedBody = Buffer.from(record.body, 'utf8')
       // Owner-approved manual Continue (#14) for a saved result older than the 2 h automatic window. Its authority
       // is the service-written queue continuation {kind:'background-recovery'} (no client path can set the
@@ -10544,7 +10574,9 @@ function buildWizardServer(options, lifetime) {
           if (sweepAsked) await sweepForTurn(queuedAdmission.sessionId, sweepAsked)
           // Issue 668: the owner's "catch me up" is built here; any other owner turn may answer the last one.
           const ownerDirect = queuedAdmission.runtime === 'direct' && principal.kind === 'owner' && !queuedAdmission.continuation
-          const catchUpAsked = ownerDirect ? await catchUpForTurn(queuedAdmission.sessionId, body) : false
+          // Issue 889: started here, not awaited: the run waits for its note in the queue, so the send is admitted at once.
+          const catchUpBuild = ownerDirect ? catchUpForTurn(queuedAdmission.sessionId, body) : null
+          const catchUpAsked = Boolean(catchUpBuild)
           if (ownerDirect && !catchUpAsked) { try { catchUp.ownerTurn(queuedAdmission.sessionId, ownerWords(parseJsonBody(body).input)) } catch { /* not an answer */ } }
           // Issue 1808: any later owner turn in the thread is a reply row, written before the turn is admitted.
           const replyRow = queuedAdmission.runtime === 'direct' && principal.kind === 'owner' && !queuedAdmission.continuation && !firstOwnerTurn && agentInboxOn()
@@ -10552,7 +10584,8 @@ function buildWizardServer(options, lifetime) {
           const admitted = await runQueue.admit({ ...queuedAdmission, body: body.toString('utf8'), trustedPaths })
           if (replyRow && admitted.record?.publicRunId) { try { if (!sentLog.get(replyRow.id)?.run_id) sentLog.update(replyRow.id, { run_id: admitted.record.publicRunId }) } catch { /* the run key still links it */ } }
           if (sweepAsked && admitted.replayed) sweepNotes.delete(queuedAdmission.sessionId)
-          if (catchUpAsked && admitted.replayed) catchUpNotes.delete(queuedAdmission.sessionId)
+          // A replay of a turn whose note was already used started a build nothing will read; one it joined stays.
+          if (catchUpBuild && !catchUpBuild.joined && admitted.replayed) catchUpNotes.delete(queuedAdmission.sessionId)
           if (queuedAdmission.runtime === 'direct' && principal.kind === 'owner' && !queuedAdmission.continuation) inboxOwnerTurn(MAIN_AGENT_ID, queuedAdmission.sessionId)
           if (firstOwnerTurn && !admitted.replayed) sentTurn(queuedAdmission.sessionId, body.toString('utf8'), queuedAdmission.idempotencyKey, audioPaths.length > 0)
           // A durable queue receipt is not proof that Hermes has materialized this session.

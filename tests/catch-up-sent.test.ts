@@ -228,3 +228,23 @@ describe('without a Sent log (no agent inbox)', () => {
     expect(Object.keys(tool.inputSchema.properties)).toEqual(['action', 'chats', 'records', 'items', 'sent', 'keep'])
   })
 })
+
+describe('the Sent read budget (issue 889)', () => {
+  it('stops reading Sent when the budget runs out and says how many were left, even when none read was finished', async () => {
+    let t = 0
+    const reads: string[] = []
+    const rows = Array.from({ length: 40 }, (_, n) => ({ id: `wizard_b_${n}`, title: `Synthetic ${n}`, at: clock - (n + 1) * 3600_000, listed: false, archived: false, hidden: false, snoozed: false, working: false }))
+    const catchUp = createCatchUp({
+      statePath: join(root, 'catch-up.json'), now: () => clock, inbox: null, log: () => {},
+      readChats: async () => [], readTurns: async () => ({ data: [] }), archiveChat: async () => {},
+      sentOn: () => true, readSent: async () => rows,
+      // Each read costs 1 s on the budget's clock; nothing is found (gone threads).
+      readSession: async (id: string) => { reads.push(id); t += 1000; return null },
+      readBudgetMs: 3_000, clock: () => t,
+    })
+    const { note } = await catchUp.compose({ threadId: 'wizard_cu_budget' })
+    expect(reads.length).toBeLessThan(40)
+    expect(reads.length).toBeGreaterThan(0)
+    expect(note).toContain(`- ${40 - reads.length} older Sent chats were not checked this time; the next catch-up offers them.`)
+  })
+})
