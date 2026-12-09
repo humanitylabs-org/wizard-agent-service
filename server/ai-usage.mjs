@@ -582,6 +582,50 @@ export async function connectedProviderModels(appsJsonPath, provider, { address 
   return models
 }
 
+/** The connection-app provider a Hermes provider slug belongs to: 'anthropic' -> 'claude', 'openai-codex' -> 'chatgpt'. */
+export function connectionProviderOf(slug) {
+  const value = trimmed(slug).toLowerCase().replace(/^custom:/u, '')
+  if (!value) return ''
+  if (value === 'anthropic' || CLAUDE_PROVIDERS.has(value)) return 'claude'
+  if (CODEX_PROVIDERS.has(value) || value === 'openai') return 'chatgpt'
+  if (value.includes('tinfoil')) return 'tinfoil'
+  return value
+}
+
+/**
+ * Where a one-shot, stateless model call can go right now (AI Look up, issue 885): every running, connected
+ * ai-connection app's fast-tier model, reached at its own `POST /api/infer` (the connection app contract the
+ * Connection Router uses: no agent, memory, persona or tools). The owner's primary provider (`primary`, a Hermes
+ * provider slug) comes first. A private primary (Tinfoil) never falls back to a cloud provider.
+ * Returns { routes: [{provider, name, url, model}], skipped: [{provider, name, code}] }. Read fresh on every call.
+ */
+export async function fastModelRoutes(appsJsonPath, { primary = '', address = 'local', fetchImpl = fetch, timeoutMs = 2_000 } = {}) {
+  const path = trimmed(appsJsonPath)
+  const registry = path ? readJsonFile(resolve(path)) : null
+  const first = connectionProviderOf(primary)
+  let apps = registry ? aiConnectionApps(registry, address === 'internal' ? 'internal' : 'local') : []
+  apps = [...apps.filter((app) => app.provider === first), ...apps.filter((app) => app.provider !== first)]
+  if (first === 'tinfoil') apps = apps.filter((app) => app.provider === 'tinfoil')
+  const answers = await Promise.all(apps.map(async (app) => {
+    try { return await getJson(fetchImpl, app.url, { Accept: 'application/json' }, timeoutMs, { authFailureExpired: false }) } catch { return null }
+  }))
+  const routes = []
+  const skipped = []
+  apps.forEach((app, index) => {
+    const payload = answers[index]
+    const skip = (code) => skipped.push({ provider: app.provider, name: app.name, code })
+    if (!payload) return skip(UNREACHABLE)
+    const authCode = payload.error && typeof payload.error === 'object' ? payload.error.code : ''
+    if (payload.status !== 'connected' || authCode === SIGNED_OUT || authCode === EXPIRED) return skip(authCode === EXPIRED || payload.status === 'expired' ? EXPIRED : SIGNED_OUT)
+    if (payload.contract !== 'wizard.ai-connection/2' || payload.provider !== app.provider) return skip('no_model_route')
+    const fast = arrayOf(payload.models).find((model) => model?.tier === 'fast' && typeof model.id === 'string' && CONNECTION_MODEL_ID.test(model.id)
+      && (!Array.isArray(model.abilities) || model.abilities.includes('text')))
+    if (!fast) return skip('no_fast_model')
+    routes.push({ provider: app.provider, name: app.name, url: app.url.replace(/\/api\/connection$/u, '/api/infer'), model: fast.id })
+  })
+  return { routes, skipped, primary: first }
+}
+
 function connectionLimits(usage) {
   const rows = []
   for (const [index, entry] of arrayOf(usage?.limits).entries()) {
