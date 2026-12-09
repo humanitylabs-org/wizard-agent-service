@@ -122,12 +122,26 @@ async function withPrivate(dir: string, base: string, privatePort?: number) {
 
 
 const TOKEN = 'fixture-token-not-a-secret-0123456789'
-async function fakeBroker() {
+// A fake Claude connection app (wizard.ai-connection/2 + POST /api/infer SSE), listed in the box's apps.json (issue 885).
+async function fakeClaudeApp(dir: string) {
   const calls: any[] = []
-  const server = createServer(async (req, res) => { calls.push({ path: req.url, body: await readBody(req) }); res.writeHead(200, { 'Content-Type': 'application/x-ndjson' }); res.end(JSON.stringify({ type: 'done', text: 'Plato describes a divine craftsman shaping the world from chaos.', model: 'claude-haiku-4-5' }) + '\n') })
+  const server = createServer(async (req, res) => {
+    calls.push({ path: req.url, body: await readBody(req) })
+    if (req.url === '/api/connection') {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      return res.end(JSON.stringify({ contract: 'wizard.ai-connection/2', provider: 'claude', status: 'connected', models: [{ id: 'claude-haiku-4-5', label: 'Haiku', tier: 'fast', abilities: ['text'] }] }))
+    }
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    res.write(`event: delta\ndata: ${JSON.stringify({ type: 'delta', text: 'Plato describes a divine craftsman shaping the world from chaos.' })}\n\n`)
+    res.end(`event: done\ndata: ${JSON.stringify({ type: 'done', model: 'claude-haiku-4-5' })}\n\n`)
+  })
   servers.push(server)
   const address = await listen(server) as import('node:net').AddressInfo
-  return { url: `http://127.0.0.1:${address.port}`, calls }
+  const path = join(dir, 'apps.json')
+  const registry = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : { schema: 1, apps: [] }
+  registry.apps = [...(registry.apps || []), { id: 'wizard-claude', name: 'Claude', status: 'running', provides: ['ai-connection', 'claude-subscription'], view: { local: `http://127.0.0.1:${address.port}/` } }]
+  writeFileSync(path, JSON.stringify(registry))
+  return { calls: { get length() { return calls.filter((c) => c.path === '/api/infer').length } } }
 }
 const body = (extra: Record<string, unknown>) => json({ text: "Plato's Timaeus", before: 'The demiurge in ', after: ' is a craftsman.', ...extra })
 
@@ -136,9 +150,9 @@ describe('AI Look up privacy follows the session, not the caller', () => {
     const dir = box()
     const main = await fakeHermes('main', ['wizard_main_1'])
     const priv = await fakeHermes('private', ['wizard_private_9'])
-    const broker = await fakeBroker()
-    const { base } = await start(dir, main, { lookupEnv: { WIZARD_LOOKUP_URL: broker.url, WIZARD_LOOKUP_TOKEN: TOKEN } })
+    const { base } = await start(dir, main)
     await withPrivate(dir, base, priv.port)
+    const broker = await fakeClaudeApp(dir)
     await fetch(`${base}/wizard/hermes/api/sessions?agent=private`)   // lists (and pins) the private agent's thread
     await fetch(`${base}/wizard/hermes/api/sessions`)
     const url = `${base}/wizard/v1/lookup/stream`

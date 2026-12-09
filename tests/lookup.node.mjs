@@ -1,42 +1,69 @@
-// AI Look up endpoint: contract validation, stream shape, bad input, model identity, privacy refusals, no persistence.
-// Synthetic text only; the "broker" is a local fake that speaks the Wisdom /lookup NDJSON contract.
+// AI Look up endpoint (issue 885): the owner's own connection apps answer it directly at their `POST /api/infer`,
+// primary subscription first, the next connected subscription when one fails. Contract validation, stream shape, bad
+// input, model identity, privacy refusals, plain error reasons, no persistence.
+// Synthetic text only; the "Claude" and "ChatGPT" apps are local fakes that speak wizard.ai-connection/2 + /api/infer SSE.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { Readable } from 'node:stream'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createWizardServer, listen } from '../server/service.mjs'
-import { LOOKUP_MODEL, SYSTEM, parseLookup, completion, passageOf } from '../server/lookup.mjs'
+import { SYSTEM, createLookup, parseLookup, completion, passageOf } from '../server/lookup.mjs'
+import { fastModelRoutes, connectionProviderOf } from '../server/ai-usage.mjs'
 
-const TOKEN = 'fixture-token-not-a-secret-0123456789'
 const ANSWER = 'The Timaeus is a late dialogue in which Plato describes a divine craftsman shaping the cosmos from pre-existing chaos.'
+const MODELS = {
+  claude: [{ id: 'claude-sonnet-5', label: 'Sonnet', tier: 'standard', abilities: ['text'] }, { id: 'claude-haiku-4-5', label: 'Haiku', tier: 'fast', abilities: ['text', 'streaming'] }],
+  chatgpt: [{ id: 'gpt-5.4-mini', label: 'GPT mini', tier: 'fast', abilities: ['text', 'streaming'] }],
+}
 
-function fakeBroker(script) {
+const sse = (res, events) => {
+  res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+  for (const e of events) res.write(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`)
+  res.end()
+}
+const good = (model) => (_call, res) => sse(res, [{ type: 'delta', text: 'The Timaeus is a late dialogue ' },
+  { type: 'delta', text: 'in which Plato describes a divine craftsman shaping the cosmos from pre-existing chaos.' }, { type: 'done', model, usage: { output_tokens: 30 } }])
+
+/** A fake connection app: /api/connection reports `state`, /api/infer runs `infer(call, res)`. */
+function fakeApp(provider, infer, state = {}) {
   const calls = []
   const server = http.createServer((req, res) => {
     let raw = ''
     req.on('data', (b) => { raw += b })
     req.on('end', async () => {
-      const call = { path: req.url, auth: req.headers.authorization, body: raw ? JSON.parse(raw) : null }
+      const call = { path: req.url, method: req.method, headers: req.headers, body: raw ? JSON.parse(raw) : null }
       calls.push(call)
-      if (req.url === '/cancel') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('{"cancelled":true}'); return }
-      await script(call, req, res)
+      if (req.url === '/api/connection') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ contract: 'wizard.ai-connection/2', provider, status: 'connected', models: MODELS[provider], ...state }))
+        return
+      }
+      if (req.url === '/api/infer') { await infer(call, res); return }
+      res.writeHead(404); res.end()
     })
   })
-  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ server, calls, url: `http://127.0.0.1:${server.address().port}` })))
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ server, calls, provider, url: `http://127.0.0.1:${server.address().port}` })))
 }
-const ndjson = (res, events) => { res.writeHead(200, { 'Content-Type': 'application/x-ndjson' }); for (const e of events) res.write(`${JSON.stringify(e)}\n`); res.end() }
-const good = (_c, _q, res) => ndjson(res, [{ type: 'delta', text: 'The Timaeus is a late dialogue ' }, { type: 'delta', text: 'in which Plato describes a divine craftsman shaping the cosmos from pre-existing chaos.' }, { type: 'done', text: ANSWER, model: LOOKUP_MODEL }])
+const inferCalls = (app) => app.calls.filter((c) => c.path === '/api/infer')
 
-async function boot(brokerScript, { env = {}, requireAccess = false } = {}) {
+async function boot(apps, { primary = '', options = {} } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'lookup-state-'))
-  const broker = await fakeBroker(brokerScript)
-  const server = createWizardServer({ requireAccess, agentBridge: false, followThrough: false,
-    lookupEnv: { WIZARD_LOOKUP_URL: broker.url, WIZARD_LOOKUP_TOKEN: TOKEN, ...env } })
+  const appsDir = mkdtempSync(join(tmpdir(), 'lookup-apps-'))
+  const appsJsonPath = join(appsDir, 'apps.json')
+  writeFileSync(appsJsonPath, JSON.stringify({ schema: 1, apps: apps.map((app) => ({ id: `wizard-${app.provider}`, name: app.provider === 'claude' ? 'Claude' : 'ChatGPT', status: 'running',
+    provides: ['ai-connection', `${app.provider}-subscription`], view: { local: `${app.url}/` } })) }))
+  const server = createWizardServer({ requireAccess: false, agentBridge: false, followThrough: false, appsJsonPath,
+    lookupRoutes: () => fastModelRoutes(appsJsonPath, { primary }), lookupLimits: { perRouteMs: 1500 }, ...options })
   const address = await listen(server)
-  const close = async () => { await new Promise((r) => server.close(r)); await new Promise((r) => broker.server.close(r)); rmSync(home, { recursive: true, force: true }) }
-  return { port: address.port, broker, close, home }
+  const close = async () => {
+    await new Promise((r) => server.close(r))
+    for (const app of apps) await new Promise((r) => app.server.close(r))
+    rmSync(home, { recursive: true, force: true }); rmSync(appsDir, { recursive: true, force: true })
+  }
+  return { port: address.port, close, home, appsJsonPath }
 }
 function post(port, body, { headers = {}, raw = false, path = '/wizard/v1/lookup/stream' } = {}) {
   return new Promise((resolve, reject) => {
@@ -51,8 +78,9 @@ function post(port, body, { headers = {}, raw = false, path = '/wizard/v1/lookup
 const lines = (text) => text.split('\n').filter(Boolean).map((l) => JSON.parse(l))
 const ok = { text: "Plato's Timaeus", before: 'The demiurge in ', after: ' is a craftsman god.', frame: 'Philosopher', agent: 'main' }
 
-test('streams NDJSON deltas then exactly one validated done with the fast model', async () => {
-  const t = await boot(good)
+test('the connected subscription\'s fast model answers: deltas then one validated done with that model', async () => {
+  const claude = await fakeApp('claude', good('claude-haiku-4-5'))
+  const t = await boot([claude])
   try {
     const r = await post(t.port, ok)
     assert.equal(r.status, 200)
@@ -60,42 +88,206 @@ test('streams NDJSON deltas then exactly one validated done with the fast model'
     assert.equal(r.headers['cache-control'], 'no-store')
     const events = lines(r.text)
     assert.deepEqual(events.map((e) => e.type), ['delta', 'delta', 'done'])
-    assert.equal(events.at(-1).model, LOOKUP_MODEL)
+    assert.equal(events.at(-1).model, 'claude-haiku-4-5')
+    assert.equal(events.at(-1).provider, 'claude')
     assert.equal(events.at(-1).text, ANSWER)
-    // The broker got Wisdom's exact lookup contract, the exact fast model and nothing else.
-    const call = t.broker.calls.find((c) => c.path === '/lookup')
-    assert.equal(call.auth, `Bearer ${TOKEN}`)
+    // The app got the stateless infer contract: its fast-tier model, the fixed prompt, one explicit passage, nothing else.
+    const [call] = inferCalls(claude)
+    assert.deepEqual(Object.keys(call.body).sort(), ['max_tokens', 'messages', 'model', 'system'])
     assert.equal(call.body.model, 'claude-haiku-4-5')
     assert.equal(call.body.system, SYSTEM)
-    assert.equal(call.body.web_enabled, false)
-    assert.deepEqual(call.body.source_links_not_read, [])
-    assert.equal(call.body.quote, "Plato's Timaeus")
-    assert.equal(call.body.sources.length, 1)
-    assert.equal(call.body.sources[0].kind, 'chapter_excerpt')
-    assert.equal(call.body.sources[0].text, "The demiurge in Plato's Timaeus is a craftsman god.")
     assert.equal(call.body.messages.length, 1)
-    assert.ok(call.body.messages[0].content.length <= 400)
-    assert.match(call.body.run_id, /^[a-f0-9]{32}$/)
-    // The token is never echoed to the browser.
-    assert.ok(!r.text.includes(TOKEN) && !JSON.stringify(r.headers).includes(TOKEN))
+    assert.equal(call.body.messages[0].role, 'user')
+    assert.ok(call.body.messages[0].content.includes("The demiurge in Plato's Timaeus is a craftsman god."))
+    // Box-only: no browser identity or forwarding headers reach the connection app.
+    assert.ok(!call.headers.origin && !call.headers.cookie && !call.headers['x-forwarded-for'])
   } finally { await t.close() }
 })
 
 test('deltas are forwarded as they arrive, not buffered until the end', async () => {
-  const t = await boot(async (_c, _q, res) => {
-    res.writeHead(200, { 'Content-Type': 'application/x-ndjson' })
-    res.write(`${JSON.stringify({ type: 'delta', text: 'First part ' })}\n`)
+  const claude = await fakeApp('claude', async (_c, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    res.write(`event: delta\ndata: ${JSON.stringify({ type: 'delta', text: 'The Timaeus is a late dialogue ' })}\n\n`)
     await new Promise((r) => setTimeout(r, 400))
-    res.write(`${JSON.stringify({ type: 'done', text: ANSWER, model: LOOKUP_MODEL })}\n`); res.end()
+    res.write(`event: delta\ndata: ${JSON.stringify({ type: 'delta', text: 'in which Plato describes a divine craftsman shaping the cosmos from pre-existing chaos.' })}\n\n`)
+    res.end(`event: done\ndata: ${JSON.stringify({ type: 'done', model: 'claude-haiku-4-5' })}\n\n`)
   })
+  const t = await boot([claude])
   try {
     const r = await post(t.port, ok)
     assert.ok(r.times.length >= 2 && r.times.at(-1) - r.times[0] >= 300, 'first delta arrived well before done')
+    assert.equal(lines(r.text).at(-1).text, ANSWER)
   } finally { await t.close() }
 })
 
+test('the primary subscription goes first; when it fails the next connected one answers (no generic unavailable)', async () => {
+  for (const failure of [
+    (_c, res) => { res.writeHead(409, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ type: 'error', code: 'signed_out', message: 'x' })) },
+    (_c, res) => sse(res, [{ type: 'error', code: 'limit', message: 'x' }]),
+    (_c, res) => sse(res, [{ type: 'delta', text: 'Half an ans' }, { type: 'done', model: 'claude-sonnet-5' }]), // wrong model
+    (_c, res) => sse(res, [{ type: 'delta', text: '## Heading\n- list' }, { type: 'done', model: 'claude-haiku-4-5' }]), // bad answer
+    async (_c, res) => { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); await new Promise((r) => setTimeout(r, 2500)); res.end() }, // timeout
+  ]) {
+    const claude = await fakeApp('claude', failure)
+    const chatgpt = await fakeApp('chatgpt', good('gpt-5.4-mini'))
+    const t = await boot([claude, chatgpt], { primary: 'anthropic' })
+    try {
+      const r = await post(t.port, ok)
+      assert.equal(r.status, 200)
+      const events = lines(r.text)
+      assert.equal(inferCalls(claude).length, 1, 'primary (Claude) asked first')
+      assert.equal(inferCalls(chatgpt).length, 1, 'then ChatGPT')
+      assert.equal(events.at(-1).type, 'done')
+      assert.equal(events.at(-1).model, 'gpt-5.4-mini')
+      assert.equal(events.at(-1).provider, 'chatgpt')
+      if (events.some((e) => e.type === 'delta' && e.text === 'Half an ans')) {
+        assert.ok(events.findIndex((e) => e.type === 'reset') > events.findIndex((e) => e.text === 'Half an ans'), 'partial text is reset')
+      }
+    } finally { await t.close() }
+  }
+})
+
+test('primary order: ChatGPT primary is asked before Claude; a Tinfoil primary never falls back to a cloud model', async () => {
+  const claude = await fakeApp('claude', good('claude-haiku-4-5'))
+  const chatgpt = await fakeApp('chatgpt', good('gpt-5.4-mini'))
+  const t = await boot([claude, chatgpt], { primary: 'openai-codex' })
+  try {
+    const events = lines((await post(t.port, ok)).text)
+    assert.equal(events.at(-1).provider, 'chatgpt')
+    assert.equal(inferCalls(claude).length, 0)
+    for (const primary of ['custom:wizard-tinfoil', 'local']) {
+      const routes = await fastModelRoutes(t.appsJsonPath, { primary })
+      assert.deepEqual(routes.routes, [], primary)
+      assert.equal(routes.privatePrimary, true, primary)
+    }
+  } finally { await t.close() }
+  assert.equal(connectionProviderOf('anthropic'), 'claude')
+  assert.equal(connectionProviderOf('openai-codex'), 'chatgpt')
+  assert.equal(connectionProviderOf('custom:wizard-tinfoil'), 'tinfoil')
+})
+
+test('Retry re-reads the routes: a subscription signed in after a failure answers the next request', async () => {
+  const claude = await fakeApp('claude', good('claude-haiku-4-5'), { status: 'not_connected', error: { code: 'signed_out' } })
+  const healthy = await fakeApp('claude', good('claude-haiku-4-5'))
+  const t = await boot([claude])
+  try {
+    const first = await post(t.port, ok)
+    assert.equal(first.status, 503)
+    const body = JSON.parse(first.text)
+    assert.equal(body.error, 'lookup_no_provider')
+    assert.match(body.detail, /Claude is signed out/)
+    assert.doesNotMatch(body.detail, /AI explanation unavailable/)
+    assert.equal(inferCalls(claude).length, 0)
+    // The owner signs in again: the Claude app now reports connected.
+    const registry = JSON.parse(readFileSync(t.appsJsonPath, 'utf8'))
+    registry.apps[0].view.local = `${healthy.url}/`
+    writeFileSync(t.appsJsonPath, JSON.stringify(registry))
+    const again = await post(t.port, ok)
+    assert.equal(again.status, 200)
+    assert.equal(lines(again.text).at(-1).model, 'claude-haiku-4-5')
+  } finally { await t.close(); await new Promise((r) => healthy.server.close(r)) }
+})
+
+test('no usable route: plain reasons that differ from bad input and private refusals, never a secret', async () => {
+  // No connection app at all.
+  const none = await boot([])
+  try {
+    const r = await post(none.port, ok)
+    assert.equal(r.status, 503)
+    const body = JSON.parse(r.text)
+    assert.equal(body.error, 'lookup_no_provider')
+    assert.match(body.detail, /needs a connected Claude or ChatGPT subscription/)
+  } finally { await none.close() }
+  // Every connected route fails.
+  const claude = await fakeApp('claude', (_c, res) => { res.writeHead(502, { 'Content-Type': 'application/json' }); res.end('{"type":"error","code":"unreachable","message":"secret upstream detail"}') })
+  const chatgpt = await fakeApp('chatgpt', (_c, res) => sse(res, [{ type: 'error', code: 'expired', message: 'secret upstream detail' }]))
+  const t = await boot([claude, chatgpt])
+  try {
+    const r = await post(t.port, ok)
+    assert.equal(r.status, 503)
+    const body = JSON.parse(r.text)
+    assert.equal(body.error, 'lookup_provider_failed')
+    assert.match(body.detail, /ChatGPT's sign-in has expired/)
+    assert.match(body.detail, /Claude did not answer/)
+    assert.ok(!r.text.includes('secret upstream detail'))
+  } finally { await t.close() }
+  // A route that sends its headers and then hangs is named as too slow.
+  const slow = await fakeApp('claude', async (_c, res) => { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); await new Promise((r) => setTimeout(r, 2500)); res.end() })
+  const s = await boot([slow])
+  try {
+    const r = await post(s.port, ok)
+    assert.equal(r.status, 503)
+    assert.match(JSON.parse(r.text).detail, /Claude took too long/)
+  } finally { await s.close() }
+})
+
+test('when the main agent\'s provider cannot be read, nothing goes to a cloud model (it might be private)', async () => {
+  const claude = await fakeApp('claude', good('claude-haiku-4-5'))
+  // The real route reader (no override) against a Hermes that does not answer.
+  const t = await boot([claude], { options: { lookupRoutes: undefined, upstreamOrigin: 'http://127.0.0.1:9', hermesKey: 'fixture-key-not-a-secret' } })
+  try {
+    const r = await post(t.port, ok)
+    assert.equal(r.status, 503)
+    const body = JSON.parse(r.text)
+    assert.equal(body.error, 'lookup_primary_unknown')
+    assert.match(body.detail, /nothing was sent/)
+    assert.equal(claude.calls.length, 0, 'no connection app was read or called')
+  } finally { await t.close() }
+})
+
+test('the ChatGPT app\'s relayed frames (event name only, done {ok, model}, error {ok:false, error:{code}}) and plain JSON answers work', async () => {
+  const frame = (res, name, data) => res.write(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`)
+  const relayed = await fakeApp('chatgpt', (_c, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    frame(res, 'delta', { text: 'The Timaeus is a late dialogue ' })
+    res.write(': heartbeat\n\n')
+    frame(res, 'delta', { text: 'in which Plato describes a divine craftsman shaping the cosmos from pre-existing chaos.' })
+    frame(res, 'done', { ok: true, model: 'gpt-5.4-mini', usage: { output_tokens: 30 } }); res.end()
+  })
+  const t = await boot([relayed])
+  try {
+    const events = lines((await post(t.port, ok)).text)
+    assert.deepEqual([events.at(-1).type, events.at(-1).model, events.at(-1).text], ['done', 'gpt-5.4-mini', ANSWER])
+  } finally { await t.close() }
+  const failing = await fakeApp('chatgpt', (_c, res) => { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); frame(res, 'error', { ok: false, error: { code: 'limit' } }); res.end() })
+  const f = await boot([failing])
+  try { assert.match(JSON.parse((await post(f.port, ok)).text).detail, /ChatGPT is at its usage limit/) } finally { await f.close() }
+  // A non-streaming JSON answer, from a dated snapshot of the fast model.
+  const plain = await fakeApp('claude', (_c, res) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: true, model: 'claude-haiku-4-5-20251001', content: ANSWER, usage: {} })) })
+  const j = await boot([plain])
+  try {
+    const events = lines((await post(j.port, ok)).text)
+    assert.deepEqual([events.at(-1).type, events.at(-1).model, events.at(-1).text], ['done', 'claude-haiku-4-5-20251001', ANSWER])
+  } finally { await j.close() }
+})
+
+test('a Hermes that answers without a provider is treated as unknown: nothing goes to a cloud model', async () => {
+  const claude = await fakeApp('claude', good('claude-haiku-4-5'))
+  const hermes = http.createServer((_q, res) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('{"providers":[]}') })
+  await new Promise((r) => hermes.listen(0, '127.0.0.1', r))
+  const t = await boot([claude], { options: { lookupRoutes: undefined, upstreamOrigin: `http://127.0.0.1:${hermes.address().port}`, hermesKey: 'fixture-key-not-a-secret' } })
+  try {
+    const r = await post(t.port, ok)
+    assert.equal(r.status, 503); assert.equal(JSON.parse(r.text).error, 'lookup_primary_unknown')
+    assert.equal(claude.calls.length, 0)
+  } finally { await t.close(); await new Promise((r) => hermes.close(r)) }
+})
+
+test('hidden threads and private agents are refused before any route is read', async () => {
+  let read = 0
+  const lookup = createLookup({ routes: async () => { read += 1; return { routes: [], skipped: [] } } })
+  for (const gates of [{ isHiddenSession: () => true }, { isPrivate: () => true }]) {
+    const sent = []
+    const request = Object.assign(Readable.from([Buffer.from(JSON.stringify({ ...ok, session: 'wizard_hidden_1' }))]), { method: 'POST', headers: { 'content-type': 'application/json' } })
+    await lookup.handle(request, {}, { sendJson: (_res, status, value) => sent.push([status, value.error]), readBody: async (req) => Buffer.concat(await req.toArray()), ...gates })
+    assert.deepEqual(sent, [[403, 'private_thread']], JSON.stringify(Object.keys(gates)))
+  }
+  assert.equal(read, 0, 'no route was read')
+})
+
 test('bad input is a plain 400 before any inference', async () => {
-  const t = await boot(good)
+  const claude = await fakeApp('claude', good('claude-haiku-4-5'))
+  const t = await boot([claude])
   try {
     const bad = [{}, { text: '' }, { text: '   ' }, { text: '???' }, { text: 'x'.repeat(129) }, { text: 'a b c d e f g h i' },
       { text: 'ok', before: 'y'.repeat(1601) }, { text: 'ok', extra: 1 }, { text: 'ok', frame: 'a\nb' }, { text: 'ok', agent: 'Bad Agent' }, { text: 'ok\u0000x' }, { text: 5 }]
@@ -107,7 +299,7 @@ test('bad input is a plain 400 before any inference', async () => {
     assert.equal((await post(t.port, '{nope', { raw: true })).status, 400)
     assert.equal((await post(t.port, '{}', { raw: true, headers: { 'content-type': 'text/plain' } })).status, 415)
     assert.equal((await post(t.port, JSON.stringify({ text: 'ok', before: 'z'.repeat(20000) }), { raw: true })).status, 413)
-    assert.equal(t.broker.calls.length, 0, 'the broker was never called')
+    assert.equal(claude.calls.length, 0, 'no connection app was called')
   } finally { await t.close() }
 })
 
@@ -118,47 +310,25 @@ test('only the nearest 800 characters each side reach the model', () => {
   assert.ok(passageOf(parsed).length <= 1604)
 })
 
-test('the wrong model, a bad completion or a broker error is an error line or 503, never a fallback', async () => {
-  for (const events of [
-    [{ type: 'done', text: ANSWER, model: 'claude-sonnet-5' }],
-    [{ type: 'done', text: '## Heading\n- list', model: LOOKUP_MODEL }],
-    [{ type: 'done', text: 'Plato', model: LOOKUP_MODEL }],
-    [{ type: 'delta', text: 'Partial answer that never' }],
-    [{ type: 'delta', text: 'x' }, { type: 'weird' }],
-  ]) {
-    const t = await boot((_c, _q, res) => ndjson(res, events))
-    try {
-      const r = await post(t.port, ok)
-      const out = lines(r.text)
-      assert.equal(out.at(-1).type, 'error', JSON.stringify(events))
-      assert.ok(!out.some((e) => e.type === 'done'))
-      assert.ok(!r.text.includes('claude'), 'no raw broker diagnostics')
-    } finally { await t.close() }
-  }
-  const down = await boot((_c, _q, res) => { res.writeHead(503, { 'Content-Type': 'application/json' }); res.end('{"error":"secret broker detail"}') })
-  try {
-    const r = await post(down.port, ok)
-    assert.equal(r.status, 503); assert.ok(!r.text.includes('secret broker detail'))
-  } finally { await down.close() }
-})
-
-test('unconfigured is a 503; private agents and incognito threads are refused before any cloud call', async () => {
-  const off = await boot(good, { env: { WIZARD_LOOKUP_URL: '', WIZARD_LOOKUP_TOKEN: '' } })
-  try { assert.equal((await post(off.port, ok)).status, 503); assert.equal(off.broker.calls.length, 0) } finally { await off.close() }
-  const t = await boot(good)
+test('incognito threads are refused before any route is read or called', async () => {
+  const claude = await fakeApp('claude', good('claude-haiku-4-5'))
+  const t = await boot([claude])
   try {
     const r = await post(t.port, { ...ok, session: 'incog_abc123' })
     assert.equal(r.status, 403); assert.equal(JSON.parse(r.text).error, 'private_thread')
-    assert.equal(t.broker.calls.length, 0)
+    assert.equal(claude.calls.length, 0)
   } finally { await t.close() }
 })
 
-test('a closed client cancels the broker run and frees the slot', async () => {
-  const t = await boot(async (call, req, res) => {
-    res.writeHead(200, { 'Content-Type': 'application/x-ndjson' })
-    res.write(`${JSON.stringify({ type: 'delta', text: 'Starting ' })}\n`)
-    await new Promise((r) => setTimeout(r, 4000)); res.end()
+test('a closed client aborts the connection app call', async () => {
+  let aborted = false
+  const claude = await fakeApp('claude', async (_c, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    res.write(`event: delta\ndata: ${JSON.stringify({ type: 'delta', text: 'Starting ' })}\n\n`)
+    res.on('close', () => { aborted = true })
+    await new Promise((r) => setTimeout(r, 1200)); res.end()
   })
+  const t = await boot([claude])
   try {
     await new Promise((resolve) => {
       const req = http.request({ hostname: '127.0.0.1', port: t.port, path: '/wizard/v1/lookup/stream', method: 'POST', headers: { 'content-type': 'application/json' } }, (res) => {
@@ -167,21 +337,22 @@ test('a closed client cancels the broker run and frees the slot', async () => {
       req.on('error', () => {}); req.end(JSON.stringify(ok))
     })
     const started = Date.now()
-    while (Date.now() - started < 3000 && !t.broker.calls.some((c) => c.path === '/cancel')) await new Promise((r) => setTimeout(r, 50))
-    const cancel = t.broker.calls.find((c) => c.path === '/cancel')
-    assert.ok(cancel, 'broker /cancel called')
-    assert.equal(cancel.body.run_id, t.broker.calls.find((c) => c.path === '/lookup').body.run_id)
+    while (Date.now() - started < 1000 && !aborted) await new Promise((r) => setTimeout(r, 25))
+    assert.ok(aborted, 'the upstream infer request was closed')
   } finally { await t.close() }
 })
 
 test('no persistence: nothing is written under the state directory', async () => {
-  const t = await boot(good)
+  const claude = await fakeApp('claude', good('claude-haiku-4-5'))
+  const t = await boot([claude])
   try {
     await post(t.port, ok)
     assert.deepEqual(readdirSync(t.home), [])
     // And structurally: the module imports no filesystem, database or logging.
     const source = readFileSync(new URL('../server/lookup.mjs', import.meta.url), 'utf8')
     assert.ok(!/node:(fs|sqlite)|console\.|process\.stderr|process\.stdout/u.test(source))
+    // Look up depends on no external lookup helper (Wisdom's broker) any more.
+    assert.ok(!/WIZARD_LOOKUP_(URL|TOKEN)/u.test(source))
   } finally { await t.close() }
 })
 

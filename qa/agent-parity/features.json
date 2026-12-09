@@ -3417,10 +3417,10 @@
     },
     {
       "id": "ai-lookup",
-      "description": "Look up in the Chats selection menu explains selected words with a fast stateless model (claude-haiku-4-5, no tools, no history) in the context of their own message only, identically for main, host-profile, container and restricted agents; private agents, private threads and Incognito never reach a cloud model, decided from the session's pinned agent on the server, not the caller's agent field.",
+      "description": "Look up in the Chats selection menu explains selected words with the fast model of the owner's own subscription (stateless, no tools, no history; issue 885) in the context of their own message only, identically for main, host-profile, container and restricted agents; private agents, private threads and Incognito never reach a cloud model, decided from the session's pinned agent on the server, not the caller's agent field.",
       "layer": "ux",
       "fixture": null,
-      "how_to_test": "Server: tests/lookup.node.mjs (contract, stream shape, 400/413/415, 800-char bound, model identity, no persistence) and tests/lookup-privacy.test.ts (private agent's pinned session refused with agent omitted, spoofed as main/hermes or explicit, zero broker calls; a standard thread explained). UX (wizard-ux PR #1181): tests/lookup-scope-parity.test.mjs runs the real lookupScope for main, host-profile, container and restricted windows plus private agent/thread/Incognito/private default/vanished window; tests/lookup-pop.browser.cjs covers popover behaviour in real Chromium on a synthetic thread. Synthetic fixture evidence, not a real Android long-press or real routed-agent live run.",
+      "how_to_test": "Server: tests/lookup.node.mjs (connection-app routes, primary subscription first, fallback to the next on signed out/limit/wrong model/bad answer/timeout, plain no-route reasons, Retry re-reads routes, contract, stream shape, 400/413/415, 800-char bound, no persistence) and tests/lookup-privacy.test.ts (private agent's pinned session refused with agent omitted, spoofed as main/hermes or explicit, zero connection-app infer calls; a standard thread explained through the Claude app found in apps.json). UX (wizard-ux PR #1181): tests/lookup-scope-parity.test.mjs runs the real lookupScope for main, host-profile, container and restricted windows plus private agent/thread/Incognito/private default/vanished window; tests/lookup-pop.browser.cjs covers popover behaviour in real Chromium on a synthetic thread; tests/lookup-pop.test.mjs 'per agent kind' (issue 885) sends each kind's agent and session and shows the server-picked fallback answer after a reset, the server's no-route reason and Retry alike for main, host-profile, container and restricted threads. Synthetic fixture evidence, not a real Android long-press or real routed-agent live run.",
       "source_refs": [
         "server/lookup.mjs",
         "server/service.mjs"
@@ -3429,6 +3429,16 @@
         "tests/lookup.node.mjs",
         "tests/lookup-privacy.test.ts"
       ],
+      "policy_exemptions": []
+    },
+    {
+      "id": "ai-lookup-routes",
+      "description": "Look up (issue 885) is answered through the owner's own connection apps: each running, connected ai-connection app in apps.json, its fast-tier model at its box-only POST /api/infer (no Hermes, thread, memory or tools), the main agent's provider first and the next connected subscription when one fails; the same for threads of main, host-profile, container and restricted agents. Incognito, private agents and hidden threads are refused before any app is read; a private or unreadable primary never falls back to a cloud subscription.",
+      "layer": "server",
+      "fixture": "ai-lookup-routes",
+      "how_to_test": "Through each main, host-profile, container and restricted agent's own fixture Service: a fake Claude connection app (wizard.ai-connection/2, fast model claude-haiku-4-5) is added to apps.json; POST /wizard/v1/lookup/stream for that agent's thread returns 200 with done {model: claude-haiku-4-5, provider: claude}, the app got exactly one stateless infer call {model, system, messages, max_tokens} carrying the passage, and an incognito session gets 403 with no app read. tests/lookup.node.mjs covers primary order, fallback, plain reasons, Retry, unreadable primary and Tinfoil primary. Synthetic HTTP fixture evidence, not a real signed-in subscription.",
+      "source_refs": ["server/lookup.mjs", "server/ai-usage.mjs", "server/service.mjs"],
+      "reference_tests": ["tests/lookup.node.mjs", "tests/lookup-privacy.test.ts", "qa/agent-parity/server-checks.mjs"],
       "policy_exemptions": []
     },
     {

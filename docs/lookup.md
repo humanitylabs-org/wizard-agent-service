@@ -1,29 +1,41 @@
 # AI Look up (`POST /wizard/v1/lookup/stream`)
 
 Stateless, fast-model explanation of a selected word or phrase inside one chat message. Powers **Look up** in the
-Chats text-selection menu (wizard-ux `web/core/lookup-pop.js`). Same contract as Wisdom's `/api/lookup/stream`.
+Chats text-selection menu (wizard-ux `web/core/lookup-pop.js`). A core WizardOS feature (issue 885): it depends on no
+optional app's helper; apps that want Look up (Wisdom) use this endpoint.
 
 Request (owner session, same-origin JSON): `{text, before?, after?, frame?, agent?, session?}`
 - `text` ≤128 chars / 8 words; `before`/`after` ≤1600 accepted, the nearest 800 characters each side are used;
   `frame` ≤80 chars one-line thread label; `agent`/`session` let the server refuse private sources.
 - Bad input: plain `400 {error:'invalid_request'}`; non-JSON `415`; >16 KB `413`; private agent / incognito /
-  hidden session `403 private_thread`; unconfigured or busy (3 slots) `503 lookup_unavailable`.
+  hidden session `403 private_thread` (checked before any route is read).
 
-Response: `application/x-ndjson`, `{type:'delta',text}`… then exactly one `{type:'done',text,model}` or
-`{type:'error',status,error}`. Deltas are provisional; `done.text` is validated (3-70 words, ≤700 chars, one
-paragraph, no markdown/links/lists, not just the term) and `done.model` is exactly `claude-haiku-4-5`.
+Response: `application/x-ndjson`, `{type:'delta',text}`… then exactly one `{type:'done',text,model,provider}` or
+`{type:'error',status,error}`. Deltas are provisional; `{type:'reset'}` means the route that streamed them failed and
+the next one starts over (drop the partial text). `done.text` is validated (3-70 words, ≤700 chars, one paragraph, no
+markdown/links/lists, not just the term); `done.model` is the fast model that answered (for example
+`claude-haiku-4-5`), never a fixed literal.
 
-Backend: the first-party Claude fast route that Wisdom's independent broker already runs (`POST <broker>/lookup`):
-exactly `claude-haiku-4-5`, thinking off, no tools/web/MCP/settings, one explicit passage, no history, memory or
-profile. Operator config (this process only, never sent to browsers): `WIZARD_LOOKUP_URL`, `WIZARD_LOOKUP_TOKEN`.
-No alternate-model fallback; nothing is persisted or logged. A closed client cancels the broker run.
-Private (Tinfoil) agents and incognito threads are never sent to a cloud model.
+Routes (read fresh on every request, so Retry re-checks them): every running, connected `ai-connection` app in
+apps.json that serves `wizard.ai-connection/2`, using the first `tier: fast` model of its `/api/connection` catalogue,
+called at its box-only `POST /api/infer` (the Connection Router's stateless contract: `{model, system, messages,
+max_tokens}` → SSE `delta` … `done{model}` / `error{code}`; no Hermes, thread, memory, persona or tools). The
+owner's primary subscription (the main agent's provider in Hermes `GET /api/model/options`) goes first, then the other
+connected subscriptions. A route that is refused, signed out, at its limit, slower than 20 s, answers with another model
+or with an unusable answer is skipped and the next one is tried (30 s in all). A private (Tinfoil) primary never falls
+back to a cloud subscription, and when Hermes cannot say which provider the main agent uses (error or 2 s), no route is
+tried at all (`lookup_primary_unknown`).
 
-Tests: `node --test tests/lookup.node.mjs`.
+No usable route: `503` with a plain `detail` naming what is missing, never a secret or the generic "unavailable":
+`lookup_no_provider` (nothing connected, or every app signed out / without a fast model), `lookup_provider_failed`
+(each connected route failed; the reasons are listed), `lookup_private_primary`, `lookup_primary_unknown`, `lookup_busy` (3 at once).
+Nothing is persisted or logged. A closed client aborts the upstream call.
+
+Tests: `node --test tests/lookup.node.mjs`, `npx vitest run tests/lookup-privacy.test.ts`.
 
 ## Channel emoji from a model (wizard-ux issue 1605)
 
-`POST /wizard/v1/channel-emoji {name, agent?}` rides the same broker with its own short system prompt
+`POST /wizard/v1/channel-emoji {name, agent?}` rides Wisdom's lookup broker (`WIZARD_LOOKUP_URL` + `WIZARD_LOOKUP_TOKEN`) with its own short system prompt
 (`server/channel-emoji-ask.mjs`). The shell calls it in the background after New channel creates a channel whose
 name has no emoji and matches no keyword (switch `wizard/channel-model-emoji`, off by default). Only the name (at
 most 60 characters) is sent. The answer must be exactly one emoji (not 💬 or #️⃣): `200 {emoji}`; anything else,

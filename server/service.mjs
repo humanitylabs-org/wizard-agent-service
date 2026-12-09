@@ -46,7 +46,7 @@ import { createRoutedPresentation } from './routed-presentation.mjs'
 import { createRoutedQueues } from './routed-run-queue.mjs'
 import { Supervisor } from './supervisor.mjs'
 import { SubjectCatalog } from './thread-subjects.mjs'
-import { connectedProviderModels, createAiUsageReader } from './ai-usage.mjs'
+import { connectedProviderModels, createAiUsageReader, fastModelRoutes } from './ai-usage.mjs'
 import { confirmedClaudePoolExhaustion, CLAUDE_POOL_SAFE_ERROR } from './claude-cooldown-bridge.mjs'
 import { decorateReconnect } from './provider-reconnect.mjs'
 import { projectProviderSignInHistory, providerSignInEvents } from './run-provider-failure.mjs'
@@ -7984,8 +7984,22 @@ function buildWizardServer(options, lifetime) {
     })) }
   }
 
-  // AI Look up (lookup.mjs): stateless fast-model explanation; the broker token lives only in this process's env.
-  const aiLookup = createLookup({ env: options.lookupEnv ?? process.env, fetchImpl: rawFetchImpl })
+  // AI Look up (lookup.mjs, issue 885): stateless fast-model explanation through the owner's own connection apps,
+  // primary subscription (the main agent's provider) first. Routes are read again on every request.
+  const aiLookup = createLookup({ fetchImpl: rawFetchImpl, ...(options.lookupLimits || {}),
+    routes: options.lookupRoutes || (async () => {
+      let primary = ''
+      try {
+        const info = await Promise.race([hermesJson('/api/model/options'), new Promise((_, reject) => setTimeout(() => reject(new Error('slow')), 2000).unref?.())])
+        primary = typeof info?.provider === 'string' ? info.provider.trim() : ''
+        if (!primary) throw new Error('no provider')
+      } catch {
+        // Fail closed: when the main agent's provider cannot be read (or is unset) it might be private, so no cloud route.
+        return { routes: [], skipped: [], primary: 'unknown' }
+      }
+      return fastModelRoutes(appsJsonPath, { primary, fetchImpl: rawFetchImpl,
+        address: options.aiConnectionAddress || (options.appsMcpAddress === 'internal' ? 'internal' : 'local') })
+    }) })
   // Channel emoji from a model (channel-emoji-ask.mjs, wizard-ux issue 1605): the same broker, its own prompt, name only.
   const channelEmoji = createChannelEmoji({ env: options.lookupEnv ?? process.env, fetchImpl: rawFetchImpl })
   const incognito = createIncognito({ registry: agents, runtime: agentRuntime, fetchImpl: rawFetchImpl,
