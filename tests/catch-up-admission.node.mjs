@@ -11,7 +11,7 @@ const SENT = 600
 const READ_MS = 400 // 600 Sent threads x 1 read each, 5 at a time: about 48 s of reads (the shell aborts a send at 45 s)
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 
-const boot = (extra = {}) => scene('main', ({ root }) => {
+const boot = (extra = {}, kind = 'main') => scene(kind, ({ root }) => {
   mkdirSync(root, { recursive: true })
   const now = Date.now()
   const rows = Array.from({ length: SENT }, (_, n) => ({ id: `sent_${String(n + 1).padStart(24, '0')}`, idempotency_key: null, at: now - (n + 2) * 3600_000,
@@ -88,3 +88,60 @@ test('a catch-up that is not built in time gives the run the honest "could not r
     assert.ok(!instructions.includes('End step one with this one button row'), 'no made-up catch-up')
   } finally { await s.close() }
 })
+
+test('a "catch me up" admitted before a restart still gets its catch-up when the queue sends it after', { timeout: 120_000 }, async () => {
+  const s = await boot({ catchUpReadBudgetMs: 4_000 })
+  try {
+    const thread = 'wizard_889_catchup_restart'
+    assert.equal((await s.request('/api/sessions', post({ id: thread, source: 'wizard-mobile' }))).status, 201)
+    const first = await s.request('/v1/runs', post({ session_id: thread, input: 'catch me up' }))
+    assert.equal(first.status, 202)
+    const admitted = await first.json()
+    assert.equal(dispatchedTo(s, thread).length, 0, 'still being built')
+    await s.restart() // the build in memory is gone; the queued turn is not
+    let sent = []
+    for (let n = 0; n < 60 && !sent.length; n++) {
+      await sleep(500)
+      await s.request(`/v1/runs/${admitted.run_id}`)
+      sent = dispatchedTo(s, thread)
+    }
+    assert.equal(sent.length, 1, 'the turn reaches the agent once')
+    const instructions = String(sent[0].body.instructions || '')
+    assert.ok(instructions.includes('End step one with this one button row'), 'built again after the restart')
+    assert.equal(sent[0].body.wizard_catch_up, undefined, "the Service's mark never reaches Hermes")
+  } finally { await s.close() }
+})
+
+test("main: a client's copy of the catch-up mark on another message is dropped and holds nothing", { timeout: 60_000 }, async () => {
+  const s = await boot()
+  try {
+    const thread = 'wizard_889_forged'
+    await s.request('/api/sessions', post({ id: thread, source: 'wizard-mobile' }))
+    const admitted = await (await s.request('/v1/runs', post({ session_id: thread, input: 'Synthetic question', wizard_catch_up: true }))).json()
+    let sent = []
+    for (let n = 0; n < 40 && !sent.length; n++) { await sleep(100); await s.request(`/v1/runs/${admitted.run_id}`); sent = dispatchedTo(s, thread) }
+    assert.equal(sent.length, 1)
+    assert.equal(sent[0].body.wizard_catch_up, undefined)
+    assert.ok(!String(sent[0].body.instructions || '').includes('End step one with this one button row'))
+  } finally { await s.close() }
+})
+
+// Chat feature parity: routed agents never get a catch-up, and their "catch me up" is admitted and sent as before.
+for (const kind of ['host-profile', 'container', 'restricted']) {
+  test(`${kind}: "catch me up" is admitted at once and sent without a catch-up`, { timeout: 60_000 }, async () => {
+    const s = await boot({}, kind)
+    try {
+      const thread = `wizard_889_routed_${kind.replace(/\W/gu, '_')}`
+      await s.request('/api/sessions', post({ id: thread, source: 'wizard-mobile' }))
+      const started = performance.now()
+      const first = await s.request('/v1/runs', post({ session_id: thread, input: 'catch me up' }))
+      assert.equal(first.status, 202, await first.clone().text())
+      assert.ok(performance.now() - started < 3000)
+      const admitted = await first.json()
+      let sent = []
+      for (let n = 0; n < 40 && !sent.length; n++) { await sleep(250); await s.request(`/v1/runs/${admitted.run_id}`); sent = dispatchedTo(s, thread) }
+      assert.equal(sent.length, 1, 'sent to the agent')
+      assert.ok(!String(sent[0].body.instructions || '').includes('End step one with this one button row'), 'no catch-up for a routed agent')
+    } finally { await s.close() }
+  })
+}

@@ -227,3 +227,18 @@ describe('wizard_catch_up', () => {
     expect((await again.compose({ threadId: 'wizard_cu2' })).nothing_new).toBe(true)
   })
 })
+
+describe('an abandoned catch-up (issue 889)', () => {
+  it('marks nothing seen when its caller gave up on it (the run already went with the could-not-read note)', async () => {
+    const b = box({ chats: [{ id: 'wizard_a', at: clock / 1000 - 300, title: 'Weekend plan', ask: 'Pick Saturday or Sunday' }] })
+    const done = b.record('result', 'Report ready'), confirm = b.record('needs_you', 'Send the invoice', { confirm: true })
+    const gaveUp = new AbortController()
+    gaveUp.abort()
+    await expect(b.catchUp.compose({ threadId: 'wizard_cu', signal: gaveUp.signal })).rejects.toThrow('catch-up abandoned')
+    expect(b.inbox.get(done)!.state).not.toBe('archived')
+    expect(b.inbox.get(confirm)!.caught_up_at ?? null).toBe(null)
+    // The next catch-up still shows both, and the chat.
+    const next = await b.catchUp.compose({ threadId: 'wizard_cu2' })
+    for (const id of [done, confirm, 'wizard_a']) expect(next.note).toContain(`id ${id}`)
+  })
+})

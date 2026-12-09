@@ -250,7 +250,7 @@ export function createCatchUp({ statePath = '', now = Date.now, inbox = null, re
    *  waiting on the owner (his message is the newest, or the last reply needs him or asks for a check), not Daily/Alerts
    *  or a catch-up, not kept or deferred (unless it changed since).
    *  `{ list: [{ id, title, at, listed }], more, failed }`. */
-  async function sentChats(threadId, deadline = Infinity) {
+  async function sentChats(threadId, deadline = Infinity, signal = null) {
     let rows = []
     try { rows = await readSent() } catch (error) { log(`sent unreadable: ${error?.message || error}`); return { list: [], more: 0, failed: true } }
     const skip = new Set([threadId, ...(state.history || []).map(h => h.thread_id), ...(skipThreads() || [])])
@@ -274,7 +274,7 @@ export function createCatchUp({ statePath = '', now = Date.now, inbox = null, re
     let read = 0
     // Read newest first until SENT_READS finished threads are found; threads that turn out not to be finished never
     // use up the room, but no catch-up reads more than SENT_MAX_READS, nor past its read budget (issue 889).
-    while (read < fresh.length && out.length < SENT_READS && read < SENT_MAX_READS && clock() < deadline) {
+    while (read < fresh.length && out.length < SENT_READS && read < SENT_MAX_READS && clock() < deadline && !signal?.aborted) {
       const slice = fresh.slice(read, read + 5)
       read += slice.length
       const batch = await Promise.all(slice.map(async row => {
@@ -319,20 +319,22 @@ export function createCatchUp({ statePath = '', now = Date.now, inbox = null, re
    * Build one catch-up for the owner's turn in `threadId`, mark what it shows as seen, and return
    * `{ id, note, nothing_new, chats, records }`. Never sends, archives a chat or replies.
    */
-  async function compose({ threadId }) {
+  async function compose({ threadId, signal = null }) {
     const t = now()
     const deadline = clock() + Math.max(0, Number(readBudgetMs) || 0)
     pruneDeferred(t)
     const prev = state.last
     const listed = await chats(threadId, t)
     // Issue 710 (switch on): every finished chat in Sent is on the one Sent count line, not listed on its own.
-    const sent = isOn() ? await sentChats(threadId, deadline) : null
+    const sent = isOn() ? await sentChats(threadId, deadline, signal) : null
     if (sent) { const inSent = new Set(sent.list.map(c => c.id)); listed.list = listed.list.filter(c => !inSent.has(c.id)) }
     const shownBefore = prev?.chats || {}
     const newChats = listed.list.filter(c => !Object.hasOwn(shownBefore, c.id) || c.at > shownBefore[c.id])
     const oldChats = listed.list.filter(c => !newChats.includes(c))
     const shownChats = newChats.slice(0, CHAT_CAP)
     const sentNew = sent ? sent.list.filter(c => !((prev?.sent || {})[c.id] >= c.at) && !(shownBefore[c.id] >= c.at)) : []
+    // Issue 889: a build its caller gave up on (the run already went with the honest note) marks nothing seen.
+    if (signal?.aborted) throw new Error('catch-up abandoned')
     const recs = records()
     const waiting = recs.waiting.slice(0, WAITING_CAP), finished = recs.finished.slice(0, DONE_CAP)
     const waitingMore = recs.waiting.length - waiting.length, finishedMore = recs.finished.length - finished.length
