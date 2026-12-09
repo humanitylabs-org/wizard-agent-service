@@ -4623,4 +4623,28 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
       assert.deepEqual(replies, [], `${s.kind}: routed history unchanged`)
     }
   },
+  // Issue 890: Hermes 0.22.7 stores the owner's follow-ups admitted through /v1/runs as internal_notification with a
+  // submission_id. On main the list's request clock and preview follow the newest of them (a gateway wake with the
+  // same kind and no submission_id stays machinery). Routed kinds list their stock Hermes rows, unchanged.
+  'owner-follow-up-clock': async s => {
+    const row = s.sessions.get('wizard_parity'), at = Math.floor(Date.now() / 1000) - 600
+    row.hidden = false
+    row.messages.splice(0, row.messages.length,
+      { role: 'user', timestamp: at - 3000, content: 'Synthetic first request' },
+      { role: 'assistant', timestamp: at - 2900, content: 'Synthetic first answer' },
+      { role: 'user', timestamp: at, content: 'Synthetic follow-up request', display_kind: 'internal_notification', display_metadata: { submission_id: 'run_parity_follow_up' } },
+      { role: 'user', timestamp: at + 10, content: 'Synthetic gateway wake', display_kind: 'internal_notification' })
+    let item
+    for (let n = 0; n < 80; n++) {
+      const r = await s.request('/api/sessions?limit=100'); assert.equal(r.status, 200)
+      item = (await r.json()).data.find(x => x.id === 'wizard_parity')
+      if (s.kind !== 'main' || Math.round(Number(item?.wizard_last_user_at)) === at) break
+      await new Promise(done => setTimeout(done, 25))
+    }
+    assert.ok(item, `${s.kind}: the thread lists`)
+    if (s.kind === 'main') {
+      assert.equal(Math.round(Number(item.wizard_last_user_at)), at, 'main: request clock is the follow-up')
+      assert.equal(item.wizard_request_preview, 'Synthetic follow-up request', 'main: preview is the follow-up')
+    } else assert.equal(item.wizard_request_preview, undefined, `${s.kind}: routed list unchanged`)
+  },
 }

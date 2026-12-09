@@ -3738,6 +3738,22 @@
       ],
       "fixture": "lost-reply-shown",
       "policy_exemptions": []
+    },
+    {
+      "id": "owner-follow-up-clock",
+      "description": "Issue 890: Hermes 0.22.7 stores the owner's follow-up messages (every /v1/runs admission) as internal_notification with display_metadata.submission_id. On main the Chats list's request clock (wizard_last_user_at, wizard_assigned_at) and request preview follow the owner's newest such message; a gateway wake with the same kind and no submission_id stays machinery. Main only: routed kinds list their stock Hermes rows, unchanged.",
+      "layer": "server",
+      "how_to_test": "Through each runtime's actual Service HTTP route: give the parity thread a plain first request and answer, then an owner follow-up stamped internal_notification with a submission_id and a later gateway wake with the same kind and no submission_id, then read /api/sessions. On main wizard_last_user_at is the follow-up's time and wizard_request_preview its text (it was the first request before the fix). Routed kinds list the thread with no request preview, as before. tests/owner-follow-up-request.node.mjs covers the real Service over a Hermes-shaped state.db (helper running, wizard_assigned_at), compacted follow-ups and the first-request reader. Synthetic HTTP fixture evidence, not live box proof.",
+      "source_refs": [
+        "server/session-truth.mjs",
+        "server/delegation-receipts.mjs"
+      ],
+      "reference_tests": [
+        "tests/owner-follow-up-request.node.mjs",
+        "qa/agent-parity/server-checks.mjs"
+      ],
+      "fixture": "owner-follow-up-clock",
+      "policy_exemptions": []
     }
   ]
 }

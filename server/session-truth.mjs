@@ -4,7 +4,7 @@ import { visibleMemoryText } from './memory-context-projection.mjs'
 import { isSilentResult, SCHEDULE_INPUT } from './scheduler.mjs'
 import { DatabaseSync } from 'node:sqlite'
 import { preparedRead, createReadOnlySqlite } from './read-only-sqlite.mjs'
-import { readUndeliveredHelperReceipts, completionDelegationId, receiptConsumed, ownerGate, isHumanRequest, retainedMessagesWhere } from './delegation-receipts.mjs'
+import { readUndeliveredHelperReceipts, completionDelegationId, receiptConsumed, ownerGate, isHumanRequest, retainedMessagesWhere, submittedTurn } from './delegation-receipts.mjs'
 import { parseStatus, replyAppId } from './thread-status.mjs'
 import { hasAppToolCalls } from './thread-app-provenance.mjs'
 import { readNonHoldingFollowUps, ownedWorkRevision } from './owned-open-work-follow-through.mjs'
@@ -51,9 +51,13 @@ function openReadOnly(path) {
   catch { return null }
 }
 
-export function visibleUserRequest(content, displayKind) {
+// Hermes 0.22.7 stores every /v1/runs admission, the owner's own follow-ups included, as internal_notification
+// stamped with display_metadata.submission_id (issue 890). Pass the row's display_metadata: a submitted turn is
+// judged by its text like any owner message; a gateway wake (no submission id) stays machinery.
+export function visibleUserRequest(content, displayKind, displayMetadata) {
   const text = typeof content === 'string' ? content.trim() : ''
-  const kind = String(displayKind || '')
+  const submitted = submittedTurn({ display_kind: displayKind, display_metadata: displayMetadata })
+  const kind = submitted ? '' : String(displayKind || '')
   if (!isHumanRequest({ role: 'user', content: text, display_kind: kind }) || text === EMPTY_TOOL_RESPONSE_NUDGE || USER_EVENT_KINDS.has(kind) || kind.startsWith('process_wakeup')) return false
   return !/^\[IMPORTANT: \d+ background processes completed for this session\./.test(text) && !INTERNAL_USER_PREFIXES.some((prefix) => text.startsWith(prefix))
 }
@@ -198,7 +202,7 @@ export function createHermesTextSearcher(path) {
         for(const id of wanted) { const cached=bodies.get(id); if(cached) found.set(id,cached.row); else missing.push(id) }
         for(let at=0; at<missing.length; at+=500) {
           const chunk=missing.slice(at,at+500)
-          if(!reads.has(chunk.length)) reads.set(chunk.length,db.prepare(`SELECT id,session_id,role,content,${columns.has('display_kind')?'display_kind':'NULL AS display_kind'},${columns.has('finish_reason')?'finish_reason':'NULL AS finish_reason'} FROM messages WHERE id IN (${chunk.map(()=>'?').join(',')})`))
+          if(!reads.has(chunk.length)) reads.set(chunk.length,db.prepare(`SELECT id,session_id,role,content,${columns.has('display_kind')?'display_kind':'NULL AS display_kind'},${columns.has('display_metadata')?'display_metadata':'NULL AS display_metadata'},${columns.has('finish_reason')?'finish_reason':'NULL AS finish_reason'} FROM messages WHERE id IN (${chunk.map(()=>'?').join(',')})`))
           for(const row of reads.get(chunk.length).all(...chunk)) { found.set(row.id,row); remember(row) }
         }
         for(const [id, values] of grouped) {
@@ -206,7 +210,7 @@ export function createHermesTextSearcher(path) {
           for(const mid of values.slice(round*3,round*3+3)) {
             const row=found.get(mid); if(!row || row.session_id!==id || typeof row.content!=='string') continue
             const text=visibleMemoryText(row.content)
-            const visible=row.role==='user'?visibleUserRequest(text,row.display_kind):visibleAssistantReply(text,row.display_kind,row.finish_reason)
+            const visible=row.role==='user'?visibleUserRequest(text,row.display_kind,row.display_metadata):visibleAssistantReply(text,row.display_kind,row.finish_reason)
             const low=text.toLowerCase()
             if(!visible || !words.every(w=>low.includes(w))) continue
             const at=low.indexOf(words[0]), from=Math.max(0,at-60), to=Math.min(text.length,from+200)
@@ -346,7 +350,7 @@ export function readHermesSessionTruth(path, sessionIds, nowSeconds = Date.now()
     `)
     // Separate active/inactive seeks preserve the (session,active,timestamp) index.
     // An OR here sorts/materializes obsolete bodies before the early-stop iterator.
-    const inactiveRequests = preparedRead(db, `SELECT content,display_kind,timestamp FROM messages
+    const inactiveRequests = preparedRead(db, `SELECT content,display_kind,${metadataColumn},timestamp FROM messages
       WHERE session_id=? AND active=0 AND ${messageColumns.has('compacted') ? 'compacted=1' : '0'} AND role='user' AND timestamp>?
       ORDER BY timestamp DESC${tieOrder}`)
     const sessionColumns = new Set(preparedRead(db, 'PRAGMA table_info(sessions)').all().map(row => row.name))
@@ -398,7 +402,7 @@ export function readHermesSessionTruth(path, sessionIds, nowSeconds = Date.now()
       for (const row of recentMessages.iterate(id)) {
         const timestamp = Number(row.timestamp) || 0
         if (row.role === 'assistant' && isAgentToAgentRequest(triggeringUser.get({ ':sessionId': id, ':through': timestamp })?.content)) continue
-        const visibleUser = row.role === 'user' && visibleUserRequest(row.content, row.display_kind)
+        const visibleUser = row.role === 'user' && visibleUserRequest(row.content, row.display_kind, row.display_metadata)
         const visibleAssistant = row.role === 'assistant' && visibleAssistantReply(row.content, row.display_kind, row.finish_reason)
         const provenanceAssistant = visibleProvenanceReply(row)
         if (!provenanceAt && (visibleUser || provenanceAssistant)) {
@@ -428,7 +432,7 @@ export function readHermesSessionTruth(path, sessionIds, nowSeconds = Date.now()
       // Retained genuine requests remain authoritative even outside model context.
       // Seek them separately so active history still stops before obsolete bodies.
       for (const row of inactiveRequests.iterate(id,current.lastUserAt)) {
-        if (!visibleUserRequest(row.content,row.display_kind)) continue
+        if (!visibleUserRequest(row.content,row.display_kind,row.display_metadata)) continue
         current.lastUserAt = Number(row.timestamp) || 0
         current.requestPreview = row.content.trim()
         current.activityAt = Math.max(current.activityAt,current.lastUserAt)
@@ -442,7 +446,7 @@ export function readHermesSessionTruth(path, sessionIds, nowSeconds = Date.now()
         const rootAppId = current.appId
         delete current.appId
         if (tip) for (const row of recentMessages.iterate(tip)) {
-          const user = row.role === 'user' && visibleUserRequest(row.content, row.display_kind)
+          const user = row.role === 'user' && visibleUserRequest(row.content, row.display_kind, row.display_metadata)
           const assistant = visibleProvenanceReply(row)
           if (!user && !assistant) continue
           // An explicit publisher can append a newer report to the root; prefer it
@@ -533,13 +537,14 @@ export function readHermesFirstRequests(path, sessionIds, options = {}) {
   try {
     const columns = new Set(preparedRead(db, 'PRAGMA table_info(messages)').all().map(row => row.name))
     const kind = columns.has('display_kind') ? 'display_kind' : 'NULL AS display_kind'
+    const meta = columns.has('display_metadata') ? 'display_metadata' : 'NULL AS display_metadata'
     const known = preparedRead(db, 'SELECT 1 FROM sessions WHERE id=?')
-    const rows = preparedRead(db, `SELECT content, ${kind} FROM messages WHERE session_id=? AND role='user' AND ${retainedMessagesWhere(columns)}
+    const rows = preparedRead(db, `SELECT content, ${kind}, ${meta} FROM messages WHERE session_id=? AND role='user' AND ${retainedMessagesWhere(columns)}
       AND trim(COALESCE(content,''))<>'' ORDER BY timestamp ASC LIMIT 50`)
     for (const id of ids) {
       if (!known.get(id)) continue
       let first = ''
-      for (const row of rows.iterate(id)) if (visibleUserRequest(row.content, row.display_kind)) { first = String(row.content).trim(); break }
+      for (const row of rows.iterate(id)) if (visibleUserRequest(row.content, row.display_kind, row.display_metadata)) { first = String(row.content).trim(); break }
       out.set(id, first.slice(0, max))
     }
     return out
