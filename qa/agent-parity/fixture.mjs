@@ -54,7 +54,7 @@ export async function scene(kind, serverOptions = {}) {
   titleDb.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, title_source TEXT, started_at REAL,
     source TEXT, model TEXT, ended_at REAL, end_reason TEXT, message_count INTEGER DEFAULT 0,
     parent_session_id TEXT, last_activity_at REAL, pinned INTEGER DEFAULT 0, archived INTEGER DEFAULT 0, hidden INTEGER DEFAULT 0);
-    CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, finish_reason TEXT, content TEXT, display_kind TEXT, timestamp REAL, active INTEGER DEFAULT 1);
+    CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, finish_reason TEXT, content TEXT, display_kind TEXT, display_metadata TEXT, timestamp REAL, active INTEGER DEFAULT 1);
     CREATE TABLE session_turn_leases (conversation_id TEXT, expires_at REAL);`)
   if (serverOptions.fixtureSelectorLock) titleDb.exec('ALTER TABLE sessions ADD COLUMN model_config TEXT')
   const searchDb = serverOptions.fixtureSearchIndex && kind!=='main' ? new DatabaseSync(join(agentHome,'state.db')) : null
@@ -74,8 +74,8 @@ export async function scene(kind, serverOptions = {}) {
   const syncMessages = () => {
     transaction(titleDb, () => {
       titleDb.exec('DELETE FROM messages')
-      const insert = titleDb.prepare('INSERT INTO messages(session_id,role,finish_reason,content,display_kind,timestamp) VALUES(?,?,?,?,?,?)')
-      for (const row of sessions.values()) for (const m of row.messages) insert.run(row.id,m.role,m.finish_reason || (m.role === 'assistant' ? 'stop' : null), typeof m.content === 'string' ? m.content : JSON.stringify(m.content),m.display_kind || (m.role === 'assistant' ? 'final' : null),m.timestamp)
+      const insert = titleDb.prepare('INSERT INTO messages(session_id,role,finish_reason,content,display_kind,display_metadata,timestamp) VALUES(?,?,?,?,?,?,?)')
+      for (const row of sessions.values()) for (const m of row.messages) insert.run(row.id,m.role,m.finish_reason || (m.role === 'assistant' ? 'stop' : null), typeof m.content === 'string' ? m.content : JSON.stringify(m.content),m.display_kind || (m.role === 'assistant' ? 'final' : null),m.display_metadata ? JSON.stringify(m.display_metadata) : null,m.timestamp)
       if (hasSearchIndex && !searchDb) titleDb.exec("INSERT INTO messages_fts_trigram(messages_fts_trigram) VALUES('rebuild')")
     })
     if (searchDb) transaction(searchDb, () => {
