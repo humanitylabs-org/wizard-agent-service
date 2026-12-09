@@ -34,7 +34,7 @@ import { resolveVoiceRecoveryReceipt } from './voice-recovery-receipt.mjs'
 import { DurableRunQueue, queueRequestHash, queuedInputTextOf } from './run-queue.mjs'
 import { markHeldFirstSends } from './held-first-send.mjs'
 import { createHeavyIntegration, HEAVY_KIND } from './heavy-integration.mjs'
-import { upstreamError, validateRecoveryIdentity } from './hermes-compat.mjs'
+import { admissionFailure, upstreamError, validateRecoveryIdentity } from './hermes-compat.mjs'
 import { DismissedFailureStore, ThreadSeenStore } from './thread-seen.mjs'
 import { ThreadDispositionStore } from './thread-dispositions.mjs'
 import { sideReference, sideKey, atomicStoreWrite, withStoreLock, migrateJson, migrateJsonLines, qualifyContinuation } from './thread-reference.mjs'
@@ -5955,9 +5955,17 @@ function buildWizardServer(options, lifetime) {
       if (!messagingRepliesOn() || record.runtime !== 'direct' || record.dispatchBody || record.continuation || SERVICE_SEND.test(record.idempotencyKey)) return null
       const chat = readMessagingSession(hermesStatePath, record.sessionId)
       if (!chat) return null
-      // An older chat (its app moved on with /new): nothing else writes into it any more, so the reply carries on here
-      // through the normal route, and the app gets a one-line "continued in WizardOS" note once.
-      if (chat.current === false) { messagingReplies.add({ kind: 'note', sessionId: record.sessionId, chat }); return null }
+      // An older chat (its app moved on with /new) is still owned by that messaging adapter. Hermes deliberately
+      // refuses API turns into it, even though nothing writes there now. Settle this locally so Retry cannot launch
+      // the same impossible request over and over or consume an agent slot.
+      if (chat.current === false) {
+        const safeError = admissionFailure({ code: 'permission_denied' })
+        return {
+          upstreamRunId: '',
+          capacityStatus: 'failed',
+          payload: { status: 'failed', safe_error: safeError, error: { code: 'permission_denied', type: 'permission_denied', message: safeError } },
+        }
+      }
       const value = parseJsonBody(Buffer.from(record.body, 'utf8'))
       const parts = Array.isArray(value?.input) ? value.input.flatMap(item => Array.isArray(item?.content) ? item.content : [item]) : []
       if (record.trustedPaths?.length || parts.some(part => part && typeof part === 'object' && typeof part.type === 'string' && !['text', 'input_text', 'message'].includes(part.type))) {

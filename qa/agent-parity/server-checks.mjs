@@ -3351,9 +3351,9 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     // Issue 427 (on for everyone): an owner reply into a chat a messaging app owns (Telegram here) never reaches
     // Hermes /v1/runs (a second writer there; newer Hermes refuses it). It waits in the outbox until the wizard-os plugin
     // in the gateway takes it with the main gateway key, injects it through the chat's own connection and reports
-    // back; the run then reads the answer from state.db. An older chat (its app moved on) carries on through the
-    // normal route with a one-off "continued" note. Routed agents own no messaging connection: their replies are
-    // unchanged and the outbox stays empty.
+    // back; the run then reads the answer from state.db. An older chat (its app moved on) is refused locally with the
+    // owner's words saved and no Retry loop: Hermes refuses API turns into a messaging-owned session even after it
+    // ended. Routed agents own no messaging connection: their replies are unchanged and the outbox stays empty.
     const gateway = { Authorization: 'Bearer parity-main-gateway', 'Content-Type': 'application/json' }
     const take = async () => { const r = await s.raw('/wizard/internal/messaging-replies/take', { method: 'POST', headers: gateway, body: '{}' }); assert.equal(r.status, 200); return r.json() }
     const done = async (id, body) => { const r = await s.raw('/wizard/internal/messaging-replies/done', { method: 'POST', headers: gateway, body: JSON.stringify({ id, ...body }) }); assert.equal(r.status, 200) }
@@ -3395,14 +3395,20 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     // A repeated report changes nothing (the plugin's ledger keeps it to one inject).
     await done(item.id, { status: 'failed' })
     assert.equal((await (await s.request(`/v1/runs/${runId}`)).json()).status, 'completed')
-    // The app moved on (a /new there): the older chat carries on here, and the app gets one note.
+    // The app moved on (a /new there): Hermes still refuses API turns into the older messaging-owned session. The
+    // Service settles it locally instead of launching a request that Retry can never repair.
     const moved = new DatabaseSync(join(s.root, 'hermes-state.db'))
     try { moved.prepare('UPDATE gateway_routing SET data = ? WHERE session_key = ?').run(JSON.stringify({ session_id: 'parity_tg_new' }), key) } finally { moved.close() }
     const later = s.seen.length
-    assert.equal((await s.request('/v1/runs', post({ session_id: 'parity_tg', input: 'Older chat reply' }))).status, 202)
-    await poll(() => sentFor(later, 'parity_tg'), 'an older chat carries on through the normal route')
-    const note = await poll(async () => (await take()).items.find(x => x.kind === 'note'), 'the app gets a continued note')
-    assert.equal(note.session_id, 'parity_tg')
+    const older = await s.request('/v1/runs', post({ session_id: 'parity_tg', input: 'Older chat reply' }))
+    assert.equal(older.status, 202)
+    const olderRunId = (await older.json()).run_id
+    await new Promise(resolve => setTimeout(resolve, 100))
+    assert.ok(!sentFor(later, 'parity_tg'), 'an older messaging chat never reaches Hermes /v1/runs')
+    const failed = await poll(async () => { const row = await (await s.request(`/v1/runs/${olderRunId}`)).json(); return row.status === 'failed' && row }, 'the older-chat refusal settles locally')
+    assert.match(failed.safe_error, /started in another app/u)
+    assert.equal(failed.error?.code, 'permission_denied')
+    assert.deepEqual((await take()).items, [], 'a refused older chat creates no messaging item')
   },
   'main-provider-attach': async s => {
     // Issue 428: with the switch on, only the main agent's picker is narrowed to the providers attached to it, and
