@@ -6,9 +6,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import { Readable } from 'node:stream'
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { createWizardServer, listen } from '../server/service.mjs'
 import { SYSTEM, createLookup, parseLookup, completion, passageOf } from '../server/lookup.mjs'
 import { fastModelRoutes, connectionProviderOf } from '../server/ai-usage.mjs'
@@ -17,7 +17,9 @@ const ANSWER = 'The Timaeus is a late dialogue in which Plato describes a divine
 const MODELS = {
   claude: [{ id: 'claude-sonnet-5', label: 'Sonnet', tier: 'standard', abilities: ['text'] }, { id: 'claude-haiku-4-5', label: 'Haiku', tier: 'fast', abilities: ['text', 'streaming'] }],
   chatgpt: [{ id: 'gpt-5.4-mini', label: 'GPT mini', tier: 'fast', abilities: ['text', 'streaming'] }],
+  tinfoil: [{ id: 'kimi-k3', label: 'kimi-k3', tier: 'standard', abilities: ['text', 'streaming'] }, { id: 'deepseek-v4-1-flash', label: 'deepseek-v4-1-flash', tier: 'fast', abilities: ['text', 'streaming'] }],
 }
+const NAMES = { claude: 'Claude', chatgpt: 'ChatGPT', tinfoil: 'Tinfoil' }
 
 const sse = (res, events) => {
   res.writeHead(200, { 'Content-Type': 'text/event-stream' })
@@ -53,8 +55,8 @@ async function boot(apps, { primary = '', options = {} } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'lookup-state-'))
   const appsDir = mkdtempSync(join(tmpdir(), 'lookup-apps-'))
   const appsJsonPath = join(appsDir, 'apps.json')
-  writeFileSync(appsJsonPath, JSON.stringify({ schema: 1, apps: apps.map((app) => ({ id: `wizard-${app.provider}`, name: app.provider === 'claude' ? 'Claude' : 'ChatGPT', status: 'running',
-    provides: ['ai-connection', `${app.provider}-subscription`], view: { local: `${app.url}/` } })) }))
+  writeFileSync(appsJsonPath, JSON.stringify({ schema: 1, apps: apps.map((app) => ({ id: `wizard-${app.provider}`, name: NAMES[app.provider], status: 'running',
+    provides: app.provider === 'tinfoil' ? ['ai-connection', 'tinfoil-api-key', 'private-inference'] : ['ai-connection', `${app.provider}-subscription`], view: { local: `${app.url}/` } })) }))
   const server = createWizardServer({ requireAccess: false, agentBridge: false, followThrough: false, appsJsonPath,
     lookupRoutes: () => fastModelRoutes(appsJsonPath, { primary }), lookupLimits: { perRouteMs: 1500 }, ...options })
   const address = await listen(server)
@@ -164,6 +166,64 @@ test('primary order: ChatGPT primary is asked before Claude; a Tinfoil primary n
   assert.equal(connectionProviderOf('anthropic'), 'claude')
   assert.equal(connectionProviderOf('openai-codex'), 'chatgpt')
   assert.equal(connectionProviderOf('custom:wizard-tinfoil'), 'tinfoil')
+  assert.equal(connectionProviderOf('claude-subscription-directsdk-experimental'), 'claude')
+})
+
+test('a Tinfoil primary answers with Tinfoil\'s fast private model; when it fails, nothing goes to a cloud model', async () => {
+  const claude = await fakeApp('claude', good('claude-haiku-4-5'))
+  const chatgpt = await fakeApp('chatgpt', good('gpt-5.4-mini'))
+  let tinfoilWorks = true
+  const GRANT = 'k'.repeat(64)
+  // Like the Tinfoil app: /api/infer answers only the gateway's grant key for this app.
+  const tinfoil = await fakeApp('tinfoil', (call, res) => call.headers['x-wizard-grant'] !== GRANT
+    ? (res.writeHead(403, { 'Content-Type': 'application/json' }), res.end('{"type":"error","code":"provider_error"}'))
+    : tinfoilWorks ? good('deepseek-v4-1-flash')(call, res)
+      : (res.writeHead(401, { 'Content-Type': 'application/json' }), res.end('{"type":"error","code":"signed_out","message":"secret upstream detail"}')))
+  // The real route reader: a Hermes whose main agent runs on Tinfoil, and the gateway's grant key file beside apps.json.
+  const hermes = http.createServer((_q, res) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('{"provider":"custom:wizard-tinfoil","providers":[]}') })
+  await new Promise((r) => hermes.listen(0, '127.0.0.1', r))
+  const t = await boot([claude, chatgpt, tinfoil], { options: { lookupRoutes: undefined, upstreamOrigin: `http://127.0.0.1:${hermes.address().port}`, hermesKey: 'fixture-key-not-a-secret' } })
+  mkdirSync(join(dirname(t.appsJsonPath), 'grants'), { recursive: true })
+  writeFileSync(join(dirname(t.appsJsonPath), 'grants', 'agent-service.json'), JSON.stringify({ outgoing: { 'wizard-tinfoil': GRANT, 'wizard-claude': 'c'.repeat(64) } }), { mode: 0o600 })
+  try {
+    const events = lines((await post(t.port, ok)).text)
+    assert.deepEqual([events.at(-1).type, events.at(-1).provider, events.at(-1).model], ['done', 'tinfoil', 'deepseek-v4-1-flash'])
+    const [call] = inferCalls(tinfoil)
+    assert.equal(call.body.model, 'deepseek-v4-1-flash')
+    assert.equal(call.body.messages.length, 1)
+    assert.equal(call.headers['x-wizard-grant'], GRANT)
+    tinfoilWorks = false
+    const r = await post(t.port, ok)
+    assert.equal(r.status, 503)
+    const body = JSON.parse(r.text)
+    assert.equal(body.error, 'lookup_provider_failed')
+    assert.match(body.detail, /private subscription: Tinfoil is signed out\. Nothing was sent to a cloud model/)
+    assert.ok(!r.text.includes('secret upstream detail'))
+    assert.equal(inferCalls(claude).length + inferCalls(chatgpt).length, 0)
+  } finally { await t.close(); await new Promise((r) => hermes.close(r)) }
+  // A cloud primary never sends a grant key to Claude or ChatGPT (their /api/infer take only the Connection Router's).
+  const c2 = await fakeApp('claude', good('claude-haiku-4-5'))
+  const h2 = http.createServer((_q, res) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('{"provider":"anthropic","providers":[]}') })
+  await new Promise((r) => h2.listen(0, '127.0.0.1', r))
+  const u = await boot([c2], { options: { lookupRoutes: undefined, upstreamOrigin: `http://127.0.0.1:${h2.address().port}`, hermesKey: 'fixture-key-not-a-secret' } })
+  mkdirSync(join(dirname(u.appsJsonPath), 'grants'), { recursive: true })
+  writeFileSync(join(dirname(u.appsJsonPath), 'grants', 'agent-service.json'), JSON.stringify({ outgoing: { 'wizard-claude': 'c'.repeat(64) } }), { mode: 0o600 })
+  try {
+    assert.equal(lines((await post(u.port, ok)).text).at(-1).provider, 'claude')
+    assert.equal(inferCalls(c2)[0].headers['x-wizard-grant'], undefined)
+  } finally { await u.close(); await new Promise((r) => h2.close(r)) }
+  // A Tinfoil app too old to answer one-off calls (contract /1): the plain private reason, no cloud call.
+  const cloud = await fakeApp('claude', good('claude-haiku-4-5'))
+  const old = await fakeApp('tinfoil', good('deepseek-v4-1-flash'), { contract: 'wizard.ai-connection/1' })
+  const o = await boot([cloud, old], { primary: 'custom:wizard-tinfoil' })
+  try {
+    const r = await post(o.port, ok)
+    assert.equal(r.status, 503)
+    const body = JSON.parse(r.text)
+    assert.equal(body.error, 'lookup_private_primary')
+    assert.match(body.detail, /Tinfoil cannot answer one-off questions yet\. Nothing was sent to a cloud model/)
+    assert.equal(inferCalls(cloud).length + inferCalls(old).length, 0)
+  } finally { await o.close() }
 })
 
 test('Retry re-reads the routes: a subscription signed in after a failure answers the next request', async () => {
@@ -196,7 +256,7 @@ test('no usable route: plain reasons that differ from bad input and private refu
     assert.equal(r.status, 503)
     const body = JSON.parse(r.text)
     assert.equal(body.error, 'lookup_no_provider')
-    assert.match(body.detail, /needs a connected Claude or ChatGPT subscription/)
+    assert.match(body.detail, /needs a connected Claude, ChatGPT or Tinfoil subscription/)
   } finally { await none.close() }
   // Every connected route fails.
   const claude = await fakeApp('claude', (_c, res) => { res.writeHead(502, { 'Content-Type': 'application/json' }); res.end('{"type":"error","code":"unreachable","message":"secret upstream detail"}') })

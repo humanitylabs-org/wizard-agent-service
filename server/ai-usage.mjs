@@ -588,7 +588,8 @@ const PRIVATE_PRIMARIES = new Set(['tinfoil', 'local'])
 export function connectionProviderOf(slug) {
   const value = trimmed(slug).toLowerCase().replace(/^custom:/u, '')
   if (!value) return ''
-  if (value === 'anthropic' || CLAUDE_PROVIDERS.has(value)) return 'claude'
+  // The Claude agent provider (agents.mjs CLAUDE_AGENT_PROVIDER, claude-subscription-directsdk-experimental) is Claude too.
+  if (value === 'anthropic' || CLAUDE_PROVIDERS.has(value) || value.startsWith('claude-subscription')) return 'claude'
   if (CODEX_PROVIDERS.has(value) || value === 'openai') return 'chatgpt'
   if (value.includes('tinfoil')) return 'tinfoil'
   return value
@@ -598,7 +599,8 @@ export function connectionProviderOf(slug) {
  * Where a one-shot, stateless model call can go right now (AI Look up, issue 885): every running, connected
  * ai-connection app's fast-tier model, reached at its own `POST /api/infer` (the connection app contract the
  * Connection Router uses: no agent, memory, persona or tools). The owner's primary provider (`primary`, a Hermes
- * provider slug) comes first. A private primary (Tinfoil, local) never falls back to a cloud provider.
+ * provider slug) comes first. A private primary (Tinfoil, local) never falls back to a cloud provider: it uses only its own
+ * app's fast model (Tinfoil's /api/infer, wizard-tinfoil 0.3.23+).
  * Returns { routes: [{provider, name, url, model}], skipped: [{provider, name, code}], primary, privatePrimary }.
  */
 export async function fastModelRoutes(appsJsonPath, { primary = '', address = 'local', fetchImpl = fetch, timeoutMs = 2_000 } = {}) {
@@ -627,7 +629,8 @@ export async function fastModelRoutes(appsJsonPath, { primary = '', address = 'l
     const fast = arrayOf(payload.models).find((model) => model?.tier === 'fast' && typeof model.id === 'string' && CONNECTION_MODEL_ID.test(model.id)
       && (!Array.isArray(model.abilities) || model.abilities.includes('text')))
     if (!fast) return skip('no_fast_model')
-    routes.push({ provider: app.provider, name: app.name, url: app.url.replace(/\/api\/connection$/u, '/api/infer'), model: fast.id })
+    routes.push({ provider: app.provider, appId: app.appId, name: app.name, url: app.url.replace(/\/api\/connection$/u, '/api/infer'), model: fast.id,
+      ...(PRIVATE_PRIMARIES.has(app.provider) ? { private: true } : {}) })
   })
   return { routes, skipped, primary: first, privatePrimary }
 }

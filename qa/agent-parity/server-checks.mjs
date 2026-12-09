@@ -4537,6 +4537,43 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
       const refused = await ask({ session: 'incog_parity' })
       assert.equal(refused.status, 403)
       assert.equal(calls.length, before, `${s.kind}: incognito reads no app`)
+      // A Tinfoil primary (issue 885): Tinfoil's fast private model answers, with the gateway's grant key for that app
+      // (Tinfoil's /api/infer requires it); when Tinfoil fails, nothing goes to the connected cloud subscription.
+      const grant = 'p'.repeat(64)
+      let tinfoilUp = true
+      const tinfoilCalls = []
+      const tinfoil = createServer((req, res) => {
+        let raw = ''
+        req.on('data', chunk => { raw += chunk })
+        req.on('end', () => {
+          tinfoilCalls.push({ path: req.url, grant: req.headers['x-wizard-grant'], body: raw ? JSON.parse(raw) : null })
+          res.writeHead(req.url === '/api/connection' ? 200 : req.headers['x-wizard-grant'] !== grant ? 403 : tinfoilUp ? 200 : 502,
+            { 'Content-Type': req.url === '/api/infer' && tinfoilUp ? 'text/event-stream' : 'application/json' })
+          if (req.url === '/api/connection') return res.end(JSON.stringify({ contract: 'wizard.ai-connection/2', provider: 'tinfoil', status: 'connected', models: [{ id: 'deepseek-v4-1-flash', label: 'deepseek-v4-1-flash', tier: 'fast', abilities: ['text', 'streaming'] }] }))
+          if (req.headers['x-wizard-grant'] !== grant || !tinfoilUp) return res.end('{"type":"error","code":"provider_error"}')
+          res.write(`event: delta\ndata: ${JSON.stringify({ type: 'delta', text: 'A synthetic term explained privately in one plain parity sentence.' })}\n\n`)
+          res.end(`event: done\ndata: ${JSON.stringify({ type: 'done', model: 'deepseek-v4-1-flash' })}\n\n`)
+        })
+      })
+      await new Promise(resolve => tinfoil.listen(0, '127.0.0.1', resolve))
+      try {
+        registry.apps.push({ id: 'wizard-tinfoil', name: 'Tinfoil', status: 'running', provides: ['ai-connection', 'tinfoil-api-key', 'private-inference'], view: { local: `http://127.0.0.1:${tinfoil.address().port}/` } })
+        writeFileSync(appsPath, JSON.stringify(registry))
+        mkdirSync(join(s.root, 'os', 'grants'), { recursive: true })
+        writeFileSync(join(s.root, 'os', 'grants', 'agent-service.json'), JSON.stringify({ outgoing: { 'wizard-tinfoil': grant } }), { mode: 0o600 })
+        s.setMainProvider('custom:wizard-tinfoil')
+        const cloudBefore = calls.filter(call => call.path === '/api/infer').length
+        const privately = await ask({})
+        assert.equal(privately.status, 200, `${s.kind}: Tinfoil primary answered`)
+        const answer = (await privately.text()).trim().split('\n').map(line => JSON.parse(line)).at(-1)
+        assert.deepEqual([answer.type, answer.model, answer.provider], ['done', 'deepseek-v4-1-flash', 'tinfoil'], `${s.kind}: Tinfoil's fast model answered`)
+        assert.deepEqual(tinfoilCalls.filter(call => call.path === '/api/infer').map(call => call.grant), [grant], `${s.kind}: one infer call with the gateway's grant`)
+        tinfoilUp = false
+        const down = await ask({})
+        assert.equal(down.status, 503, `${s.kind}: Tinfoil down`)
+        assert.match((await down.json()).detail, /private subscription: Tinfoil failed\. Nothing was sent to a cloud model/)
+        assert.equal(calls.filter(call => call.path === '/api/infer').length, cloudBefore, `${s.kind}: no cloud fallback for a Tinfoil primary`)
+      } finally { s.setMainProvider('anthropic'); await new Promise(resolve => tinfoil.close(resolve)) }
     } finally { await new Promise(resolve => app.close(resolve)) }
   },
   // Issue 882: a main-chat run completed with its reply saved in the Wizard queue while Hermes wrote the transcript
