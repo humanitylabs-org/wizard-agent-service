@@ -68,6 +68,8 @@ const featureScenes = {
     return scene(kind, ({ root }) => ({ agentInboxStatePath: join(root, 'agent-inbox.json'), pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false, fetchImpl }))
       .then(s => Object.assign(s, { flakyListing: flaky }))
   },
+  // Issue 892: WIZARD_AGENT_BRIDGE=gateway, the app gateway for container agents only (the main agent has none).
+  'catch-up-no-gateway': kind => scene(kind, ({ root }) => ({ agentInboxStatePath: join(root, 'agent-inbox.json'), pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false, agentBridge: 'gateway', bridgeWriteSkills: false })),
   'agent-inbox-move': kind => scene(kind, ({ root }) => ({ agentInboxStatePath: join(root, 'agent-inbox.json') })),
   'tap-replies-not-urgent': kind => scene(kind, ({ root }) => ({ agentInboxStatePath: join(root, 'agent-inbox.json') })),
   'private-routing': kind => scene(kind, ({ root }) => ({ agentInboxStatePath: join(root, 'agent-inbox.json') })),

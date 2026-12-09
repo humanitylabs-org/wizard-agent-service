@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { AgentInboxStore } from '../server/agent-inbox.mjs'
-import { BASELINE_PROMPT, CATCH_UP_TOOL, CLEAR_BUTTONS, createCatchUp, isCatchUpPhrase, lastTurns, startsCatchUp } from '../server/catch-up.mjs'
+import { BASELINE_PROMPT, CATCH_UP_TOOL, CHATS_ONLY_PROMPT, CLEAR_BUTTONS, createCatchUp, isCatchUpPhrase, lastTurns, startsCatchUp } from '../server/catch-up.mjs'
 import { actionGroups } from '../server/reply-actions.mjs'
 import { routeUtterance } from '../server/voice-router.mjs'
 
@@ -14,7 +14,7 @@ beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'wizard-catch-up-case-')); 
 afterEach(() => rmSync(root, { recursive: true, force: true }))
 
 const status = (state: string, ask: string) => `[WIZARD_STATUS_V1]${JSON.stringify({ state, ask })}[/WIZARD_STATUS_V1]`
-function box({ chats = [] as any[], inboxOn = true } = {}) {
+function box({ chats = [] as any[], inboxOn = true, appTools = undefined as boolean | undefined } = {}) {
   const inbox = new AgentInboxStore(join(root, 'agent-inbox.json'), { now: () => clock })
   const archived: string[] = []
   const pages = new Map<string, any[]>()
@@ -31,6 +31,7 @@ function box({ chats = [] as any[], inboxOn = true } = {}) {
     readTurns: async (id: string) => ({ data: pages.get(id) ?? [] }),
     archiveChat: async (id: string) => { archived.push(id) },
     log: () => {},
+    ...(appTools === undefined ? {} : { appTools }),
   })
   const record = (kind: string, title: string, extra: any = {}) => {
     const { record } = inbox.capture({ thread_id: `wizard_bg_${title.replace(/\W+/gu, '_')}`, title, ask: `${title} ask`, kind, ...extra })
@@ -240,5 +241,41 @@ describe('an abandoned catch-up (issue 889)', () => {
     // The next catch-up still shows both, and the chat.
     const next = await b.catchUp.compose({ threadId: 'wizard_cu2' })
     for (const id of [done, confirm, 'wizard_a']) expect(next.note).toContain(`id ${id}`)
+  })
+})
+
+// Issue 892: a main agent with no `wizard` gateway (WIZARD_AGENT_BRIDGE=gateway or off) has no app tools and no
+// wizard_catch_up, so its catch-up must not send it looking for them.
+describe('catch-up without app tools (issue 892)', () => {
+  const APP_STEP = 'Then list my installed apps'
+  it('leaves out the app step and the wizard_catch_up calls, and says once that there are none', async () => {
+    const now = clock / 1000
+    const b = box({ chats: [{ id: 'wizard_a', at: now - 300, title: 'Weekend plan', ask: 'Pick Saturday or Sunday' }], appTools: false })
+    const out = await b.catchUp.compose({ threadId: 'wizard_cu' })
+    expect(out.note).toContain(CHATS_ONLY_PROMPT)
+    expect(out.note).not.toContain(APP_STEP)
+    expect(out.note).not.toContain('call wizard_catch_up')
+    expect(out.note).toContain('Do not look for those tools and do not tell the owner they are missing.')
+    expect(out.note).toContain(CLEAR_BUTTONS)
+    expect(out.note).toContain('id wizard_a | "Weekend plan" | waiting on the owner: Pick Saturday or Sunday')
+    clock += 60_000
+    const again = await b.catchUp.compose({ threadId: 'wizard_cu2' })
+    expect(again.nothing_new).toBe(true)
+    expect(again.note).not.toContain('Check the apps')
+    expect(again.note).toContain('Answer only: "Nothing new since your last catch-up."')
+  })
+  it('keeps the note exactly as before when the agent has app tools (the default)', async () => {
+    const now = clock / 1000
+    const chats = [{ id: 'wizard_a', at: now - 300 }]
+    const plain = await box({ chats }).catchUp.compose({ threadId: 'wizard_cu' })
+    rmSync(join(root, 'catch-up.json'), { force: true })
+    const on = await box({ chats, appTools: true }).catchUp.compose({ threadId: 'wizard_cu' })
+    expect(on.note.replace(/catchup_\w+/gu, '')).toBe(plain.note.replace(/catchup_\w+/gu, ''))
+    expect(on.note).toContain(BASELINE_PROMPT)
+    expect(on.note).toContain(APP_STEP)
+    expect(on.note).toContain('call wizard_catch_up {"action":"clear"}')
+    expect(on.note).not.toContain('Do not look for those tools')
+    expect(BASELINE_PROMPT.replace(CHATS_ONLY_PROMPT, '')).toBe(BASELINE_PROMPT) // the two differ only by the app step
+    expect(CHATS_ONLY_PROMPT.length).toBeLessThan(BASELINE_PROMPT.length)
   })
 })

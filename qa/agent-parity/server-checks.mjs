@@ -4653,6 +4653,35 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     assert.ok(note.includes(`id ${id} | "Synthetic answered chat"`), 'main: the answered chat is listed')
     assert.equal(s.flakyListing.listings, 2, 'main: one shared listing, retried once')
   },
+  // Issue 892: on a gateway-only box (WIZARD_AGENT_BRIDGE=gateway) the main agent has no app tools and no
+  // wizard_catch_up, so its catch-up has no app step and no tool calls, and says so once. Routed kinds: no catch-up.
+  'catch-up-no-gateway': async s => {
+    const id = 'wizard_parity_892_answered', thread = 'wizard_parity_892_catchup', t = Date.now() / 1000 - 3600
+    await s.request('/api/sessions', post({ id, source: 'wizard-mobile' }))
+    Object.assign(s.sessions.get(id), { hidden: false, title: 'Synthetic answered chat', updated_at: t + 1 })
+    s.sessions.get(id).messages = [{ role: 'user', content: 'Synthetic task', timestamp: t }, { role: 'assistant', content: 'Synthetic answer', timestamp: t + 1, finish_reason: 'stop' }]
+    await s.request('/api/sessions', post({ id: thread, source: 'wizard-mobile' }))
+    const before = s.seen.length
+    const admitted = await s.request('/v1/runs', post({ session_id: thread, input: 'catch me up' }))
+    assert.equal(admitted.status, 202, `${s.kind}: admitted`)
+    const runId = (await admitted.json()).run_id
+    let run
+    for (let n = 0; n < 200 && !run; n++) {
+      run = s.seen.slice(before).filter(r => r.method === 'POST' && r.path.endsWith('/v1/runs') && r.body?.session_id === thread).at(-1)
+      if (!run) { await s.request(`/v1/runs/${runId}`); await new Promise(r => setTimeout(r, 50)) }
+    }
+    assert.ok(run, `${s.kind}: the turn reaches the agent`)
+    const note = String(run.body.instructions || '')
+    if (s.kind !== 'main') {
+      assert.ok(!note.includes('End step one with this one button row'), `${s.kind}: a routed agent never runs the catch-up`)
+      return
+    }
+    assert.ok(note.includes('End step one with this one button row'), 'main: the run carries the catch-up')
+    assert.ok(note.includes(`id ${id} | "Synthetic answered chat"`), 'main: the answered chat is listed')
+    assert.ok(!note.includes('list my installed apps') && !note.includes('Check the apps'), 'main: no app step without app tools')
+    assert.ok(!note.includes('call wizard_catch_up'), 'main: no wizard_catch_up call without the gateway')
+    assert.ok(note.includes('Do not look for those tools and do not tell the owner they are missing.'), 'main: says once there are none')
+  },
   // Issue 890: Hermes 0.22.7 stores the owner's follow-ups admitted through /v1/runs as internal_notification with a
   // submission_id. On main the list's request clock and preview follow the newest of them (a gateway wake with the
   // same kind and no submission_id stays machinery). Routed kinds list their stock Hermes rows, unchanged.

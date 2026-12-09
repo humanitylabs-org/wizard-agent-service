@@ -81,16 +81,21 @@ const MAX_CLEARED = 2000
 export const CLEAR_GROUP = 'Clear all'
 export const CLEAR_BUTTONS = `[WIZARD_BUTTONS_V1]${JSON.stringify({ group: CLEAR_GROUP, buttons: [{ id: 'clear', label: 'Clear all' }, { id: 'keep', label: 'Keep some' }] })}[/WIZARD_BUTTONS_V1]`
 
+// Issue 892: the prompt's app step. A main agent with no `wizard` gateway (Agent Service WIZARD_AGENT_BRIDGE=gateway or
+// off) has no app tools, so its catch-up leaves this step out instead of sending it looking for tools that aren't there.
+const APP_STEP = ' Then list my installed apps and, for each one that has tools for reading my data, check whether anything there is waiting on me: messages or drafts to send, mail that needs an answer, tasks or items that name me, bills, offers or deadlines coming up. Skip apps with nothing for me without mentioning them.'
 // Miguel's prompt (the issue's baseline; James, 26 Nov: "could be our baseline and you would just be adding the agent
 // inbox to it"), verbatim except where issue 812 swapped the typed answers for buttons.
 export const BASELINE_PROMPT = [
-  'Catch me up. First, look at my recent Wizard chats (last 7 days, not archived) and keep the ones whose last reply is waiting on me or finished but not archived; read each one\'s last reply and my last message before describing it. Then list my installed apps and, for each one that has tools for reading my data, check whether anything there is waiting on me: messages or drafts to send, mail that needs an answer, tasks or items that name me, bills, offers or deadlines coming up. Skip apps with nothing for me without mentioning them. Check the source before calling anything open or stuck, and never describe something you haven\'t read.',
+  `Catch me up. First, look at my recent Wizard chats (last 7 days, not archived) and keep the ones whose last reply is waiting on me or finished but not archived; read each one's last reply and my last message before describing it.${APP_STEP} Check the source before calling anything open or stuck, and never describe something you haven't read.`,
   'Answer in two steps, phone-friendly, no tables or headings, only bold app names and numbered lines, as short as possible.',
   'Step one: one "Clear all" list of things that need nothing from me (finished chats to archive, chatter or promos to mark read, obvious approvals), numbered continuously across apps, bulk items as one count line. Videos and links people sent me go on a separate "to watch" line and stay unread.',
   `End step one with this one button row on its own line, directly under the Clear all list, and nothing after it (never ask me to reply or type "clear"):\n${CLEAR_BUTTONS}`,
   'Step two, after I answer: the needs-you items in batches of up to 3, one app at a time. Each is one numbered line with a bold short name, two sentences of real context, and a yes/no question with your pick in italics, then directly under it one button row whose group is that short name: your pick first, the other answer, and "Not now" (for example [WIZARD_BUTTONS_V1]{"group":"Sam\'s invoice","buttons":[{"id":"pay","label":"Pay it"},{"id":"skip","label":"Don\'t pay"},{"id":"later","label":"Not now"}]}[/WIZARD_BUTTONS_V1]).',
   'Act only on what I say yes to, then show the next batch. Never send, archive, pay or reply without my yes.',
 ].join('\n')
+/** Issue 892: the same prompt for a main agent without app tools: no app step. */
+export const CHATS_ONLY_PROMPT = BASELINE_PROMPT.replace(APP_STEP, '')
 
 // "catch me up" said or typed on its own: an optional greeting or "please" around it, punctuation, any case.
 const PHRASE = /^\s*(?:(?:hey|hi|ok(?:ay)?)[\s,]+)?(?:wizard[\s,]+)?(?:(?:please|can you|could you|would you)\s+)?catch\s+me\s+up(?:[\s,]+(?:please|wizard))*[\s.!?]*$/iu
@@ -219,7 +224,7 @@ function emptyState() { return { schema: 1, last: null, history: [], shown_recor
  * Issue 891 (`readListing()` given): one chat listing per catch-up, read with a retry (readListingWithRetry), shared
  * by both reads: `readChats(listing)` and `readSent(listing)` get `listing()`, which resolves to its rows.
  */
-export function createCatchUp({ statePath = '', now = Date.now, inbox = null, readChats, readTurns, archiveChat, skipThreads = () => [], sentOn = () => false, readSent = async () => [], readSession = async () => null, readListing = null, sleep = undefined, readBudgetMs = READ_BUDGET_MS, clock = () => performance.now(), log = line => console.warn(`[catch-up] ${line}`) } = {}) {
+export function createCatchUp({ statePath = '', now = Date.now, inbox = null, readChats, readTurns, archiveChat, skipThreads = () => [], sentOn = () => false, readSent = async () => [], readSession = async () => null, readListing = null, sleep = undefined, readBudgetMs = READ_BUDGET_MS, clock = () => performance.now(), appTools = true, log = line => console.warn(`[catch-up] ${line}`) } = {}) {
   let state = emptyState()
   if (statePath && existsSync(statePath)) {
     try {
@@ -385,7 +390,7 @@ export function createCatchUp({ statePath = '', now = Date.now, inbox = null, re
     state.history = [{ id, at: t, thread_id: threadId, chats: shownChats.length, records: Object.keys(marked).length, nothing_new: nothingNew }, ...(state.history || [])].slice(0, MAX_HISTORY)
     save()
     const note = catchUpNote({ prev, t, nothingNew, shownChats, chatMore: newChats.length - shownChats.length, oldChats: oldChats.length, chatsFailed: listed.failed,
-      waiting, waitingMore, finished, finishedMore, running: recs.running, inboxOn: Boolean(inbox), deferred: state.deferred.items, sent })
+      waiting, waitingMore, finished, finishedMore, running: recs.running, inboxOn: Boolean(inbox), deferred: state.deferred.items, sent, appTools })
     return { id, note, nothing_new: nothingNew, chats: shownChats.map(c => c.id), records: Object.keys(marked), ...(sent ? { sent: sent.list.map(c => c.id) } : {}) }
   }
 
@@ -543,13 +548,23 @@ function sentLines(sent) {
   return out
 }
 
+// Issue 892: the lines a main agent without the `wizard` gateway gets instead of the app step and the wizard_catch_up calls.
+const NO_TOOLS_LINE = 'This Wizard gives you no app tools and no wizard_catch_up tool (its app gateway serves container agents only): the catch-up is the chats and agent inbox below. Do not look for those tools and do not tell the owner they are missing.'
+const NO_TOOLS_ACTING = 'Acting on his answer (his taps arrive as one message with lines like "Tapped Clear all · Clear all"; a tap is his answer, and typed answers still count):'
+  + `\n- "Tapped Clear all · ${CLEAR_GROUP}" (or he types "clear"): say in one line that he can archive those chats from his chat list, then show step two.`
+  + `\n- "Tapped Keep some · ${CLEAR_GROUP}": ask in one line which ones he wants to keep, then show step two.`
+  + '\n- Step two: act on each tapped answer as his yes or no to that item; "Not now" skips it.'
+  + '\nNever send, archive, pay or reply without his yes.'
+
 /** The run note for one catch-up turn: Miguel's prompt, then the data the Service read for it. */
-export function catchUpNote({ prev, t, nothingNew, shownChats, chatMore, oldChats, chatsFailed, waiting, waitingMore, finished, finishedMore, running, inboxOn, deferred, sent = null }) {
-  const out = ['Catch me up (built into WizardOS): the owner asked for a catch-up. Follow this prompt exactly; the Wizard Agent Service has already read his chats and agent inbox for you below.', '', BASELINE_PROMPT, '']
+export function catchUpNote({ prev, t, nothingNew, shownChats, chatMore, oldChats, chatsFailed, waiting, waitingMore, finished, finishedMore, running, inboxOn, deferred, sent = null, appTools = true }) {
+  const out = ['Catch me up (built into WizardOS): the owner asked for a catch-up. Follow this prompt exactly; the Wizard Agent Service has already read his chats and agent inbox for you below.', '', appTools ? BASELINE_PROMPT : CHATS_ONLY_PROMPT, '']
+  // Issue 892: no `wizard` gateway for this agent, so no app tools and no wizard_catch_up: say so once, so it doesn't hunt.
+  if (!appTools) out.push(NO_TOOLS_LINE, '')
   out.push(prev ? `Last catch-up: ${ago(prev.at, t)}. Only what is new since then is listed below.` : 'This is the first catch-up.')
   if (nothingNew) {
     out.push('Nothing new since the last catch-up: no chat got a new reply and nothing new reached the agent inbox.')
-    out.push(`Check the apps as the prompt says. If they have nothing new either, answer only: "Nothing new since your last catch-up."${oldChats ? ` You may add one line: "${oldChats} chat${oldChats === 1 ? '' : 's'} from it still open."` : ''}${sent?.list.length ? ` Then the one Clear all line for the finished chats in Sent below, and under it the Clear all button row:\n${CLEAR_BUTTONS}\n` : ''} Do not repeat the earlier catch-up.`)
+    out.push(`${appTools ? 'Check the apps as the prompt says. If they have nothing new either, answer' : 'Answer'} only: "Nothing new since your last catch-up."${oldChats ? ` You may add one line: "${oldChats} chat${oldChats === 1 ? '' : 's'} from it still open."` : ''}${sent?.list.length ? ` Then the one Clear all line for the finished chats in Sent below, and under it the Clear all button row:\n${CLEAR_BUTTONS}\n` : ''} Do not repeat the earlier catch-up.`)
   }
   out.push('', 'Wizard chats (already read for you: the owner\'s last message and the last reply; id is for wizard_catch_up):')
   if (chatsFailed) out.push('- The chat list could not be read right now. Say so in one line; do not guess.')
@@ -576,6 +591,10 @@ export function catchUpNote({ prev, t, nothingNew, shownChats, chatMore, oldChat
   }
   if (sent) out.push('', ...sentLines(sent))
   if (deferred?.length) out.push('', `The owner said not now to these; skip them: ${deferred.map(item => `"${item.label}"`).join(', ')}.`)
+  if (!appTools) {
+    out.push('', NO_TOOLS_ACTING)
+    return out.join('\n')
+  }
   const sentClear = sent?.list.length ? ', plus "sent": true when the Sent line is cleared (with "keep": [chat ids] for the Sent chats he kept)' : ''
   out.push('', 'Acting on his answer (his taps arrive as one message with lines like "Tapped Clear all · Clear all"; a tap is his answer, and typed answers still count):'
     + `\n- "Tapped Clear all · ${CLEAR_GROUP}" (or he types "clear"): call wizard_catch_up {"action":"clear"} with the chat ids and record ids of every Clear all item${sentClear}, then show step two.`

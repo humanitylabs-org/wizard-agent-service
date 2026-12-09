@@ -152,6 +152,14 @@ def _follow_up_request(args: dict, *, session_id: str = "", **_kwargs):
 
 
 def _section(_session_info) -> str:
+    # Issue 892: the kernel and the pointer skills send the agent to the `wizard` MCP server's app tools. A Hermes
+    # without that server (a box whose Agent Service runs WIZARD_AGENT_BRIDGE=gateway or off) has none of them, so
+    # it gets neither, or it hunts for the tools and tells the owner they "didn't load".
+    try:
+        if not _capability_guard._gateway_url():
+            return ""
+    except Exception:  # noqa: BLE001 - no readable config: no gateway
+        return ""
     try:
         _kernel.refresh_pointer_skills()
     except Exception:  # noqa: BLE001 - pointer skills are best effort
