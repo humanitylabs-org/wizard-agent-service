@@ -320,3 +320,46 @@ for (const kind of kinds) test(`issue 525: a later fyi keeps the pending check a
     assert.ok(owner.wizard_attention.items.some(item => item.id === 'music-back-search-bug' && item.state === 'needs_you'))
   } finally { await s.close() }
 })
+
+// Issue 888: James's Daily chat, 9 Dec. An fyi that still lists an item as needs_you showed the
+// older reply's whole ask sentence as its banner, not the open item's own ask.
+const staleAsk = { state: 'needs_you', ask: 'OLD ASK TEXT', items: [{ id: 'a', title: 'Mac test plan', state: 'running' }, { id: 'b', title: 'App list fix', state: 'needs_you' }] }
+const deployFyi = { state: 'fyi', ask: 'nothing needed', items: [{ id: 'a', title: 'Mac test plan', state: 'done' }, { id: 'b', title: 'App list fix', state: 'needs_you', ask: 'Reply deploy or no' }] }
+test('issue 888: an fyi re-listing an open item shows that item\'s ask, never the older reply\'s ask', () => {
+  for (const lastUserAt of [200, 50]) {
+    const decision = resolveThreadSection({ lastUserAt, replies: [{ timestamp: 100, status: staleAsk }, { timestamp: 300, status: deployFyi }] })
+    assert.equal(decision.section, 'Ready', `lastUserAt ${lastUserAt}`)
+    assert.equal(decision.attention.state, 'needs_you')
+    assert.equal(decision.attention.ask, 'Reply deploy or no', `lastUserAt ${lastUserAt}`)
+    assert.deepEqual(decision.attention.items, [deployFyi.items[1]])
+  }
+  // The newer item gives no ask of its own: the earlier item's ask, then its title, never the old sentence.
+  const bare = { ...deployFyi, items: [{ id: 'a', state: 'done' }, { id: 'b', state: 'needs_you', title: 'Deploy the app list fix' }] }
+  assert.equal(resolveThreadSection({ lastUserAt: 200, replies: [{ timestamp: 100, status: staleAsk }, { timestamp: 300, status: bare }] }).attention.ask, 'Deploy the app list fix')
+  const earlierAsk = { ...staleAsk, items: [staleAsk.items[0], { id: 'b', state: 'needs_you', ask: 'Reply deploy for the app list fix' }] }
+  const untitled = { ...bare, items: [bare.items[0], { id: 'b', state: 'needs_you' }] }
+  assert.equal(resolveThreadSection({ lastUserAt: 50, replies: [{ timestamp: 100, status: earlierAsk }, { timestamp: 300, status: untitled }] }).attention.ask, 'Reply deploy for the app list fix')
+  // An fyi silent about the items still keeps the pending ask whole (issue 525).
+  assert.deepEqual(resolveThreadSection({ lastUserAt: 50, replies: [{ timestamp: 100, status: staleAsk }, { timestamp: 300, status: { state: 'fyi', ask: 'Still working' } }] }).attention, staleAsk)
+})
+
+for (const kind of kinds) test(`issue 888: an fyi's banner shows its open item's ask through ${kind} HTTP`, async () => {
+  const s = await scene(kind, {})
+  const now = Date.now() / 1000
+  const marked = (status, at) => ({ role: 'assistant', timestamp: at, content: `Reply\n[WIZARD_STATUS_V1]${JSON.stringify(status)}[/WIZARD_STATUS_V1]` })
+  const threads = {
+    wizard_888_owner: [{ role: 'user', content: 'Plan the Mac tests', timestamp: now - 400 }, marked(staleAsk, now - 300),
+      { role: 'user', content: 'Adopt the Mac test plan', timestamp: now - 200 }, marked(deployFyi, now - 100)],
+    wizard_888_plain: [{ role: 'user', content: 'Plan the Mac tests', timestamp: now - 400 }, marked(staleAsk, now - 300), marked(deployFyi, now - 100)],
+  }
+  for (const [id, messages] of Object.entries(threads)) s.sessions.set(id, { id, source: 'wizard-mobile', title: 'Daily', created_at: now - 500, messages })
+  try {
+    const response = await s.request('/api/sessions?limit=100')
+    assert.equal(response.status, 200)
+    const rows = (await response.json()).data
+    for (const id of Object.keys(threads)) {
+      const row = rows.find(r => r.id === id)
+      assert.equal(row.wizard_attention?.ask, 'Reply deploy or no', `${kind} ${id}: ${JSON.stringify(row.wizard_attention)}`)
+    }
+  } finally { await s.close() }
+})

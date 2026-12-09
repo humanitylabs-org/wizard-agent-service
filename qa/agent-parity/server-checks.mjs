@@ -4380,6 +4380,14 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
       if (state === 'needs_you') assert.equal(item.attention.ask, 'Choose a synthetic option')
       assert.ok(!JSON.stringify(item).includes('[WIZARD_STATUS_V1]'))
     }
+    // Issue 888: an fyi that still lists an item as needs_you shows that item's own ask, not the older reply's sentence.
+    const items = (phase, ask) => [{ id: 'parity-a', title: 'Synthetic plan', state: phase === 'needs_you' ? 'running' : 'done' }, { id: 'parity-b', title: 'Synthetic deploy', state: 'needs_you', ...(ask ? { ask } : {}) }]
+    for (const [state, ask, list] of [['needs_you', 'Old synthetic status sentence', items('needs_you')], ['fyi', 'Nothing needed', items('fyi', 'Reply deploy or no')]]) {
+      row.messages.push({ role: 'assistant', content: `Synthetic answer\n[WIZARD_STATUS_V1] ${JSON.stringify({ state, ask, subject: 'Parity QA', title: 'Parity · Status', items: list })}[/WIZARD_STATUS_V1]`, timestamp: Date.now() / 1000 + row.messages.length })
+    }
+    const r = await s.request('/api/sessions?view=list'); assert.equal(r.status, 200)
+    const item = (await r.json()).data.find(x => x.id === row.id)
+    assert.equal(item?.attention?.ask, 'Reply deploy or no', `${s.kind}: the fyi's open item, never the older ask`)
   },
   // Issue 748: Philosopher never marks a thread needs_you (agent.json status.never, Philosopher by default). The main
   // agent keeps the full contract; a routed agent named Philosopher gets the contract without needs_you and its
