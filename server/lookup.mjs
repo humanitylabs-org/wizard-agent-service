@@ -147,8 +147,10 @@ async function inferOnce(fetchImpl, route, input, signal, onDelta = () => {}) {
       }
     }
   } catch (error) {
-    if (error?.code) throw error
-    throw failed(signal.aborted ? 'timeout' : 'unreachable')
+    // An abort (per-route deadline or a closed client) surfaces as AbortError, whose own `code` is not ours.
+    if (signal.aborted) throw failed('timeout')
+    if (error?.code && WHY[error.code]) throw error
+    throw failed('unreachable')
   } finally { await upstream.body?.cancel?.().catch(() => undefined) }
   throw failed('invalid')
 }

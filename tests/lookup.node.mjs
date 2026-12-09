@@ -208,6 +208,14 @@ test('no usable route: plain reasons that differ from bad input and private refu
     assert.match(body.detail, /Claude did not answer/)
     assert.ok(!r.text.includes('secret upstream detail'))
   } finally { await t.close() }
+  // A route that sends its headers and then hangs is named as too slow.
+  const slow = await fakeApp('claude', async (_c, res) => { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); await new Promise((r) => setTimeout(r, 2500)); res.end() })
+  const s = await boot([slow])
+  try {
+    const r = await post(s.port, ok)
+    assert.equal(r.status, 503)
+    assert.match(JSON.parse(r.text).detail, /Claude took too long/)
+  } finally { await s.close() }
 })
 
 test('bad input is a plain 400 before any inference', async () => {
