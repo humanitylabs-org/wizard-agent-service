@@ -728,15 +728,30 @@ def _claude_open(data, token, seconds):
 _CLAUDE_BLOCKS = {"text", "thinking", "redacted_thinking"}
 
 
+def _close_late(task):
+    with _private_logs():
+        try:
+            if not task.cancelled() and task.exception() is None:  # retrieve, never log an exception
+                task.result()[0].__exit__(None, None, None)
+        except Exception:
+            pass
+
+
 async def _claude_events(data, token, deadline):
     """The Messages stream as delta/done events. The sync SDK stream runs in threads; the deadline bounds the
     whole answer. A tool call, a cut-off answer or a missing usage is never a success."""
     manager = stream = None
     try:
         with _private_logs():
+            opening = asyncio.ensure_future(asyncio.to_thread(_claude_open, data, token,
+                                                              max(1.0, deadline - time.monotonic())))
+        try:
             async with asyncio.timeout_at(deadline):
-                manager, stream = await asyncio.to_thread(_claude_open, data, token,
-                                                          max(1.0, deadline - time.monotonic()))
+                manager, stream = await asyncio.shield(opening)
+        except BaseException:
+            # Cancelling the wait does not stop the worker: close a stream it opens after we gave up.
+            opening.add_done_callback(_close_late)
+            raise
         events = iter(stream)
         content, count = [], 0
         while True:

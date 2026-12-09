@@ -166,6 +166,20 @@ class ClaudeInferTests(unittest.TestCase):
         self.manager.events, self.manager.message = text_events("A "), final("A sign.")
         self.assertEqual(self.frames(self.post().text)[-1][0], "error")
 
+    def test_a_stream_opened_after_the_deadline_is_closed(self):
+        import time as clock
+        config = api._config()
+        config["limits"] = {**config["limits"], "timeout_seconds": 1}
+        self.client.messages.stream.side_effect = lambda **kw: (clock.sleep(1.5), self.manager)[1]
+        with patch.object(api, "_config", return_value=config):
+            response = self.post()
+        self.assertEqual((response.status_code, response.json()["error"]["code"]), (503, "unreachable"))
+        for _ in range(40):
+            if self.manager.exited:
+                break
+            clock.sleep(.05)
+        self.assertTrue(self.manager.exited)
+
     def test_upstream_refusal_maps_to_its_code(self):
         class Upstream(Exception):
             status_code = 401
