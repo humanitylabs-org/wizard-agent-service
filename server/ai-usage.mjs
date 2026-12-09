@@ -616,7 +616,9 @@ export async function fastModelRoutes(appsJsonPath, { primary = '', address = 'l
     const skip = (code) => skipped.push({ provider: app.provider, name: app.name, code })
     if (!payload) return skip(UNREACHABLE)
     const authCode = payload.error && typeof payload.error === 'object' ? payload.error.code : ''
-    if (payload.status !== 'connected' || authCode === SIGNED_OUT || authCode === EXPIRED) return skip(authCode === EXPIRED || payload.status === 'expired' ? EXPIRED : SIGNED_OUT)
+    if (payload.status !== 'connected' || authCode === SIGNED_OUT || authCode === EXPIRED) {
+      return skip(authCode === EXPIRED || payload.status === 'expired' ? EXPIRED : authCode === UNREACHABLE ? UNREACHABLE : SIGNED_OUT)
+    }
     if (payload.contract !== 'wizard.ai-connection/2' || payload.provider !== app.provider) return skip('no_model_route')
     const fast = arrayOf(payload.models).find((model) => model?.tier === 'fast' && typeof model.id === 'string' && CONNECTION_MODEL_ID.test(model.id)
       && (!Array.isArray(model.abilities) || model.abilities.includes('text')))
