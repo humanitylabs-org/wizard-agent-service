@@ -5231,8 +5231,11 @@ function buildWizardServer(options, lifetime) {
     clearTimeout(timer)
     return new Map(out)
   }
-  const catchUpSentThreads = async () => {
-    const listing = await readCanonicalSessionsHttp((path) => hermesJson(path), { limit: 2000, archived: archivedListReader, parents: canonicalSessionParents })
+  // Issue 891: the catch-up's one chat listing (retried in catch-up.mjs on a 5xx; Hermes' own status is kept so a 4xx
+  // is not retried). The chat read and the Sent read both use it.
+  const catchUpListing = () => readCanonicalSessionsHttp((path) => hermesJson(path, {}, true), { limit: 2000, archived: archivedListReader, parents: canonicalSessionParents })
+  const catchUpSentThreads = async (shared) => {
+    const listing = await (shared ? shared() : catchUpListing())
     const listed = new Map(listing.map(row => [String(row.id), row]))
     const queue = inboxQueue(MAIN_AGENT_ID)
     const running = id => { try { return sessionTurnsOf(queue, id).some(turn => turn.terminalAt == null) } catch { return false } }
@@ -5266,7 +5269,8 @@ function buildWizardServer(options, lifetime) {
     now: options.catchUpNow ?? Date.now,
     ...(options.catchUpReadBudgetMs !== undefined ? { readBudgetMs: Number(options.catchUpReadBudgetMs) } : {}),
     inbox: agentInboxOn() ? agentInbox : null,
-    readChats: () => readCanonicalSessionsHttp((path) => hermesJson(path), { limit: 200 }),
+    readListing: catchUpListing,
+    readChats: (listing) => listing ? listing() : catchUpListing(),
     readTurns: (id) => hermesJson(`/api/sessions/${encodeURIComponent(id)}/messages?order=latest&limit=12`),
     // The shell's Archive: Hermes archived (and the snooze cleared), then a saved background result dismissed.
     archiveChat: async (id) => {
@@ -5279,7 +5283,7 @@ function buildWizardServer(options, lifetime) {
     // thread too), with what the shell keys off: archived, snoozed (unless he sent after the snooze), running. On for
     // everyone (the wizard/catch-up-sent switch was removed) wherever the agent inbox keeps the Sent log.
     sentOn: () => agentInboxOn(),
-    readSent: () => catchUpSentThreads(),
+    readSent: (listing) => catchUpSentThreads(listing),
     readSession: async (id) => {
       try { const value = await hermesJson(`/api/sessions/${encodeURIComponent(id)}`); return value?.session ?? (value?.id ? value : null) }
       catch { return null }

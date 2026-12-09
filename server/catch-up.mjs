@@ -30,6 +30,7 @@ import { randomUUID } from 'node:crypto'
 import { atomicStoreWrite } from './thread-reference.mjs'
 import { parseStatus } from './thread-status.mjs'
 import { isSweepPhrase, WAITING_CAP, DONE_CAP } from './agent-sweep.mjs'
+import { retryDelaySeconds } from './hermes-compat.mjs'
 
 export const CATCH_UP_TOOL = 'wizard_catch_up'
 export const CHAT_DAYS = 7
@@ -51,6 +52,27 @@ export const SENT_TITLES = 20
 export const SENT_MAX_READS = 600
 // Issue 889: no catch-up spends longer than this reading Sent; the threads left unread are on its "not checked" line.
 export const READ_BUDGET_MS = 25_000
+// Issue 891: one transient Hermes error on the chat listing (a 503 "Session database unavailable") emptied the
+// catch-up. The listing is tried LISTING_TRIES times, LISTING_BACKOFF_MS apart (longer when Hermes sends Retry-After,
+// up to LISTING_RETRY_AFTER_MAX_MS), before the catch-up says the chat list or Sent can't be read.
+export const LISTING_TRIES = 3
+export const LISTING_BACKOFF_MS = [500, 1000]
+export const LISTING_RETRY_AFTER_MAX_MS = 3000
+/** A Hermes error worth asking again: a 5xx, `session_db_unavailable`, or no answer at all (no HTTP status). */
+export const transientListingError = error => !(Number(error?.status) > 0) || Number(error.status) >= 500 || error?.code === 'session_db_unavailable'
+
+/** `read()` retried on a transient error (see LISTING_TRIES); a 4xx, or the last failure, is thrown. */
+export async function readListingWithRetry(read, { tries = LISTING_TRIES, backoffMs = LISTING_BACKOFF_MS, sleep = ms => new Promise(r => setTimeout(r, ms)), log = () => {} } = {}) {
+  for (let attempt = 1; ; attempt++) {
+    try { return await read() } catch (error) {
+      if (attempt >= tries || !transientListingError(error)) throw error
+      const base = backoffMs[Math.min(attempt - 1, backoffMs.length - 1)] ?? 0
+      const wait = Math.min(LISTING_RETRY_AFTER_MAX_MS, retryDelaySeconds(String(error?.retryAfter ?? ''), base / 1000) * 1000)
+      log(`chat listing failed (${error?.message || error}); trying again in ${Math.round(wait)} ms`)
+      await sleep(wait)
+    }
+  }
+}
 const MAX_CLEARED = 2000
 
 // Issue 812 (James, 3 Dec 2026: "give me buttons for those next time ... Don't make me type the words"): reply buttons
@@ -194,8 +216,10 @@ function emptyState() { return { schema: 1, last: null, history: [], shown_recor
  * listed, archived, hidden, snoozed, working, smart, last, delivery }` (`listed`: inside the chat listing the shell
  * reads; `archived` is only known for those; `smart`: Smart inbox is on, `last` his newest Sent row, `delivery` a
  * scheduled or pinned thread), and `readSession(id)` reads one unlisted thread's Hermes row (null when it is gone).
+ * Issue 891 (`readListing()` given): one chat listing per catch-up, read with a retry (readListingWithRetry), shared
+ * by both reads: `readChats(listing)` and `readSent(listing)` get `listing()`, which resolves to its rows.
  */
-export function createCatchUp({ statePath = '', now = Date.now, inbox = null, readChats, readTurns, archiveChat, skipThreads = () => [], sentOn = () => false, readSent = async () => [], readSession = async () => null, readBudgetMs = READ_BUDGET_MS, clock = () => performance.now(), log = line => console.warn(`[catch-up] ${line}`) } = {}) {
+export function createCatchUp({ statePath = '', now = Date.now, inbox = null, readChats, readTurns, archiveChat, skipThreads = () => [], sentOn = () => false, readSent = async () => [], readSession = async () => null, readListing = null, sleep = undefined, readBudgetMs = READ_BUDGET_MS, clock = () => performance.now(), log = line => console.warn(`[catch-up] ${line}`) } = {}) {
   let state = emptyState()
   if (statePath && existsSync(statePath)) {
     try {
@@ -216,9 +240,9 @@ export function createCatchUp({ statePath = '', now = Date.now, inbox = null, re
 
   /** The chats a catch-up lists: answered (not still with the agent), last 7 days, not archived, not Daily/Alerts,
    *  not the catch-up thread itself, not deferred (unless a newer reply came since). Newest first. */
-  async function chats(threadId, t) {
+  async function chats(threadId, t, listing) {
     let rows = []
-    try { rows = await readChats() } catch (error) { log(`chats unreadable: ${error?.message || error}`); return { list: [], failed: true } }
+    try { rows = await readChats(listing) } catch (error) { log(`chats unreadable: ${error?.message || error}`); return { list: [], failed: true } }
     // Earlier catch-up threads are the catch-up itself, never something it reports.
     const skip = new Set([threadId, ...(state.history || []).map(h => h.thread_id), ...(skipThreads() || [])])
     const cutoff = t / 1000 - CHAT_DAYS * 86400
@@ -250,9 +274,9 @@ export function createCatchUp({ statePath = '', now = Date.now, inbox = null, re
    *  waiting on the owner (his message is the newest, or the last reply needs him or asks for a check), not Daily/Alerts
    *  or a catch-up, not kept or deferred (unless it changed since).
    *  `{ list: [{ id, title, at, listed }], more, failed }`. */
-  async function sentChats(threadId, deadline = Infinity, signal = null) {
+  async function sentChats(threadId, deadline = Infinity, signal = null, listing = undefined) {
     let rows = []
-    try { rows = await readSent() } catch (error) { log(`sent unreadable: ${error?.message || error}`); return { list: [], more: 0, failed: true } }
+    try { rows = await readSent(listing) } catch (error) { log(`sent unreadable: ${error?.message || error}`); return { list: [], more: 0, failed: true } }
     const skip = new Set([threadId, ...(state.history || []).map(h => h.thread_id), ...(skipThreads() || [])])
     const seen = new Set()
     const candidates = (Array.isArray(rows) ? rows : [])
@@ -324,9 +348,12 @@ export function createCatchUp({ statePath = '', now = Date.now, inbox = null, re
     const deadline = clock() + Math.max(0, Number(readBudgetMs) || 0)
     pruneDeferred(t)
     const prev = state.last
-    const listed = await chats(threadId, t)
+    // Issue 891: one listing for this build, read once (with its retries) and shared by the chat and Sent reads.
+    let shared = null
+    const listing = readListing ? () => (shared ??= readListingWithRetry(readListing, { ...(sleep ? { sleep } : {}), log })) : undefined
+    const listed = await chats(threadId, t, listing)
     // Issue 710 (switch on): every finished chat in Sent is on the one Sent count line, not listed on its own.
-    const sent = isOn() ? await sentChats(threadId, deadline, signal) : null
+    const sent = isOn() ? await sentChats(threadId, deadline, signal, listing) : null
     if (sent) { const inSent = new Set(sent.list.map(c => c.id)); listed.list = listed.list.filter(c => !inSent.has(c.id)) }
     const shownBefore = prev?.chats || {}
     const newChats = listed.list.filter(c => !Object.hasOwn(shownBefore, c.id) || c.at > shownBefore[c.id])

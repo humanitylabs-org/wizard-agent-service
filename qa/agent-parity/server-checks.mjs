@@ -4623,6 +4623,36 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
       assert.deepEqual(replies, [], `${s.kind}: routed history unchanged`)
     }
   },
+  // Issue 891: one transient Hermes 503 on the chat listing no longer empties "catch me up" on main: the listing is
+  // retried once (0.5 s later) and the one listing serves both the chat read and the Sent read, so the note lists the
+  // answered chat with no "could not be read" line. Routed agents never run the catch-up, under the same 503 too.
+  'catch-up-listing-retry': async s => {
+    const id = 'wizard_parity_891_answered', thread = 'wizard_parity_891_catchup', t = Date.now() / 1000 - 3600
+    await s.request('/api/sessions', post({ id, source: 'wizard-mobile' }))
+    Object.assign(s.sessions.get(id), { hidden: false, title: 'Synthetic answered chat', updated_at: t + 1 })
+    s.sessions.get(id).messages = [{ role: 'user', content: 'Synthetic task', timestamp: t }, { role: 'assistant', content: 'Synthetic answer', timestamp: t + 1, finish_reason: 'stop' }]
+    await s.request('/api/sessions', post({ id: thread, source: 'wizard-mobile' }))
+    const before = s.seen.length
+    Object.assign(s.flakyListing, { left: 1, listings: 0 })
+    const admitted = await s.request('/v1/runs', post({ session_id: thread, input: 'catch me up' }))
+    assert.equal(admitted.status, 202, `${s.kind}: admitted`)
+    const runId = (await admitted.json()).run_id
+    let run
+    for (let n = 0; n < 200 && !run; n++) {
+      run = s.seen.slice(before).filter(r => r.method === 'POST' && r.path.endsWith('/v1/runs') && r.body?.session_id === thread).at(-1)
+      if (!run) { await s.request(`/v1/runs/${runId}`); await new Promise(r => setTimeout(r, 50)) }
+    }
+    assert.ok(run, `${s.kind}: the turn reaches the agent`)
+    const note = String(run.body.instructions || '')
+    if (s.kind !== 'main') {
+      assert.ok(!note.includes('End step one with this one button row') && !note.includes('could not be read'), `${s.kind}: a routed agent never runs the catch-up`)
+      return
+    }
+    assert.ok(note.includes('End step one with this one button row'), 'main: the run carries the catch-up')
+    assert.ok(!note.includes('could not be read') && !note.includes('could not read his chats'), 'main: no failure line after one 503')
+    assert.ok(note.includes(`id ${id} | "Synthetic answered chat"`), 'main: the answered chat is listed')
+    assert.equal(s.flakyListing.listings, 2, 'main: one shared listing, retried once')
+  },
   // Issue 890: Hermes 0.22.7 stores the owner's follow-ups admitted through /v1/runs as internal_notification with a
   // submission_id. On main the list's request clock and preview follow the newest of them (a gateway wake with the
   // same kind and no submission_id stays machinery). Routed kinds list their stock Hermes rows, unchanged.

@@ -51,6 +51,23 @@ const featureScenes = {
     return { agentInboxStatePath: join(root, 'agent-inbox.json'), pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false,
       agentBridge: true, bridgeWriteSkills: false, mcpToken: 'parity-main-gateway', agentGatewayUrl: 'http://gateway/wizard/mcp' }
   }),
+  // Issue 891: the check arms `s.flakyListing.left` listing pages of Hermes' GET /api/sessions to answer 503 once.
+  'catch-up-listing-retry': kind => {
+    const flaky = { left: 0, listings: 0 }
+    const fetchImpl = async (url, init) => {
+      const u = new URL(String(url))
+      if ((init?.method ?? 'GET') === 'GET' && u.pathname.endsWith('/api/sessions') && u.searchParams.has('offset')) {
+        flaky.listings += 1
+        if (flaky.left > 0) {
+          flaky.left -= 1
+          return new Response(JSON.stringify({ error: { message: 'Session database unavailable', code: 'session_db_unavailable' } }), { status: 503, headers: { 'content-type': 'application/json' } })
+        }
+      }
+      return fetch(url, init)
+    }
+    return scene(kind, ({ root }) => ({ agentInboxStatePath: join(root, 'agent-inbox.json'), pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false, fetchImpl }))
+      .then(s => Object.assign(s, { flakyListing: flaky }))
+  },
   'agent-inbox-move': kind => scene(kind, ({ root }) => ({ agentInboxStatePath: join(root, 'agent-inbox.json') })),
   'tap-replies-not-urgent': kind => scene(kind, ({ root }) => ({ agentInboxStatePath: join(root, 'agent-inbox.json') })),
   'private-routing': kind => scene(kind, ({ root }) => ({ agentInboxStatePath: join(root, 'agent-inbox.json') })),
