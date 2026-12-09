@@ -102,7 +102,8 @@ export function completion(value, term) {
 async function inferOnce(fetchImpl, route, input, signal, onDelta = () => {}) {
   const passage = passageOf(input)
   const ask = `Explain the selected term ${JSON.stringify(input.text)} as used in this passage, compactly.${input.frame ? ` The passage is a chat message in the thread ${JSON.stringify(input.frame)}.` : ''}`
-  const body = { model: route.model, system: SYSTEM, max_tokens: 1024, stream: true,
+  // SSE is the infer contract's default and only mode, so no stream flag is sent.
+  const body = { model: route.model, system: SYSTEM, max_tokens: 1024,
     messages: [{ role: 'user', content: `${ask.slice(0, 400)}\n\nPassage:\n${passage.slice(0, 2400)}` }] }
   const failed = (code) => Object.assign(new Error(code), { code })
   let upstream

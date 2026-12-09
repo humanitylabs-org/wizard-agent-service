@@ -92,10 +92,9 @@ test('the connected subscription\'s fast model answers: deltas then one validate
     assert.equal(events.at(-1).text, ANSWER)
     // The app got the stateless infer contract: its fast-tier model, the fixed prompt, one explicit passage, nothing else.
     const [call] = inferCalls(claude)
-    assert.deepEqual(Object.keys(call.body).sort(), ['max_tokens', 'messages', 'model', 'stream', 'system'])
+    assert.deepEqual(Object.keys(call.body).sort(), ['max_tokens', 'messages', 'model', 'system'])
     assert.equal(call.body.model, 'claude-haiku-4-5')
     assert.equal(call.body.system, SYSTEM)
-    assert.equal(call.body.stream, true)
     assert.equal(call.body.messages.length, 1)
     assert.equal(call.body.messages[0].role, 'user')
     assert.ok(call.body.messages[0].content.includes("The demiurge in Plato's Timaeus is a craftsman god."))

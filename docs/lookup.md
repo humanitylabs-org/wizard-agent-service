@@ -19,7 +19,7 @@ markdown/links/lists, not just the term); `done.model` is the fast model that an
 Routes (read fresh on every request, so Retry re-checks them): every running, connected `ai-connection` app in
 apps.json that serves `wizard.ai-connection/2`, using the first `tier: fast` model of its `/api/connection` catalogue,
 called at its box-only `POST /api/infer` (the Connection Router's stateless contract: `{model, system, messages,
-max_tokens, stream}` → SSE `delta` … `done{model}` / `error{code}`; no Hermes, thread, memory, persona or tools). The
+max_tokens}` → SSE `delta` … `done{model}` / `error{code}`; no Hermes, thread, memory, persona or tools). The
 owner's primary subscription (the main agent's provider in Hermes `GET /api/model/options`) goes first, then the other
 connected subscriptions. A route that is refused, signed out, at its limit, slower than 20 s, answers with another model
 or with an unusable answer is skipped and the next one is tried (30 s in all). A private (Tinfoil) primary never falls
