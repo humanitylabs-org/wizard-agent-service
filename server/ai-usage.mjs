@@ -582,6 +582,8 @@ export async function connectedProviderModels(appsJsonPath, provider, { address 
   return models
 }
 
+const PRIVATE_PRIMARIES = new Set(['tinfoil', 'local'])
+
 /** The connection-app provider a Hermes provider slug belongs to: 'anthropic' -> 'claude', 'openai-codex' -> 'chatgpt'. */
 export function connectionProviderOf(slug) {
   const value = trimmed(slug).toLowerCase().replace(/^custom:/u, '')
@@ -596,8 +598,8 @@ export function connectionProviderOf(slug) {
  * Where a one-shot, stateless model call can go right now (AI Look up, issue 885): every running, connected
  * ai-connection app's fast-tier model, reached at its own `POST /api/infer` (the connection app contract the
  * Connection Router uses: no agent, memory, persona or tools). The owner's primary provider (`primary`, a Hermes
- * provider slug) comes first. A private primary (Tinfoil) never falls back to a cloud provider.
- * Returns { routes: [{provider, name, url, model}], skipped: [{provider, name, code}] }. Read fresh on every call.
+ * provider slug) comes first. A private primary (Tinfoil, local) never falls back to a cloud provider.
+ * Returns { routes: [{provider, name, url, model}], skipped: [{provider, name, code}], primary, privatePrimary }.
  */
 export async function fastModelRoutes(appsJsonPath, { primary = '', address = 'local', fetchImpl = fetch, timeoutMs = 2_000 } = {}) {
   const path = trimmed(appsJsonPath)
@@ -605,7 +607,9 @@ export async function fastModelRoutes(appsJsonPath, { primary = '', address = 'l
   const first = connectionProviderOf(primary)
   let apps = registry ? aiConnectionApps(registry, address === 'internal' ? 'internal' : 'local') : []
   apps = [...apps.filter((app) => app.provider === first), ...apps.filter((app) => app.provider !== first)]
-  if (first === 'tinfoil') apps = apps.filter((app) => app.provider === 'tinfoil')
+  // A private primary (Tinfoil, a local model: private-routing.mjs CONFIDENTIAL) never falls back to a cloud provider.
+  const privatePrimary = PRIVATE_PRIMARIES.has(first)
+  if (privatePrimary) apps = apps.filter((app) => app.provider === first)
   const answers = await Promise.all(apps.map(async (app) => {
     try { return await getJson(fetchImpl, app.url, { Accept: 'application/json' }, timeoutMs, { authFailureExpired: false }) } catch { return null }
   }))
@@ -625,7 +629,7 @@ export async function fastModelRoutes(appsJsonPath, { primary = '', address = 'l
     if (!fast) return skip('no_fast_model')
     routes.push({ provider: app.provider, name: app.name, url: app.url.replace(/\/api\/connection$/u, '/api/infer'), model: fast.id })
   })
-  return { routes, skipped, primary: first }
+  return { routes, skipped, primary: first, privatePrimary }
 }
 
 function connectionLimits(usage) {
