@@ -946,6 +946,23 @@
       "policy_exemptions": []
     },
     {
+      "id": "catch-up-no-gateway",
+      "description": "Issue 892: on a box whose Agent Service runs WIZARD_AGENT_BRIDGE=gateway (the app gateway for container agents only) or off, the main agent has no `wizard` gateway, so no app tools and no wizard_catch_up. Its catch me up note then leaves out the prompt's app step (\"list my installed apps ... check\") and \"Check the apps\", replaces the wizard_catch_up calls with plain lines (archive from the chat list), and says once that those tools are not there, so the agent never reports them missing. With the bridge on the note is byte for byte as before. The wizard-os Hermes plugin's kernel section (and its pointer-skill refresh) is empty when this Hermes has no mcp_servers.wizard url (hermes-plugin/wizard-os/__init__.py _section). Routed agents never run the catch-up, unchanged.",
+      "layer": "server",
+      "how_to_test": "Through each runtime's actual Service HTTP routes with agentBridge 'gateway': on main, \"catch me up\" reaches the agent with the catch-up note listing the answered chat, no app step, no \"call wizard_catch_up\" and the one no-tools line; host-profile, container and restricted turns carry no catch-up. tests/catch-up.test.ts covers appTools false and the unchanged note with appTools on; tests/test_wizard_os_kernel_gate.py covers the plugin section with and without mcp_servers.wizard. Synthetic HTTP fixture evidence, not live box proof.",
+      "source_refs": [
+        "server/catch-up.mjs",
+        "server/service.mjs",
+        "hermes-plugin/wizard-os/__init__.py"
+      ],
+      "reference_tests": [
+        "tests/catch-up.test.ts",
+        "tests/test_wizard_os_kernel_gate.py"
+      ],
+      "fixture": "catch-up-no-gateway",
+      "policy_exemptions": []
+    },
+    {
       "id": "result-reader",
       "description": "Result reader (issue 630, on for everyone with the agent inbox; its switch wizard/result-reader was removed at show-and-tell, an old Look file entry is ignored): when a worker run on a linked inbox record finishes, a fixed stateless reader (server/result-reader.mjs, no memory, no tools) calls ONLY the private fast router (privateRouter endpoint host) at temperature 0 with bounded facts (agent, agent kind, duration, ok/failed/killed, error text, owed background work, the status line as a hint, the last 4,000 characters of the final reply) and the owner's latest 8 corrections (Not urgent / Should have alerted, Open / Send to inbox, attention votes with the newest 3 needed votes always kept, issue 746). Its strict JSON (kind needs_you | result | fyi, urgent, failed, ask capped at 140, options only on needs_you) files the record through the inbox's own mapping (owed work, confirm lines and answered records behave as before); urgent raises the severity to high so the alert gate (rules, examples, 3-a-day cap) decides. The reader wins over the status line; the record keeps classified_by (reader | status_line | fallback), status_line and reader, a disagreement (another kind, or done on a failed run) is counted, GET /wizard/v1/agent-inbox carries reader counts, and a Sent row whose record it filed shows filed_by. One read per finished run however often it is polled. Invalid JSON, an HTTP error or a timeout: filed exactly as today (classified_by status_line, or fallback with no status line), logged. No private router: never called, logged once, records exactly as today.",
       "layer": "server",

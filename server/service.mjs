@@ -5269,6 +5269,9 @@ function buildWizardServer(options, lifetime) {
     now: options.catchUpNow ?? Date.now,
     ...(options.catchUpReadBudgetMs !== undefined ? { readBudgetMs: Number(options.catchUpReadBudgetMs) } : {}),
     inbox: agentInboxOn() ? agentInbox : null,
+    // Issue 892: the main agent reaches app tools and wizard_catch_up only through the main-token gateway, which
+    // WIZARD_AGENT_BRIDGE=gateway (container agents only) and off don't serve.
+    appTools: Boolean(bridge) && !gatewayOnly,
     readListing: catchUpListing,
     readChats: (listing) => listing ? listing() : catchUpListing(),
     readTurns: (id) => hermesJson(`/api/sessions/${encodeURIComponent(id)}/messages?order=latest&limit=12`),
