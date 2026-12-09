@@ -218,6 +218,20 @@ test('no usable route: plain reasons that differ from bad input and private refu
   } finally { await s.close() }
 })
 
+test('when the main agent\'s provider cannot be read, nothing goes to a cloud model (it might be private)', async () => {
+  const claude = await fakeApp('claude', good('claude-haiku-4-5'))
+  // The real route reader (no override) against a Hermes that does not answer.
+  const t = await boot([claude], { options: { lookupRoutes: undefined, upstreamOrigin: 'http://127.0.0.1:9', hermesKey: 'fixture-key-not-a-secret' } })
+  try {
+    const r = await post(t.port, ok)
+    assert.equal(r.status, 503)
+    const body = JSON.parse(r.text)
+    assert.equal(body.error, 'lookup_primary_unknown')
+    assert.match(body.detail, /nothing was sent/)
+    assert.equal(claude.calls.length, 0, 'no connection app was read or called')
+  } finally { await t.close() }
+})
+
 test('bad input is a plain 400 before any inference', async () => {
   const claude = await fakeApp('claude', good('claude-haiku-4-5'))
   const t = await boot([claude])

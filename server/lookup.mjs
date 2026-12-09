@@ -13,7 +13,8 @@
 // so Retry re-checks them. Nothing is persisted or logged.
 //
 // Privacy: text of a private (Tinfoil) agent, an incognito or a hidden thread never leaves for a cloud model: refused
-// with 403 before any route is read. A private (Tinfoil) primary never falls back to a cloud subscription.
+// with 403 before any route is read. A private (Tinfoil) primary never falls back to a cloud subscription, and neither
+// does a primary that cannot be read (the main agent might be private).
 import { StringDecoder } from 'node:string_decoder'
 
 export const LOOKUP_MODEL = 'claude-haiku-4-5'
@@ -29,6 +30,7 @@ export const SYSTEM = 'Explain the selected word or short phrase as it is used i
 const BUSY = 'Look up is busy with other questions. Tap Retry in a moment.'
 const NO_PROVIDER = 'Look up needs a connected Claude or ChatGPT subscription. Connect one in the Claude or ChatGPT app, then tap Retry.'
 const PRIVATE_PRIMARY = 'Your main subscription is private (Tinfoil), and Look up cannot use it yet, so nothing was sent to a cloud model.'
+const PRIMARY_UNKNOWN = 'Look up could not check which subscription your agent uses, so nothing was sent. Tap Retry in a moment.'
 const PER_ROUTE_MS = 20_000
 const MAX_UPSTREAM = 256 * 1024
 // What each connection-app failure code means to the owner (wizard.ai-connection codes plus this module's own).
@@ -226,6 +228,7 @@ export function createLookup({ routes = async () => ({ routes: [], skipped: [] }
       if (response.destroyed || response.writableEnded) return true
       const said = [...new Set(reasons)].slice(0, 4).join('; ')
       if (started) { emit({ type: 'error', status: 503, error: `Look up could not get an answer: ${said}. Tap Retry to try again.` }); response.end(); return true }
+      if (!list.length && found?.primary === 'unknown') { sendJson(response, 503, { error: 'lookup_primary_unknown', detail: PRIMARY_UNKNOWN }); return true }
       if (!list.length && found?.primary === 'tinfoil') { sendJson(response, 503, { error: 'lookup_private_primary', detail: PRIVATE_PRIMARY }); return true }
       if (!list.length && !reasons.length) { sendJson(response, 503, { error: 'lookup_no_provider', detail: NO_PROVIDER }); return true }
       sendJson(response, 503, { error: list.length ? 'lookup_provider_failed' : 'lookup_no_provider',

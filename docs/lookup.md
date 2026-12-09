@@ -23,11 +23,12 @@ max_tokens}` → SSE `delta` … `done{model}` / `error{code}`; no Hermes, threa
 owner's primary subscription (the main agent's provider in Hermes `GET /api/model/options`) goes first, then the other
 connected subscriptions. A route that is refused, signed out, at its limit, slower than 20 s, answers with another model
 or with an unusable answer is skipped and the next one is tried (30 s in all). A private (Tinfoil) primary never falls
-back to a cloud subscription.
+back to a cloud subscription, and when Hermes cannot say which provider the main agent uses (error or 2 s), no route is
+tried at all (`lookup_primary_unknown`).
 
 No usable route: `503` with a plain `detail` naming what is missing, never a secret or the generic "unavailable":
 `lookup_no_provider` (nothing connected, or every app signed out / without a fast model), `lookup_provider_failed`
-(each connected route failed; the reasons are listed), `lookup_private_primary`, `lookup_busy` (3 at once).
+(each connected route failed; the reasons are listed), `lookup_private_primary`, `lookup_primary_unknown`, `lookup_busy` (3 at once).
 Nothing is persisted or logged. A closed client aborts the upstream call.
 
 Tests: `node --test tests/lookup.node.mjs`, `npx vitest run tests/lookup-privacy.test.ts`.

@@ -7992,7 +7992,10 @@ function buildWizardServer(options, lifetime) {
       try {
         const info = await Promise.race([hermesJson('/api/model/options'), new Promise((_, reject) => setTimeout(() => reject(new Error('slow')), 2000).unref?.())])
         primary = typeof info?.provider === 'string' ? info.provider : ''
-      } catch { /* no primary known: every connected subscription in order */ }
+      } catch {
+        // Fail closed: when the main agent's provider cannot be read it might be private (Tinfoil), so no cloud route.
+        return { routes: [], skipped: [], primary: 'unknown' }
+      }
       return fastModelRoutes(appsJsonPath, { primary, fetchImpl: rawFetchImpl,
         address: options.aiConnectionAddress || (options.appsMcpAddress === 'internal' ? 'internal' : 'local') })
     }) })

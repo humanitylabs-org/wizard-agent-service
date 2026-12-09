@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { createServer } from 'node:http'
 import { cardTime } from '../../server/session-list-window.mjs'
 import assert from 'node:assert/strict'
 import { parse as parseYaml } from 'yaml'
@@ -4495,6 +4496,48 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
       assert.ok(target); assert.deepEqual(target.body, value)
       assert.ok(target.path.includes(s.kind === 'host-profile' ? '/p/parity-profile/v1/runs/' : '/v1/runs/'))
     }
+  },
+  // Issue 885: Look up from a thread of each agent kind is answered by the owner's own Claude connection app (found in
+  // apps.json, its fast model at its box-only /api/infer), the main agent's provider first; a private source is refused
+  // before any app is read. The route does not depend on the kind: the same synthetic passage gets the same answer.
+  'ai-lookup-routes': async s => {
+    const calls = []
+    const app = createServer((req, res) => {
+      let raw = ''
+      req.on('data', chunk => { raw += chunk })
+      req.on('end', () => {
+        calls.push({ path: req.url, body: raw ? JSON.parse(raw) : null })
+        if (req.url === '/api/connection') {
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          return res.end(JSON.stringify({ contract: 'wizard.ai-connection/2', provider: 'claude', status: 'connected', models: [{ id: 'claude-haiku-4-5', label: 'Haiku', tier: 'fast', abilities: ['text'] }] }))
+        }
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+        res.write(`event: delta\ndata: ${JSON.stringify({ type: 'delta', text: 'A synthetic term explained in one plain parity sentence.' })}\n\n`)
+        res.end(`event: done\ndata: ${JSON.stringify({ type: 'done', model: 'claude-haiku-4-5' })}\n\n`)
+      })
+    })
+    await new Promise(resolve => app.listen(0, '127.0.0.1', resolve))
+    try {
+      const appsPath = join(s.root, 'apps.json')
+      const registry = JSON.parse(readFileSync(appsPath, 'utf8'))
+      registry.apps.push({ id: 'wizard-claude', name: 'Claude', status: 'running', provides: ['ai-connection', 'claude-subscription'], view: { local: `http://127.0.0.1:${app.address().port}/` } })
+      writeFileSync(appsPath, JSON.stringify(registry))
+      const ask = extra => fetch(`${s.origin()}/wizard/v1/lookup/stream`, { method: 'POST', headers: { ...s.ownerHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: 'synthetic term', before: 'Here a ', after: ' appears.', agent: s.id, session: 'wizard_parity', ...extra }) })
+      const response = await ask({})
+      assert.equal(response.status, 200, `${s.kind}: answered`)
+      const done = (await response.text()).trim().split('\n').map(line => JSON.parse(line)).at(-1)
+      assert.deepEqual([done.type, done.model, done.provider], ['done', 'claude-haiku-4-5', 'claude'], `${s.kind}: the connection app's fast model answered`)
+      const infer = calls.filter(call => call.path === '/api/infer')
+      assert.equal(infer.length, 1)
+      assert.deepEqual(Object.keys(infer[0].body).sort(), ['max_tokens', 'messages', 'model', 'system'], `${s.kind}: stateless infer contract`)
+      assert.ok(infer[0].body.messages[0].content.includes('Here a synthetic term appears.'))
+      // Incognito is refused before any app is read, on every kind.
+      const before = calls.length
+      const refused = await ask({ session: 'incog_parity' })
+      assert.equal(refused.status, 403)
+      assert.equal(calls.length, before, `${s.kind}: incognito reads no app`)
+    } finally { await new Promise(resolve => app.close(resolve)) }
   },
   // Issue 882: a main-chat run completed with its reply saved in the Wizard queue while Hermes wrote the transcript
   // elsewhere (another profile's state.db). Main shows the saved reply and flags the thread; routed agents read their
