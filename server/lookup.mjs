@@ -119,8 +119,10 @@ async function inferOnce(fetchImpl, route, input, signal, onDelta = () => {}) {
   const failed = (code) => Object.assign(new Error(code), { code })
   let upstream
   try {
+    // A private route carries the gateway's grant key for that app (service.mjs); no redirects, so it never leaves it.
     upstream = await fetchImpl(route.url, { method: 'POST', signal, redirect: 'error',
-      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' }, body: JSON.stringify(body) })
+      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', ...(route.grant ? { 'X-Wizard-Grant': route.grant } : {}) },
+      body: JSON.stringify(body) })
   } catch { throw failed(signal.aborted ? 'timeout' : 'unreachable') }
   if (!upstream.ok || !upstream.body) {
     let code = upstream.status === 429 ? 'limit' : 'provider_error'

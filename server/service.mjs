@@ -89,7 +89,7 @@ import { createFollowThroughFinder, requireHttpContinuation, hermesRunHasAgent, 
 import { createMediaFiles } from './media-files.mjs'
 import { PAGES_FOLDER, PagesError, createPages, servePage } from './pages.mjs'
 import { serveOldReport } from './reports-redirect.mjs'
-import { ThreadAppSnapshots, appsDelta, createAgentBridge, GATEWAY_MAIN_AGENT, gatewayToken, renderDelta, renderKernel, SHARED_AGENT_TOOLS } from './agent-bridge.mjs'
+import { ThreadAppSnapshots, appsDelta, createAgentBridge, createGatewayGrants, GATEWAY_MAIN_AGENT, gatewayToken, renderDelta, renderKernel, SHARED_AGENT_TOOLS } from './agent-bridge.mjs'
 import { LockedRunBridge } from './locked-run-bridge.mjs'
 import { RunEventLog } from './run-event-log.mjs'
 import { MessagingReplies, FILES_ERROR, isMessagingRunId, readMessagingSession } from './messaging-replies.mjs'
@@ -7986,6 +7986,10 @@ function buildWizardServer(options, lifetime) {
 
   // AI Look up (lookup.mjs, issue 885): stateless fast-model explanation through the owner's own connection apps,
   // primary subscription (the main agent's provider) first. Routes are read again on every request.
+  // A private provider app (Tinfoil) answers /api/infer only for a granted caller: the gateway's per-app grant key
+  // (spec/PERMISSIONS.md layer 2, the same key file the MCP gateway uses). Claude's and ChatGPT's /api/infer refuse any
+  // grant but the Connection Router's, so the key goes only to private routes.
+  const lookupGrants = createGatewayGrants({ osHome: bridgeOsHome })
   const aiLookup = createLookup({ fetchImpl: rawFetchImpl, ...(options.lookupLimits || {}),
     routes: options.lookupRoutes || (async () => {
       let primary = ''
@@ -7997,8 +8001,9 @@ function buildWizardServer(options, lifetime) {
         // Fail closed: when the main agent's provider cannot be read (or is unset) it might be private, so no cloud route.
         return { routes: [], skipped: [], primary: 'unknown' }
       }
-      return fastModelRoutes(appsJsonPath, { primary, fetchImpl: rawFetchImpl,
+      const found = await fastModelRoutes(appsJsonPath, { primary, fetchImpl: rawFetchImpl,
         address: options.aiConnectionAddress || (options.appsMcpAddress === 'internal' ? 'internal' : 'local') })
+      return { ...found, routes: found.routes.map((route) => route.private ? { ...route, grant: lookupGrants.key(route.appId) } : route) }
     }) })
   // Channel emoji from a model (channel-emoji-ask.mjs, wizard-ux issue 1605): the same broker, its own prompt, name only.
   const channelEmoji = createChannelEmoji({ env: options.lookupEnv ?? process.env, fetchImpl: rawFetchImpl })

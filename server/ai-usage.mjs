@@ -629,7 +629,8 @@ export async function fastModelRoutes(appsJsonPath, { primary = '', address = 'l
     const fast = arrayOf(payload.models).find((model) => model?.tier === 'fast' && typeof model.id === 'string' && CONNECTION_MODEL_ID.test(model.id)
       && (!Array.isArray(model.abilities) || model.abilities.includes('text')))
     if (!fast) return skip('no_fast_model')
-    routes.push({ provider: app.provider, name: app.name, url: app.url.replace(/\/api\/connection$/u, '/api/infer'), model: fast.id })
+    routes.push({ provider: app.provider, appId: app.appId, name: app.name, url: app.url.replace(/\/api\/connection$/u, '/api/infer'), model: fast.id,
+      ...(PRIVATE_PRIMARIES.has(app.provider) ? { private: true } : {}) })
   })
   return { routes, skipped, primary: first, privatePrimary }
 }
