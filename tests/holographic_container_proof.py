@@ -57,7 +57,7 @@ from agent.agent_init import _init_memory
 class Probe(SimpleNamespace):
  def __getattr__(self,name): return None
 cfg=load_config()
-a=Probe(enabled_toolsets=['memory'],disabled_toolsets=cfg.get('agent',{}).get('disabled_toolsets',[]),tools=[],valid_tool_names=set(),session_id='cobalt-proof',session_cwd=os.environ['HERMES_HOME'])
+a=Probe(enabled_toolsets=['memory'],disabled_toolsets=cfg.get('agent',{}).get('disabled_toolsets',[]),tools=[],valid_tool_names=set(),session_id='cobalt-proof',session_cwd=os.environ['HERMES_HOME'],_delegate_depth=0)
 _init_memory(a,cfg,False,'api_server')
 m=a._memory_manager
 assert m is not None and m.get_provider('holographic'), 'configured provider did not activate'
