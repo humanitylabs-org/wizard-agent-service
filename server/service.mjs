@@ -23,7 +23,7 @@ import { applyScreenContext, createScreenContextResolver, screenContextInstructi
 import { collapseSpeechRepeats } from './speech-repeats.mjs'
 import { projectOpenAskSession, backgroundHelperStatus, threadBackground, liveWorker, ENDED_WITH_ERROR, replyEpoch } from './open-ask.mjs'
 import { searchHermesSessionTextAsync } from './session-text-search-worker.mjs'
-import { indexedSearchWords, readHermesFirstRequests, LEGACY_RECOVERY_REQUEST_MARKER, RECOVERY_REQUEST_MARKER, readHelmActivitySessionIds, readHermesListRevision, readHermesMessageDelta, createHermesSessionTruthReader, readRecentHermesRootIds, readWizardAssistantRevision, readWizardAssistantRunReferences } from './session-truth.mjs'
+import { indexedSearchWords, readHermesFirstRequests, LEGACY_RECOVERY_REQUEST_MARKER, RECOVERY_REQUEST_MARKER, readHelmActivitySessionIds, readHermesListRevision, readHermesMessageDelta, createHermesSessionTruthReader, readRecentHermesRootIds, readWizardAssistantRevision, readWizardAssistantRunReferences, visibleUserRequest } from './session-truth.mjs'
 import { createHybridProjector, createSharedSnapshot, diffProjectedRows, directRunStamps, heavyJobStamps, listCacheMode, mergeStamps, projectListSlices, createJoinedListCheck } from './session-list-cache.mjs'
 import { createListEvidenceLane } from './list-evidence-lane.mjs'
 import { readAgentEvidence } from './list-evidence.mjs'
@@ -146,6 +146,7 @@ import { createResultReader, readerFacts } from './result-reader.mjs'
 import { routingNames, nameRule, chooseAgent, privateLabelBlock } from './private-routing.mjs'
 import { FIRST_CHAT_NOTE } from './first-chat.mjs'
 import { OwnerDoneStore, openItems as ownerDoneOpenItems } from './owner-done.mjs'
+import { OFFERS_LAPSE_SWITCH, OFFERS_INSTRUCTIONS, projectClosedAsks } from './offers-lapse.mjs'
 import { createPhoneReplyNotes, CHATS_APP, CHAT_REPLY_TAG } from './phone-reply-notes.mjs'
 import { ATTENTION_TRIAGE_SWITCH, createAttentionTriage } from './attention-triage.mjs'
 import { privatePushes, contentFreePing } from './private-edges.mjs'
@@ -4013,7 +4014,7 @@ function buildWizardServer(options, lifetime) {
       if (candidate) agentChatInputs.note(agent.id, sessionId, runId, body, candidate.admittedAt)
     },
     forgetAgentInput: (agent, sessionId) => agentChatInputs.forget(agent.id, sessionId),
-    ingestThreadItems: (agentId, sessionId, result) => trackerFor(agentId) ? ingestHistory(threadItems, agentId, sessionId, result, parseStatus) : 0,
+    ingestThreadItems: (agentId, sessionId, result) => trackerFor(agentId) ? ingestHistory(threadItems, agentId, sessionId, result, parseStatus, offersIngest()) : 0,
     expandReplyTo: (agentId, sessionId, input) => trackerFor(agentId) ? expandReplyToInput(input, id => threadItems.titleOf(agentId, sessionId, id)) : input,
     trackerOn: (agentId = MAIN_AGENT_ID) => trackerFor(agentId),
     responseStyle: () => readSettings(settingsPath).settings.response_style,
@@ -4360,7 +4361,10 @@ function buildWizardServer(options, lifetime) {
   // Mark done tells the agent (wizard-ux issue 2166): the owner's done events, per agent and thread.
   const ownerDone = new OwnerDoneStore(options.ownerDoneStatePath ? resolve(String(options.ownerDoneStatePath)) : '')
   let trackerRead = { at: 0, on: false }
-  const trackerOn = () => {
+  // Offers lapse (issue 898) needs the asks as tracker items, so its switch turns the ledger on too (the shell's own
+  // Thread tracker switch is retired, wizard-ux issue 1258).
+  const trackerOn = () => trackerSwitchOn() || offersOn()
+  const trackerSwitchOn = () => {
     if (typeof options.threadTracker === 'boolean') return options.threadTracker
     if (Date.now() - trackerRead.at < 3000) return trackerRead.on
     let on = false
@@ -4372,7 +4376,17 @@ function buildWizardServer(options, lifetime) {
   // apply to all agents"). Every other agent (Philosopher, host profiles, containers, restricted) runs, ingests and
   // reads exactly as with the tweak off; its stored ledger rows are kept, just never served.
   const trackerFor = agent => trackerOn() && (agent || MAIN_AGENT_ID) === MAIN_AGENT_ID
-  const trackerNote = (agent, thread) => trackerFor(agent) ? [ITEMS_INSTRUCTIONS, threadItems.runNote(agent, thread)].filter(Boolean).join('\n') : ''
+  // Offers lapse (issue 898): the owner's `wizard/offers-lapse` switch (Look file; WIZARD_OFFERS_LAPSE '1' forces it on,
+  // '0' off). It rides on the Thread tracker: offers are tracker items. Off: contract, ledger and rows as before.
+  const offersSwitchOn = createChannelsSwitch({ id: OFFERS_LAPSE_SWITCH, readLook: () => pages?.read('wizard-look', 'look.json')?.text, ttlMs: options.offersLapseTtlMs ?? 3000 })
+  const offersOn = () => channelPart(options.offersLapse, offersSwitchOn)
+  const ownerTurn = row => visibleUserRequest(typeof row?.content === 'string' ? row.content : '', row?.display_kind, row?.display_metadata)
+  const offersIngest = () => ({ offers: offersOn(), ownerTurn })
+  const trackerNote = (agent, thread) => {
+    if (!trackerFor(agent)) return ''
+    const offers = offersOn()
+    return [ITEMS_INSTRUCTIONS, offers ? OFFERS_INSTRUCTIONS : '', threadItems.runNote(agent, thread, { offers })].filter(Boolean).join('\n')
+  }
   // Agent inbox (issue 549): on for everyone (wizard-ux issue 1778, the wizard/agent-inbox switch is gone); only a box's
   // env WIZARD_AGENT_INBOX=0 turns it off. One record per background task, updated from every finished run on its thread.
   const agentInbox = new AgentInboxStore(options.agentInboxStatePath ? resolve(String(options.agentInboxStatePath)) : '', { now: options.agentInboxNow ?? Date.now, statusNever: statusNeverFor })
@@ -5387,11 +5401,13 @@ function buildWizardServer(options, lifetime) {
   const itemsInFlight = new Set()
   const noteRunItems = (sessionId, output) => {
     if (!trackerOn()) return
-    if (typeof sessionId !== 'string' || !sessionId || itemsInFlight.has(sessionId) || typeof output !== 'string' || !output.includes('"items"')) return
-    if (!parseStatus(output)?.items) return
+    if (typeof sessionId !== 'string' || !sessionId || itemsInFlight.has(sessionId) || typeof output !== 'string') return
+    // Offers lapse (issue 898): a reply with no items can still lapse this thread's open offers.
+    const lapse = offersOn() && threadItems.openOffers('hermes', sessionId).length > 0 && !!parseStatus(output)
+    if (!lapse && (!output.includes('"items"') || !parseStatus(output)?.items)) return
     itemsInFlight.add(sessionId)
     hermesJson(`/api/sessions/${encodeURIComponent(sessionId)}/messages?order=latest&limit=12`)
-      .then(page => ingestHistory(threadItems, 'hermes', sessionId, Buffer.from(JSON.stringify(page)), parseStatus))
+      .then(page => ingestHistory(threadItems, 'hermes', sessionId, Buffer.from(JSON.stringify(page)), parseStatus, offersIngest()))
       .catch(() => undefined).finally(() => itemsInFlight.delete(sessionId))
   }
   if (operatorWorkerStatePath && existsSync(operatorWorkerStatePath)) {
@@ -6698,6 +6714,8 @@ function buildWizardServer(options, lifetime) {
     for (const key of sessionListCollections(payload)) payload[key] = payload[key].map((session) => {
       if (!session || typeof session.id !== 'string') return session
       session = ownerDone.project('hermes', session) // Mark done (wizard-ux issue 2166): his done asks leave the row
+      // Offers lapse (issue 898): no Needs you on a lapsed offer or an ask he marked done.
+      if (offersOn()) session = projectClosedAsks(session, threadItems.list('hermes', session.id))
       const guarded = heavyStatus('hermes', session.id, session.wizard_attention, heavyJobs)
       if (guarded !== session.wizard_attention) session = { ...session, wizard_attention: guarded, status: 'running', wizard_waiting_on: 'heavy' }
       session = projectOwnedOpenWork(session, ownedOpenWork?.evidenceFor(session.id))
@@ -10980,7 +10998,7 @@ function buildWizardServer(options, lifetime) {
           // only for startup excerpts, so omissions are flagged without changing
           // the existing marker/media/shareability projection order.
           const historySource = result
-          if (messageHistory && !operator && trackerOn()) ingestHistory(threadItems, 'hermes', decodeURIComponent(upstreamPath.split('/')[3]), result, parseStatus)
+          if (messageHistory && !operator && trackerOn()) ingestHistory(threadItems, 'hermes', decodeURIComponent(upstreamPath.split('/')[3]), result, parseStatus, offersIngest())
           result = projectWizardFileMarkers(result, messageHistory)
           const scheduleRaw = !messageHistory && scheduleRawRead(request)
           if ((messageHistory || /^\/v1\/runs\/[^/]+$/.test(upstreamPath)) && !scheduleRaw) result = projectStatusMarkers(result)

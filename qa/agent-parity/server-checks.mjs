@@ -4746,4 +4746,24 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
       assert.equal(item.wizard_request_preview, 'Synthetic follow-up request', 'main: preview is the follow-up')
     } else assert.equal(item.wizard_request_preview, undefined, `${s.kind}: routed list unchanged`)
   },
+  // Issue 898 (switch wizard/offers-lapse, on in this scene): an offer the agent raised itself ("origin":"offer") lapses
+  // once the owner moves on. The tracker is the main agent's only, so routed kinds get no offers rule and list as today.
+  'offers-lapse': async s => {
+    await admit(s, { input: 'Write up the mentor call.' })
+    const rule = sent(s).instructions.includes('"origin":"offer"')
+    assert.equal(rule, s.kind === 'main', `${s.kind}: the offers rule reaches the main agent only`)
+    const id = 'wizard_parity_offer', ask = 'Tap Draft it to get the Glenn invitation here'
+    assert.equal((await s.request('/api/sessions', post({ id, source: 'wizard-mobile', hidden: false }))).status, 201)
+    const at = Math.floor(Date.now() / 1000) - 600, tag = o => `[WIZARD_STATUS_V1]${JSON.stringify(o)}[/WIZARD_STATUS_V1]`
+    s.sessions.get(id).messages.push(
+      { id: 1, role: 'user', timestamp: at, content: 'Synthetic: write up the call' },
+      { id: 2, role: 'assistant', timestamp: at + 10, content: `Notes are in.\n${tag({ state: 'needs_you', ask, items: [{ id: 'glenn-invite', title: 'Draft Glenn invite', state: 'needs_you', ask, origin: 'offer' }] })}` },
+      { id: 3, role: 'user', timestamp: at + 20, content: 'Synthetic: what did Anna say about pricing?' },
+      { id: 4, role: 'assistant', timestamp: at + 30, content: `She said 40.\n${tag({ state: 'needs_you', ask, items: [{ id: 'pricing', title: 'Anna on pricing', state: 'done' }] })}` })
+    assert.equal((await s.request(`/api/sessions/${id}/messages?view=wizard&limit=50`)).status, 200)
+    const row = ((await (await s.request('/api/sessions')).json()).data || []).find(r => r.id === id)
+    assert.ok(row, `${s.kind}: the thread lists`)
+    if (s.kind === 'main') assert.equal(row.wizard_attention, undefined, 'main: no Needs you on the lapsed offer')
+    else assert.equal(row.wizard_attention?.state, 'needs_you', `${s.kind}: routed list unchanged`)
+  },
 }

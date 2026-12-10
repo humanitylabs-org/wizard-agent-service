@@ -18,6 +18,7 @@ const featureScenes = {
   },
   'archive-source-log': kind => scene(kind, ({ root }) => ({ archiveLogPath: join(root, 'archive-log.jsonl') })),
   'thread-tracker': kind => scene(kind, { threadTracker: true }),
+  'offers-lapse': kind => scene(kind, ({ root }) => ({ offersLapse: true, threadItemsStatePath: join(root, 'items.json') })),
   // Issue 811: a runtime that applies, so the Service's own managed-harness write runs at start.
   'wizard-persona': kind => scene(kind, { agentRuntime: { apply: async () => ({ ok: true }) } }),
   // wizard-ux issue 2301: a stand-in resolver, so no check ever reaches YouTube.
