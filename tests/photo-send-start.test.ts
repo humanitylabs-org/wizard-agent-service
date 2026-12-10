@@ -62,12 +62,14 @@ describe('photos travel smaller (issue 913)', () => {
     expect(smaller.images).toHaveLength(10)
   })
 
-  it('sends a single photo exactly as before', async () => {
-    const files = await photos(1, 800 * 1024)
-    const shrinkPhoto = vi.fn(async () => jpeg(100, 9))
-    const sent = await send(files, shrinkPhoto)
-    expect(shrinkPhoto).not.toHaveBeenCalled()
-    expect(sent.images).toEqual([`data:image/jpeg;base64,${jpeg(800 * 1024, 1).toString('base64')}`])
+  it('sends a single photo exactly as before, also a 2 MB one', async () => {
+    for (const size of [800 * 1024, 2 * 1024 * 1024]) {
+      const files = await photos(1, size)
+      const shrinkPhoto = vi.fn(async () => jpeg(100, 9))
+      const sent = await send(files, shrinkPhoto)
+      expect(shrinkPhoto).not.toHaveBeenCalled()
+      expect(sent.images).toEqual([`data:image/jpeg;base64,${jpeg(size, 1).toString('base64')}`])
+    }
   })
 
   it('keeps the original when the smaller copy is not a smaller JPEG', async () => {

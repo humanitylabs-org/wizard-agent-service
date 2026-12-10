@@ -2163,13 +2163,13 @@ function imageMimeFromMagic(bytes) {
   return ''
 }
 
-// Issue 913: a message whose pictures add up to more than PHOTO_SHRINK_FROM_BYTES sends each big one smaller. Full-size
-// phone shots went inline as ~1 MB of base64 each and that whole body rode every step before the turn started (the
-// queue row, Hermes' admission, its run.started echo), so a 4-photo message on a long thread never started in time.
-// PHOTO_SHRINK_SIDE is the longest side Claude scales a picture down to itself, so the model sees the same picture.
-// A single photo, small photos, GIFs and see-through PNGs go exactly as before; the original stays in Files and its
-// path still rides in WIZARD_FILES_V1.
-export const PHOTO_SHRINK_FROM_BYTES = 1024 * 1024
+// Issue 913: a message with two or more pictures adding up to more than PHOTO_SHRINK_FROM_BYTES sends each big one
+// smaller. Full-size phone shots went inline as ~1 MB of base64 each and that whole body rode every step before the
+// turn started (the queue row, Hermes' admission, its run.started echo), so a 4-photo message on a long thread never
+// started in time. PHOTO_SHRINK_SIDE is the longest side Claude scales a picture down to itself, so the model sees the
+// same picture. A single photo (whatever its size), small photos, GIFs and see-through PNGs go exactly as before; the
+// original stays in Files and its path still rides in WIZARD_FILES_V1.
+const PHOTO_SHRINK_FROM_BYTES = 1024 * 1024
 const PHOTO_SHRINK_MIN_BYTES = 300 * 1024
 const PHOTO_SHRINK_SIDE = 1568
 const PHOTO_SHRINK_AT_ONCE = 3
@@ -2192,7 +2192,7 @@ async function nativeImageParts(files, shrinkPhoto = defaultShrinkPhoto) {
     if (imageMimeFromMagic(bytes) !== mime) continue
     pictures.push({ mime, bytes })
   }
-  if (pictures.reduce((sum, picture) => sum + picture.bytes.length, 0) > PHOTO_SHRINK_FROM_BYTES) {
+  if (pictures.length >= 2 && pictures.reduce((sum, picture) => sum + picture.bytes.length, 0) > PHOTO_SHRINK_FROM_BYTES) {
     const big = pictures.filter((picture) => picture.bytes.length > PHOTO_SHRINK_MIN_BYTES && picture.mime !== 'image/gif'
       && !(picture.mime === 'image/png' && pngHasAlpha(picture.bytes)))
     for (let start = 0; start < big.length; start += PHOTO_SHRINK_AT_ONCE) {

@@ -2025,7 +2025,7 @@ export class DurableRunQueue {
       let cancelled = false
       try { cancelled = (await this.cancelUpstream(record)) === true } catch { cancelled = false }
       // A cancel Hermes will not confirm cannot be resent safely; it must still not wait forever.
-      const giveUp = generation >= NOT_STARTED_MAX_RESENDS || (!cancelled && stalledFor >= (NOT_STARTED_MAX_RESENDS + 1) * waitSeconds)
+      const giveUp = generation >= NOT_STARTED_MAX_RESENDS || (!cancelled && stalledFor >= (NOT_STARTED_MAX_RESENDS + 1) * this.notStartedSeconds + (waitSeconds - this.notStartedSeconds))
       if (giveUp) {
         // Give up honestly. If Hermes does start it later, its answer lands in the thread and the failure stops
         // showing (the failure predates that answer).
@@ -2086,7 +2086,12 @@ export class DurableRunQueue {
 
   _notStartedSafeError(record) {
     let pictures = 0
-    try { pictures = (String(record.foldBody || record.body || '').match(/"type":"image_url"/g) ?? []).length } catch { pictures = 0 }
+    try {
+      const input = JSON.parse(String(record.foldBody || record.body || '{}'))?.input
+      for (const message of Array.isArray(input) ? input : []) {
+        for (const part of Array.isArray(message?.content) ? message.content : []) if (part?.type === 'image_url') pictures++
+      }
+    } catch { pictures = 0 }
     return pictures >= 2 ? notStartedPicturesError(pictures) : NOT_STARTED_SAFE_ERROR
   }
 
