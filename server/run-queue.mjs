@@ -44,6 +44,9 @@ export const isBackgroundContinuation = record => Boolean(record.continuation)
 export const NOT_STARTED_REQUEUE_PREFIX = 'wizard-not-started-requeue-'
 // A reply Hermes accepts but never starts is resent this many times, then fails visibly with Retry.
 export const NOT_STARTED_MAX_RESENDS = 3
+// wizard-os issue 1514: a reply Hermes holds `queued` while ANOTHER chat's turn is working on the agent is waiting its
+// turn, not stuck. It is never stopped, resent or failed for that wait; its projection says so (queue_reason).
+export const WAITING_OTHER_CHAT = 'other_chat'
 const RESTART_REFUSED_ERROR = 'runtime_draining'
 const RESTART_PENDING = 'restart_pending'
 const RESTART_RESEND_WINDOW_SECONDS = 30 * 60 // a refusal older than this (Wizard itself was down) stays visible with Retry
@@ -375,6 +378,9 @@ export class DurableRunQueue {
     this.failureProjections = new Map()
     this.gaveUpAt = []
     this.notStartedSince = new Map()
+    // Never-started replies Hermes holds only because another chat is working on the agent (issue 1514).
+    // publicRunId -> sessionId. Not stored: it is folded into the list/thread revisions so cached lists re-project.
+    this.behindOtherChat = new Map()
     this.refreshedAt = new Map()  // run id -> last lookup time; the 0.7 s throttle no longer relies on updated_at
     this.refreshing = new Map() // status polls share only this run's lookup, never the global tick
     this.launches = new Map() // run id -> { promise, startedAt }: one in-flight Hermes admission per run
@@ -820,7 +826,7 @@ export class DurableRunQueue {
       const ledger = this.keepOwnerTurns ? this._statement(`SELECT count(*) AS n, min(created_at) AS first, max(created_at) AS last
         FROM wizard_owner_turn_ledger WHERE runtime = ? AND session_id = ?`).get(runtime, sessionId) : null
       return [JSON.stringify([rows.map((row) => Object.values(row)), steers?.n ?? 0, steers?.last ?? 0, ledger ? Object.values(ledger) : null])]
-    })[0]
+    })[0] + this._otherChatMark(sessionId)
   }
 
   /** Full records for the given public run ids, in the order asked (missing ids are left out). */
@@ -1035,7 +1041,7 @@ export class DurableRunQueue {
       sessionId: record.sessionId,
       status: record.status === 'queued' || record.status === 'launching' ? 'queued' : record.status,
       queuePosition: record.status === 'queued' ? this._position(record.publicRunId) : 0,
-      queueReason: record.waitingReason,
+      queueReason: this._queueReason(record),
       preview: queuedInputPreview(record.body),
       ...this._failureProjection(record),
       publicRunId: record.publicRunId,
@@ -1096,7 +1102,14 @@ export class DurableRunQueue {
   }
 
   /** Cheap revision of the queue's unfinished rows (covering index only): changes on every admission or status move. */
-  listRevision() { return this._memo('listRevision', () => this._listRevision()) }
+  listRevision() { return this._memo('listRevision', () => this._listRevision()) + this._otherChatMark() }
+
+  // Issue 1514: which waiting runs Hermes holds behind another chat (kept in memory), so a list or thread cached on the
+  // queue's revision shows and clears "waiting for another chat" without a database write.
+  _otherChatMark(sessionId = null) {
+    const ids = [...this.behindOtherChat].filter(([, sid]) => sessionId === null || sid === sessionId).map(([id]) => id).sort()
+    return ids.length ? `|other_chat=${ids.join(',')}` : ''
+  }
 
   _listRevision() {
     const rows = this.database.prepare(`
@@ -1111,7 +1124,11 @@ export class DurableRunQueue {
   // pruned by retention must be re-projected. Issue 761, round 8: one aggregate per thread over the row revisions
   // (wizard_run_queue_rev: any insert, update or delete moves it), instead of a string per row built from every row
   // of the queue (~250 ms on a queue with a 30,000-run scheduled chat, after every queue write).
-  sessionStamps() { return new Map(this._memo('sessionStamps', () => this._sessionStamps())) }
+  sessionStamps() {
+    const stamps = new Map(this._memo('sessionStamps', () => this._sessionStamps()))
+    for (const sid of new Set(this.behindOtherChat.values())) stamps.set(sid, `${stamps.get(sid) ?? ''}${this._otherChatMark(sid)}`)
+    return stamps
+  }
 
   _sessionStamps() {
     const rows = this._statement(`SELECT session_id, count(*) AS n, max(rev) AS top FROM wizard_run_queue_rev INDEXED BY wizard_run_queue_rev_session
@@ -1190,7 +1207,7 @@ export class DurableRunQueue {
       sessionId: record.sessionId,
       status: record.status === 'queued' || record.status === 'launching' ? 'queued' : record.status,
       queuePosition: record.status === 'queued' ? this._position(record.publicRunId) : 0,
-      queueReason: record.waitingReason,
+      queueReason: this._queueReason(record),
       preview: record.preview,
       ...failureProjection(record),
       publicRunId: record.publicRunId,
@@ -1936,6 +1953,25 @@ export class DurableRunQueue {
     }
   }
 
+  // The reason a waiting run shows: its own saved reason, or that Hermes holds it behind another chat (issue 1514).
+  _queueReason(record) {
+    return record.waitingReason || (this.behindOtherChat.has(record.publicRunId) ? WAITING_OTHER_CHAT : '')
+  }
+
+  // Sessions another turn is really working on right now: Hermes' live turns (state.db) and this queue's own runs
+  // Hermes has started. Ghosts (accepted, no turn) and never-started replies never count. null when unreadable.
+  async _workingSessions() {
+    let external
+    try { external = await this.activeSessionIds() } catch { return null }
+    if (!Array.isArray(external)) return null
+    const ids = new Set(external.filter((value) => typeof value === 'string' && value))
+    for (const record of this._rows("status IN ('running','waiting_for_approval','stopping')")) {
+      if (!this._hermesNotStarted(record)) ids.add(record.sessionId)
+    }
+    for (const id of this.ghostSessions) ids.delete(id)
+    return ids
+  }
+
   _hermesNotStarted(record) {
     return record.status === 'running' && Boolean(record.upstreamRunId) && !record.workerRunId && record.payload?.status === 'queued'
   }
@@ -1949,10 +1985,23 @@ export class DurableRunQueue {
     const now = nowSeconds()
     const rows = this._rows("status = 'running' AND upstream_run_id <> '' AND worker_run_id = ''")
     const seen = new Set()
+    let working // read once per pass, only when a never-started reply exists
     for (const record of rows) {
       if (!this._hermesNotStarted(record)) continue
       seen.add(record.publicRunId)
       if (!this.notStartedSince.has(record.publicRunId)) this.notStartedSince.set(record.publicRunId, now)
+      if (working === undefined) working = await this._workingSessions()
+      // Issue 1514: another chat holds the agent, so Hermes keeps this reply queued until it can take it. That is a
+      // wait, not a stall: never stop, resend or fail it for it (each stop cancelled the admission and, after three
+      // resends, showed "Not sent"). Its clock restarts so the rescue below only counts time the agent was free.
+      const elsewhere = Boolean(working) && [...working].some((id) => id !== record.sessionId)
+      if (elsewhere) {
+        this.behindOtherChat.set(record.publicRunId, record.sessionId)
+        this.notStartedSince.set(record.publicRunId, now)
+        this.stalledSince.delete(record.publicRunId)
+        continue
+      }
+      this.behindOtherChat.delete(record.publicRunId)
       if (now - this.notStartedSince.get(record.publicRunId) < this.notStartedSeconds) continue
       const generation = (record.idempotencyKey.match(/^wizard-not-started-requeue-(\d)-/)?.[1] ?? '0') | 0
       let held
@@ -2004,6 +2053,7 @@ export class DurableRunQueue {
       } catch { /* the next tick tries again */ }
     }
     for (const id of this.notStartedSince.keys()) if (!seen.has(id)) this.notStartedSince.delete(id)
+    for (const id of [...this.behindOtherChat.keys()]) if (!seen.has(id)) this.behindOtherChat.delete(id)
     // Keep the stall clock only for a resend still waiting to launch; once Hermes leaves `queued` (or the row ends)
     // the reply has started and health stops counting it.
     for (const id of this.stalledSince.keys()) if (!seen.has(id) && !WAITING_TO_LAUNCH.has(this._statusOf(id))) this.stalledSince.delete(id)

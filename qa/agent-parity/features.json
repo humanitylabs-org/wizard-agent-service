@@ -497,6 +497,22 @@
       "policy_exemptions": []
     },
     {
+      "id": "wait-behind-other-chat",
+      "description": "wizard-os issue 1514: a reply Hermes accepted but holds queued while another chat's turn works on the agent is waiting its turn, not stuck. The never-started rescue never stops, resends or fails it for that wait (it used to, every ~60 s, then showed Not sent / Needs retry); its run row lists queue_reason other_chat until Hermes starts it, then sends once with the original words and attachments.",
+      "layer": "server",
+      "fixture": "wait-behind-other-chat",
+      "how_to_test": "Admit a real HTTP run, make the fixture Hermes keep it queued while the active-session reader reports a live turn on another thread, read the run and the list on main, host-profile, container and restricted. Main lists queueReason other_chat with no stop and one send; routed lists are unchanged. Then start the run and require the waiting reason to clear. Synthetic HTTP fixture evidence.",
+      "source_refs": [
+        "server/run-queue.mjs",
+        "server/session-list-view.mjs"
+      ],
+      "reference_tests": [
+        "tests/not-started-other-chat.test.ts",
+        "qa/agent-parity/server-checks.mjs"
+      ],
+      "policy_exemptions": []
+    },
+    {
       "id": "restart-refused-resend",
       "description": "A reply Hermes accepted but refused with runtime_draining because the gateway began a restart is sent again by itself once (same words, same thread), with no Retry; reading it again never sends a duplicate.",
       "layer": "server",
