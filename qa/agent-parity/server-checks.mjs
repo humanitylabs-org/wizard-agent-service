@@ -885,6 +885,10 @@ export const serverChecks = {
     const saved = readFileSync(file, 'utf8')
     assert.equal((await put({ chatOnboarding: { ...kept, host: 'windows' }, compact: false })).status, 400)
     assert.equal(readFileSync(file, 'utf8'), saved, 'an invalid host cannot partially write')
+    // two devices from the same read: the phone pairs on one while the other skips the Importer; neither is lost
+    assert.equal((await put({ chatOnboarding: { ...kept, at: 'messenger', steps: { phone: 'done' } } })).status, 200)
+    const both = await (await put({ chatOnboarding: { ...kept, at: 'phone', steps: { importer: 'skipped' } } })).json()
+    assert.deepEqual([both.chatOnboarding.steps, both.chatOnboarding.at], [{ phone: 'done', importer: 'skipped' }, 'messenger'], 'a same-chat write merges')
     assert.equal((await tips('go')).status, 400)
     assert.equal((await s.raw('/wizard/v1/tips')).status, 405)
     assert.equal((await tips('start', { 'X-Wizard-Owner-Proof': 'not-the-owner' })).status, 403, 'only the owner starts tips')
