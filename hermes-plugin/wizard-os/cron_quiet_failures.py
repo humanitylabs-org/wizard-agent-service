@@ -34,6 +34,7 @@ HOLD_SECONDS = 3600          # a failure is told only once it has lasted this lo
 HOLD_RUNS = 3                # ...or this many runs in a row failed
 REMIND_SECONDS = 86400       # while it keeps failing, at most one more message a day
 CHECK_SECONDS = 300
+RETRY_SECONDS = 3600         # a message that could not be sent is tried again after this long
 FORGET_SECONDS = 30 * 86400  # a job gone from the list is forgotten after this long
 FAILING = ("error", "blocked_config")
 _JOB_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
@@ -212,6 +213,9 @@ def _load_jobs(home: Path) -> list:
         return [j for j in jobs or [] if isinstance(j, dict)]
 
 
+NOWHERE = "the job delivers nowhere"
+
+
 def _target_ref(target: dict) -> str:
     """send_message's target: a home channel by its platform alone (its id need not be addressable, e.g. push's
     'device'), any other conversation as platform:chat_id[:thread_id]."""
@@ -233,7 +237,7 @@ def _deliver(job: dict, text: str):
     lane.pop("failure_deliver", None)
     targets = _resolve_delivery_targets(lane)
     if not targets:
-        return "the job delivers nowhere"
+        return NOWHERE
     errors = []
     for target in targets:
         try:
@@ -277,14 +281,22 @@ def check(now: float | None = None, home: Path | None = None, deliver=_deliver) 
                         h.pop(key, None)
                     changed = True
                 continue
+            runs = int(job.get("failure_streak") or 1)
+            if h.get("first") is not None and ran > float(h.get("seen_run") or 0) and runs <= int(h.get("streak") or 0):
+                # A newer failed run whose streak did not grow: a good run came in between two checks. New episode.
+                for key in ("first", "told", "told_run", "retry"):
+                    h.pop(key, None)
             if h.get("first") is None:
                 h["first"] = round(ran, 3)
+            if h.get("seen_run") != round(ran, 3) or h.get("streak") != runs:
+                h["seen_run"], h["streak"] = round(ran, 3), runs
                 changed = True
-            runs = int(job.get("failure_streak") or 1)
             lasting = runs >= HOLD_RUNS or now - float(h["first"]) >= HOLD_SECONDS
             told = float(h.get("told") or 0)
             fresh_run = ran > float(h.get("told_run") or 0)
             if not lasting or (told and (now - told < REMIND_SECONDS or not fresh_run)):
+                continue
+            if now < float(h.get("retry") or 0):
                 continue
             text = message(str(job.get("name") or "A scheduled job"), float(h["first"]), runs,
                            plain_reason(job.get("last_error")))
@@ -292,11 +304,16 @@ def check(now: float | None = None, home: Path | None = None, deliver=_deliver) 
                 error = deliver(job, text)
             except Exception as exc:  # noqa: BLE001
                 error = str(exc) or type(exc).__name__
-            if error:
-                logger.info("wizard-os: lasting failure of job %s not delivered: %s", job_id, str(error)[:200])
-            h["told"], h["told_run"] = round(now, 3), round(ran, 3)
             changed = True
-            sent.append(text)
+            if error and error != NOWHERE:
+                # Not told yet: try again in an hour (a send that failed must not hide a lasting failure).
+                logger.info("wizard-os: lasting failure of job %s not delivered: %s", job_id, str(error)[:200])
+                h["retry"] = round(now + RETRY_SECONDS, 3)
+                continue
+            h.pop("retry", None)
+            h["told"], h["told_run"] = round(now, 3), round(ran, 3)
+            if not error:
+                sent.append(text)
         if changed:
             save_state(state, home)
     return sent

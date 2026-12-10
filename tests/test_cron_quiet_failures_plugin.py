@@ -159,6 +159,26 @@ class QuietCronFailuresTests(unittest.TestCase):
                                         {'action': 'send', 'target': 'telegram:-100:7', 'message': 'Plain.'}])
         self.assertEqual(error, 'telegram: not sent')             # one target refused: said, never retried raw
 
+    def test_a_message_that_could_not_be_sent_is_tried_again(self):
+        self.create()
+        self.jobs(last_status='error', last_error=TRACEBACK, failure_streak=3, last_run_at=T0)
+        failing = lambda job, text: 'push: relay down'
+        self.assertEqual(quiet.check(now=T0 + 60, home=self.home, deliver=failing), [])
+        self.assertNotIn('told', quiet.load_state(self.home)['a1b2c3d4e5f6'])
+        self.assertEqual(self.check(T0 + 600), [])                 # waits an hour before trying again
+        self.assertEqual(len(self.check(T0 + 3700)), 1)            # then it goes out, once
+        self.assertEqual(self.check(T0 + 7200), [])
+
+    def test_a_good_run_between_two_checks_starts_a_new_episode(self):
+        self.create()
+        self.jobs(last_status='error', last_error=TRACEBACK, failure_streak=2, last_run_at=T0)
+        self.assertEqual(self.check(T0 + 60), [])
+        # Between checks: a good run (streak back to 0), then one new failure. Still 'error' at the next check.
+        self.jobs(last_status='error', last_error=TRACEBACK, failure_streak=1, last_run_at=T0 + 3000)
+        self.assertEqual(self.check(T0 + 3700), [])                # not 'failing for an hour': it recovered at ~T0+2900
+        self.assertEqual(quiet.load_state(self.home)['a1b2c3d4e5f6']['first'], T0 + 3000)
+        self.assertEqual(len(self.check(T0 + 3000 + 3700)), 1)     # this new episode lasts an hour: told
+
     def test_plain_reasons(self):
         self.assertEqual(quiet.plain_reason('AuthenticationError: auth failed'), 'the AI service refused its sign-in')
         self.assertEqual(quiet.plain_reason('written by the author'), 'it stopped with an error')
