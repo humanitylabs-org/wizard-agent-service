@@ -180,6 +180,16 @@
       "policy_exemptions": []
     },
     {
+      "id": "text-size",
+      "description": "wizard-ux issue 2660 (switch wizard/text-size, off by default): desktop chat text at 17 px with about 70 characters per line, and Settings › Look › Text size scaling every thread, the chat list and Settings; every agent's thread is drawn by the same .ch-msgs renderer, so main and routed threads read the same size.",
+      "layer": "ux",
+      "fixture": null,
+      "how_to_test": "Run QA_PLAYWRIGHT=<playwright> node tests/qa-text-size.cjs in wizard-ux: it opens the main thread and a host-profile, container and restricted agent's thread on the desktop shell and requires the same 17 px text, line height 1.5 and line length in each, then Larger on desktop and phone.",
+      "source_refs": ["wizard-ux/web/tweaks/wizard/text-size/tweak.css", "wizard-ux/web/core/skins.js", "wizard-ux/web/core/settings.js"],
+      "reference_tests": ["wizard-ux/tests/qa-text-size.cjs", "wizard-ux/tests/text-size.test.mjs"],
+      "policy_exemptions": []
+    },
+    {
       "id": "in-flight-notice",
       "description": "Controller and live-lease execution outrank out-of-band notice attention while queued or steered owner messages arrive; notices can classify Ready only after the run ends.",
       "layer": "server",
