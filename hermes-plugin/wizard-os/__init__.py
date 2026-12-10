@@ -27,6 +27,7 @@ try:  # loaded as a package by Hermes
     from . import capability_guard as _capability_guard
     from . import wizard_persona as _wizard_persona
     from . import cron_notified as _cron_notified
+    from . import cron_quiet_failures as _cron_quiet_failures
 except ImportError:  # loaded as a plain module (tests)
     import kernel as _kernel  # type: ignore[no-redef]
     import media as _media  # type: ignore[no-redef]
@@ -36,6 +37,7 @@ except ImportError:  # loaded as a plain module (tests)
     import capability_guard as _capability_guard  # type: ignore[no-redef]
     import wizard_persona as _wizard_persona  # type: ignore[no-redef]
     import cron_notified as _cron_notified  # type: ignore[no-redef]
+    import cron_quiet_failures as _cron_quiet_failures  # type: ignore[no-redef]
 
 logger = logging.getLogger(__name__)
 SECTION_ID = "wizard-os.kernel"
@@ -227,6 +229,10 @@ def register(ctx) -> None:
         # A scheduled run that already told the owner with notify: note it for the Notifications relay, so its
         # end-of-run reply is not posted again (notifications issue 39; cron_notified.py).
         _cron_notified.register(ctx)
+        # A scheduled job's failed run stays on the box; only a failure that keeps going is told, in plain words
+        # (wizard-os issue 1515; cron_quiet_failures.py).
+        _cron_quiet_failures.register(ctx)
+        _cron_quiet_failures.start(ctx)
         _capability_guard.register(ctx)
         _app_skill_guard.register(ctx)
     # Replies typed in WizardOS into a Telegram/Slack chat go through that chat's own connection (issue 427; the
