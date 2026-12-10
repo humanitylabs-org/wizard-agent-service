@@ -4314,6 +4314,11 @@ function buildWizardServer(options, lifetime) {
   // turns running on other surfaces, the Helm closure overlay) still reads state.db, read-only, and
   // only when WIZARD_HERMES_STATE_PATH (options.hermesStatePath) names it. spec/AGENT_BRIDGE.md
   // "Agent adapter" keeps the list.
+  // The chat onboarding's "Meet <name>" chat (wizard-ux core/chat-onboarding.js) has no Hermes message until the owner
+  // sends one: its welcome and steps are scripted on the device. Keep it listed like a first send on its way.
+  const onboardingChatIds = () => {
+    try { const o = readUiPreferences(resolve(bridgeOsHome || wizardOsHome(), 'ui-preferences.json')).chatOnboarding; return o?.chat ? [o.chat] : [] } catch { return [] }
+  }
   const pendingFirstSendReader = options.pendingFirstSendReader ?? ((ids) => (hermesStatePath ? hermesStateHealth.read('pending-first-send', () => readPendingFirstSendSessions(hermesStatePath, ids)) : []))
   const archivedSessionReader = options.archivedSessionReader ?? (() => (hermesStatePath ? hermesStateHealth.read('archive', () => readArchivedSessions(hermesStatePath)) : []))
   // The Chats listing's archived rows, read in the list worker (issue 584).
@@ -6894,7 +6899,7 @@ function buildWizardServer(options, lifetime) {
             : mergeArchivedSessions(result, archivedSessionReader())
           if (!operator && runQueue && firstPage && includePendingFirstSend) {
             try {
-              const candidates = runQueue.recentUnfinishedSessionIds(Date.now() / 1000 - 7 * 86400)
+              const candidates = [...runQueue.recentUnfinishedSessionIds(Date.now() / 1000 - 7 * 86400), ...onboardingChatIds()]
               result = mergeArchivedSessions(result, pendingFirstSendReader(candidates))
             } catch { /* optional: never break ordinary Chats */ }
           }
@@ -7161,7 +7166,7 @@ function buildWizardServer(options, lifetime) {
       // Project those exceptions fresh, separately from cacheable canonical rows, keeping
       // their order and preview positions.
       let reuseHead = true, pending = []
-      try { if (runQueue) pending = pendingFirstSendReader(runQueue.recentUnfinishedSessionIds(Date.now() / 1000 - 7 * 86400)) } catch { reuseHead = false }
+      try { if (runQueue) pending = pendingFirstSendReader([...runQueue.recentUnfinishedSessionIds(Date.now() / 1000 - 7 * 86400), ...onboardingChatIds()]) } catch { reuseHead = false }
       const projectHeadExtras = async () => {
         const extras = new Map()
         if (pending.length) {
