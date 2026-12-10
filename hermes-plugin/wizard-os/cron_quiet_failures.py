@@ -11,7 +11,7 @@ Two parts, Hermes left stock:
   (where its results go) is unchanged, and an explicit ``failure_deliver`` the agent or owner chose is kept.
   ``after_call`` notes the new job's id, so only jobs quieted here are watched below.
 - ``Watcher`` (the gateway process, which runs the jobs): every few minutes it reads the jobs. A quieted job that is still failing an hour
-  after its first failure, or 3 runs in a row, gets one short message through the job's normal delivery: what stopped,
+  after its first failure, or 3 runs in a row, gets one short message to the job's normal targets: what stopped,
   since when, and a plain reason. Never the raw error, paths, ids or commands. A good run ends the episode silently; a
   failure that keeps going is told again at most once a day.
 """
@@ -212,12 +212,37 @@ def _load_jobs(home: Path) -> list:
         return [j for j in jobs or [] if isinstance(j, dict)]
 
 
+def _target_ref(target: dict) -> str:
+    """send_message's target: a home channel by its platform alone (its id need not be addressable, e.g. push's
+    'device'), any other conversation as platform:chat_id[:thread_id]."""
+    if target.get("_resolved_from") in ("home", "origin_fallback"):
+        return str(target["platform"])
+    ref = "%s:%s" % (target["platform"], target["chat_id"])
+    return ref + (":%s" % target["thread_id"] if target.get("thread_id") else "")
+
+
 def _deliver(job: dict, text: str):
-    """Send through the job's normal delivery lane (not the failure lane we set to local). None = sent."""
-    from cron.scheduler_delivery import _deliver_result
+    """Send to the job's normal targets (not the failure lane we set to local) as a plain message. None = sent.
+
+    The targets come from Hermes' own resolution of the job's ``deliver``; the text goes out with stock
+    ``send_message``, so it is not wrapped in Hermes' scheduled-result header (which names the job id).
+    """
+    from cron.scheduler_delivery import _resolve_delivery_targets
+    from tools.send_message_tool import send_message_tool
     lane = dict(job)
     lane.pop("failure_deliver", None)
-    return _deliver_result(lane, text)
+    targets = _resolve_delivery_targets(lane)
+    if not targets:
+        return "the job delivers nowhere"
+    errors = []
+    for target in targets:
+        try:
+            out = json.loads(send_message_tool({"action": "send", "target": _target_ref(target), "message": text}))
+        except Exception as exc:  # noqa: BLE001
+            out = {"error": str(exc) or type(exc).__name__}
+        if not (isinstance(out, dict) and out.get("success")):
+            errors.append("%s: %s" % (target.get("platform"), str((out or {}).get("error") or "not sent")[:120]))
+    return "; ".join(errors) or None
 
 
 def check(now: float | None = None, home: Path | None = None, deliver=_deliver) -> list:

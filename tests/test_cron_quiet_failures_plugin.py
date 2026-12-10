@@ -141,6 +141,24 @@ class QuietCronFailuresTests(unittest.TestCase):
         self.jobs(failure_deliver='origin', last_status='error', last_error=TRACEBACK, failure_streak=5, last_run_at=T0)
         self.assertEqual(self.check(T0 + 7200), [])
 
+    def test_the_message_goes_to_the_jobs_own_targets_as_plain_text(self):
+        import types
+        seen = {}
+        delivery = types.ModuleType('cron.scheduler_delivery')
+        delivery._resolve_delivery_targets = lambda job: seen.setdefault('lane', dict(job)) and [
+            {'platform': 'push', 'chat_id': 'device', 'thread_id': None, '_resolved_from': 'origin_fallback'},
+            {'platform': 'telegram', 'chat_id': '-100', 'thread_id': '7'}]
+        sender = types.ModuleType('tools.send_message_tool')
+        sender.send_message_tool = lambda args: (seen.setdefault('sent', []).append(args),
+                                                 json.dumps({'success': args['target'].startswith('push')}))[1]
+        with patch.dict(sys.modules, {'cron': types.ModuleType('cron'), 'cron.scheduler_delivery': delivery,
+                                      'tools': types.ModuleType('tools'), 'tools.send_message_tool': sender}):
+            error = quiet._deliver({'id': 'a1b2c3d4e5f6', 'deliver': 'origin', 'failure_deliver': 'local'}, 'Plain.')
+        self.assertNotIn('failure_deliver', seen['lane'])        # the job's normal lane, not the local failure lane
+        self.assertEqual(seen['sent'], [{'action': 'send', 'target': 'push', 'message': 'Plain.'},
+                                        {'action': 'send', 'target': 'telegram:-100:7', 'message': 'Plain.'}])
+        self.assertEqual(error, 'telegram: not sent')             # one target refused: said, never retried raw
+
     def test_plain_reasons(self):
         self.assertEqual(quiet.plain_reason('AuthenticationError: auth failed'), 'the AI service refused its sign-in')
         self.assertEqual(quiet.plain_reason('written by the author'), 'it stopped with an error')
