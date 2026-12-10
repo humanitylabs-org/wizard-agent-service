@@ -150,7 +150,28 @@ export function updateUiPreferences(path, patch) {
   const stored = readStored(path) || {}
   // Full writes (an older shell's PUT snapshot) are held to the one-Space rule too.
   if (Object.hasOwn(patch, 'spaces')) patch = { ...patch, spaces: oneSpaceEach(patch.spaces, sanitizeUiPreferences(stored).spaces) }
+  if (Object.hasOwn(patch, 'chatOnboarding')) patch = { ...patch, chatOnboarding: mergeChatOnboarding(sanitizeUiPreferences(stored).chatOnboarding, patch.chatOnboarding) }
   return writePreferences(path, stored, { ...stored, ...patch }, patch)
+}
+
+// Two devices acting at once on the chat onboarding (wizard-ux chat-onboarding.js) each write the whole state they
+// read a moment ago. Inside this same synchronous read/merge/rename, a write for the same chat never drops what the
+// box already holds: a step outcome only moves forward (done beats skipped), shown lines are the union in time order,
+// nudged/doneAt stay once set, and a writer that still waits on a step another device finished keeps the stored step.
+const LINE_TIME = l => { const m = /:([a-z0-9]+)$/u.exec(l); return m ? parseInt(m[1], 36) : 0 }
+export function mergeChatOnboarding(stored, next) {
+  if (!isPlainObject(stored) || !isPlainObject(next) || stored.chat !== next.chat) return next
+  const out = { ...next }
+  const steps = { ...(stored.steps || {}) }
+  for (const [k, s] of Object.entries(next.steps || {})) if (steps[k] !== 'done') steps[k] = s
+  if (Object.keys(steps).length) out.steps = steps
+  const lines = [...new Set([...(stored.log || []), ...(next.log || [])])]
+  out.log = lines.map((l, i) => [l, i]).sort((a, b) => LINE_TIME(a[0]) - LINE_TIME(b[0]) || a[1] - b[1]).map(([l]) => l).slice(-80)
+  if (stored.nudged === true) out.nudged = true
+  if (stored.doneAt && !out.doneAt) out.doneAt = stored.doneAt
+  const STEP_IDS = ['importer', 'phone', 'messenger']
+  if (STEP_IDS.includes(out.at) && steps[out.at] && STEP_IDS.includes(stored.at) && !steps[stored.at]) out.at = stored.at
+  return out
 }
 
 // Item operations on shared lists. PUT replaces a whole list, so a device that had not pulled yet erased

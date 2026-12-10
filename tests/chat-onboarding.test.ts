@@ -41,6 +41,29 @@ describe('chatOnboarding ui preference', () => {
       expect((await r.json()).chatOnboarding).toEqual(write)
     }
   })
+  it('two devices writing at once never lose a finished step (done beats skipped, lines are the union)', async () => {
+    const d = home()
+    const s = createWizardServer({ wizardOsHome: d, hermesKey: 'test', agentBridge: false, followThrough: false, requireAccess: false,
+      runQueueStatePath: join(d, 'q.db'), runQueuePollIntervalMs: 0 })
+    servers.push(s)
+    const a: any = await listen(s), base = `http://127.0.0.1:${a.port}`
+    const put = (v: any) => fetch(`${base}/wizard/v1/ui-preferences`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ chatOnboarding: v }) })
+    const t = (ms: number) => ms.toString(36)
+    const base0 = { chat: STATE.chat, startedAt: STATE.startedAt, host: 'mac', at: 'phone', paused: true, steps: { importer: 'skipped' }, log: [`bot:welcome:${t(1e12)}`, `bot:phone:${t(1e12 + 1)}`] }
+    expect((await put(base0)).status).toBe(200)
+    // device A: the phone paired, on to Messages
+    const deviceA = { ...base0, paused: false, at: 'messenger', steps: { importer: 'skipped', phone: 'done' }, log: [...base0.log, `bot:phone-ok:${t(1e12 + 5)}`] }
+    // device B, from the same read: "finish setup" resumes at the phone step (its whole state has no phone outcome)
+    const deviceB = { ...base0, paused: false, at: 'phone', steps: { importer: 'done' }, log: [...base0.log, `me:phone.typed:${t(1e12 + 6)}`] }
+    expect((await put(deviceA)).status).toBe(200)
+    const merged = (await (await put(deviceB)).json()).chatOnboarding
+    expect(merged.steps).toEqual({ importer: 'done', phone: 'done' })
+    expect(merged.at).toBe('messenger')
+    expect(merged.log).toEqual([...base0.log, `bot:phone-ok:${t(1e12 + 5)}`, `me:phone.typed:${t(1e12 + 6)}`])
+    // a different chat (a new setup) replaces it whole
+    const other = { chat: 'wizard_1765400000001_bbbbbbbbbbbb', startedAt: '2026-12-11T01:02:03Z', host: 'linux', at: 'welcome', log: [] }
+    expect((await (await put(other)).json()).chatOnboarding).toEqual(other)
+  })
   it('is shared over HTTP and the tips route starts and stops the drip for the main agent', async () => {
     const d = home()
     const s = createWizardServer({ wizardOsHome: d, hermesKey: 'test', agentBridge: false, followThrough: false, requireAccess: false,
