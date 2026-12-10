@@ -1,4 +1,4 @@
 name: wizard-os
-version: "0.6.1"
-description: "WizardOS: routes jobs through installed apps, keeps wizard-job-* pointer skills current, guards app workflows against private or installed skill-copy edits, and brings in the owner's ChatGPT, Claude or Hermes data."
+version: "0.6.2"
+description: "WizardOS: routes jobs through installed apps, keeps wizard-job-* pointer skills current, guards app workflows against private or installed skill-copy edits, and brings in the owner's ChatGPT, Claude or Hermes data, and keeps scheduled-job failures on the box until one keeps going (then one plain message)."
 author: "Humanity Labs"
