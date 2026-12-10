@@ -48,6 +48,21 @@ describe('the tracker ledger', () => {
     expect(state(s, 'glenn-invite')?.state).toBe('running')
   })
 
+  it('keeps an ask the owner marked done closed when a later reply restates it unchanged (switch on only)', () => {
+    const rows = [
+      { id: 2, role: 'assistant', timestamp: T + 10, content: `Notes.\n${tag({ state: 'needs_you', ask: own.ask, items: [own] })}` },
+    ]
+    const later = [...rows, { id: 3, role: 'user', timestamp: T + 30, content: 'Thanks' }, { id: 4, role: 'assistant', timestamp: T + 40, content: `Anytime.\n${tag({ state: 'done', ask: 'All set', items: [own] })}` }]
+    for (const offers of [true, false]) {
+      let now = (T + 20) * 1000
+      const s = new ThreadItemStore('', { now: () => now })
+      ingestHistory(s, 'hermes', 't1', page(rows), parseStatus, { offers, ownerTurn })
+      s.ownerDone('hermes', 't1', 'budget'); now = (T + 50) * 1000
+      ingestHistory(s, 'hermes', 't1', page(later), parseStatus, { offers, ownerTurn })
+      expect(state(s, 'budget')?.state).toBe(offers ? 'done' : 'needs_you')
+    }
+  })
+
   it('keeps an offer open with no owner message in between, when the reply lists it, and with the switch off', () => {
     const first = { id: 2, role: 'assistant', timestamp: T + 10, content: `Notes.\n${tag({ state: 'needs_you', ask: GLENN, items: [offer] })}` }
     const quiet = { id: 3, role: 'assistant', timestamp: T + 30, content: `Background result.\n${tag({ state: 'fyi', ask: 'Sync finished' })}` }

@@ -124,7 +124,7 @@ export class ThreadItemStore {
   }
 
   /** One reply's items. The newest reply wins per id; the same reply read again only fills in its message id. */
-  ingest(agent, thread, { items, at, messageId = null, tryIt = false }) {
+  ingest(agent, thread, { items, at, messageId = null, tryIt = false, keepClosed = false }) {
     if (!validAgentId(agent || 'hermes') || !THREAD_ID.test(String(thread || ''))) return false
     const never = neverNeedsYou(this.statusNever(agent || 'hermes'))
     const valid = normalizeItems(items).map(item => never && item.state === 'needs_you' ? { ...item, state: 'done' } : item)
@@ -151,8 +151,9 @@ export class ThreadItemStore {
         // needs_you does not reopen it; a reply after it does (the agent was told and asks again on purpose).
         if (item.state === 'needs_you' && old.owner_done_at && when <= old.owner_done_at) continue
         // Offers lapse (issue 898): a lapsed offer restated unchanged as needs_you stays lapsed (the agent was told
-        // to let it go); only a changed offer, or a reply moving it on (running, done), updates it.
-        if (item.state === 'needs_you' && old.lapsed_at && old.title === item.title && (old.ask || '') === (item.ask || '')) continue
+        // to let it go), and with the switch on (`keepClosed`) so does an ask the owner marked done; only a changed
+        // ask, or a reply moving it on (running, done), updates it.
+        if (item.state === 'needs_you' && (old.lapsed_at || (keepClosed && old.owner_done_at && old.state === 'done')) && old.title === item.title && (old.ask || '') === (item.ask || '')) continue
         // A restatement of an unchanged ask is not an update: it keeps its anchor and its Seen mark.
         if (old.state === item.state && old.title === item.title && (old.ask || '') === (item.ask || '')) continue
         current.items[item.id] = { ...record, created_at: old.created_at, updated_at: when, seen_at: old.seen_at || 0 }
@@ -334,7 +335,7 @@ export function ingestHistory(store, agent, thread, result, parseStatus, { offer
     const owners = lapse ? rows.filter(row => row?.role === 'user' && ownerTurn(row)).map(at).filter(Boolean).sort((a, b) => a - b) : []
     for (const row of replies) {
       const status = parseStatus(row.content)
-      if (status?.items?.length && store.ingest(agent, thread, { items: status.items, at: row.timestamp ?? row.created_at, messageId: row.id ?? row.message_id ?? null, tryIt: status.state === 'check' })) n++
+      if (status?.items?.length && store.ingest(agent, thread, { items: status.items, at: row.timestamp ?? row.created_at, messageId: row.id ?? row.message_id ?? null, tryIt: status.state === 'check', keepClosed: offers })) n++
       if (!lapse || !status) continue
       const ownerAt = owners.filter(t => t < at(row)).at(-1)
       if (ownerAt && store.lapseOffers(agent, thread, { at: at(row), ownerAt, listed: (status.items ?? []).map(item => item.id) })) n++
