@@ -7,7 +7,7 @@
 //   - the contract (OFFERS_INSTRUCTIONS, added to the Thread tracker's instructions) tells the agent to tag them
 //     `"origin":"offer"` and to let them go instead of restating them;
 //   - the tracker ledger (thread-items.mjs lapseOffers) lapses an open offer that the next final reply after an owner
-//     message does not list, and keeps it lapsed when it is restated unchanged;
+//     message does not move on (not listed, or restated unchanged), and keeps it lapsed when it is restated later;
 //   - the list row (projectClosedAsks) never stays Needs you on an ask that is lapsed or that the owner marked done.
 // With the switch off none of this runs: agents are not told about `origin`, nothing lapses and rows are unchanged.
 

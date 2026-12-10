@@ -290,15 +290,15 @@ export class ThreadItemStore {
     return record ? Object.values(record.items).filter(item => item.origin === 'offer' && item.state === 'needs_you') : []
   }
 
-  /** Offers lapse (issue 898): a final reply at `at` that came after an owner message (`ownerAt`, newer than the
-   *  offer) and does not list an open offer lapses it: done, seen, `lapsed_at`. Returns how many lapsed. */
-  lapseOffers(agent, thread, { at, ownerAt, listed = [] } = {}) {
+  /** Offers lapse (issue 898): a final reply at `at` that came after an owner message (`ownerAt`) lapses every open
+   *  offer that reply did not move on: done, seen, `lapsed_at`. Not listing it, or restating it unchanged, leaves its
+   *  `at` before the owner message; a changed offer (new words or state) was ingested first and is newer. */
+  lapseOffers(agent, thread, { at, ownerAt } = {}) {
     const when = seconds(at), owner = seconds(ownerAt)
     if (!when || !owner || owner > when) return 0
-    const seen = new Set(listed)
     let n = 0
     for (const item of this.openOffers(agent, thread)) {
-      if (seen.has(item.id) || !(item.at < owner)) continue
+      if (!(item.at < owner)) continue
       item.state = 'done'; delete item.try
       item.lapsed_at = when; item.updated_at = Math.max(when, item.updated_at || 0); item.seen_at = item.updated_at
       n++
@@ -316,7 +316,8 @@ export class ThreadItemStore {
 
 /** Read every assistant reply of a raw history page and ingest the ones that carry items. Never throws. */
 // `offers` (issue 898, switch `wizard/offers-lapse`): every final reply with a status line is read, and an open offer
-// it does not list lapses when an owner message (`ownerTurn(row)`) came between the offer and that reply.
+// it does not move on (not listed, or restated unchanged) lapses when an owner message (`ownerTurn(row)`) came between
+// the offer and that reply.
 /** @param {{ offers?: boolean, ownerTurn?: ((row: any) => boolean) | null }} [opts] */
 export function ingestHistory(store, agent, thread, result, parseStatus, { offers = false, ownerTurn = null } = {}) {
   if (!store) return 0
@@ -338,7 +339,7 @@ export function ingestHistory(store, agent, thread, result, parseStatus, { offer
       if (status?.items?.length && store.ingest(agent, thread, { items: status.items, at: row.timestamp ?? row.created_at, messageId: row.id ?? row.message_id ?? null, tryIt: status.state === 'check', keepClosed: offers })) n++
       if (!lapse || !status) continue
       const ownerAt = owners.filter(t => t < at(row)).at(-1)
-      if (ownerAt && store.lapseOffers(agent, thread, { at: at(row), ownerAt, listed: (status.items ?? []).map(item => item.id) })) n++
+      if (ownerAt && store.lapseOffers(agent, thread, { at: at(row), ownerAt })) n++
     }
     return n
   } catch { return 0 }

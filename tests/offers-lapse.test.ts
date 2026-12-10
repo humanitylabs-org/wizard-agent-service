@@ -39,6 +39,10 @@ describe('the tracker ledger', () => {
     expect(state(s, 'glenn-invite')).toMatchObject({ state: 'done', origin: 'offer', lapsed_at: (T + 30) * 1000, seen: true })
     expect(state(s, 'budget')?.state).toBe('needs_you')
     expect(s.counts('hermes', 't1').needs_you).toBe(1)
+    // An offer the next reply restates unchanged after an owner message on something else lapses the same way.
+    const again = new ThreadItemStore('')
+    ingestHistory(again, 'hermes', 't1', page([...rows.slice(0, 3), { ...rows[3], content: `She said 40.\n${tag({ state: 'done', ask: 'Anna said 40', items: [offer] })}` }]), parseStatus, { offers: true, ownerTurn })
+    expect(state(again, 'glenn-invite')).toMatchObject({ state: 'done', lapsed_at: (T + 30) * 1000 })
     // Read again: nothing moves.
     expect(ingestHistory(s, 'hermes', 't1', page(rows), parseStatus, { offers: true, ownerTurn })).toBe(0)
     // Restated unchanged as needs_you later on: it stays lapsed. Taken up (done) it moves on.
@@ -63,10 +67,10 @@ describe('the tracker ledger', () => {
     }
   })
 
-  it('keeps an offer open with no owner message in between, when the reply lists it, and with the switch off', () => {
+  it('keeps an offer open with no owner message in between, when the reply moves it on, and with the switch off', () => {
     const first = { id: 2, role: 'assistant', timestamp: T + 10, content: `Notes.\n${tag({ state: 'needs_you', ask: GLENN, items: [offer] })}` }
     const quiet = { id: 3, role: 'assistant', timestamp: T + 30, content: `Background result.\n${tag({ state: 'fyi', ask: 'Sync finished' })}` }
-    const listed = { id: 5, role: 'assistant', timestamp: T + 30, content: `Still here.\n${tag({ state: 'needs_you', ask: GLENN, items: [offer] })}` }
+    const listed = { id: 5, role: 'assistant', timestamp: T + 30, content: `Here is a first line for it.\n${tag({ state: 'needs_you', ask: 'Reply send to send the Glenn draft', items: [{ ...offer, ask: 'Reply send to send the Glenn draft' }] })}` }
     const user = { id: 4, role: 'user', timestamp: T + 20, content: 'Anything else?' }
     for (const [rows, opts] of [[[first, quiet], { offers: true, ownerTurn }], [[first, user, listed], { offers: true, ownerTurn }], [[first, user, quiet], {}]] as const) {
       const s = new ThreadItemStore('')
