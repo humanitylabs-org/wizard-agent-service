@@ -92,12 +92,13 @@ const isPlainObject = v => !!v && typeof v === 'object' && !Array.isArray(v)
 const ONBOARDING_STEPS = ['welcome', 'importer', 'phone', 'messenger', 'finish', 'done']
 const ONBOARDING_LINE = /^[a-z0-9][a-z0-9:._-]{0,47}(?![\s\S])/u
 function validChatOnboarding(v) {
-  if (!isPlainObject(v) || Object.keys(v).some(k => !['chat', 'startedAt', 'at', 'paused', 'steps', 'log', 'tips', 'nudgeAt', 'nudged', 'doneAt'].includes(k))) return false
+  if (!isPlainObject(v) || Object.keys(v).some(k => !['chat', 'startedAt', 'host', 'at', 'paused', 'steps', 'log', 'tips', 'nudgeAt', 'nudged', 'doneAt'].includes(k))) return false
   if (typeof v.chat !== 'string' || !THREAD_ID.test(v.chat) || !iso(v.startedAt)) return false
   if (Object.hasOwn(v, 'at') && !ONBOARDING_STEPS.includes(v.at)) return false
   if (Object.hasOwn(v, 'paused') && typeof v.paused !== 'boolean') return false
   if (Object.hasOwn(v, 'nudged') && typeof v.nudged !== 'boolean') return false
   if (Object.hasOwn(v, 'tips') && !['yes', 'no'].includes(v.tips)) return false
+  if (Object.hasOwn(v, 'host') && !['mac', 'linux'].includes(v.host)) return false
   for (const k of ['nudgeAt', 'doneAt']) if (Object.hasOwn(v, k) && !iso(v[k])) return false
   if (Object.hasOwn(v, 'steps') && !(isPlainObject(v.steps) && Object.entries(v.steps).every(([k, s]) => ['importer', 'phone', 'messenger'].includes(k) && ['done', 'skipped'].includes(s)))) return false
   if (Object.hasOwn(v, 'log') && !(Array.isArray(v.log) && v.log.length <= 80 && v.log.every(x => typeof x === 'string' && ONBOARDING_LINE.test(x)))) return false

@@ -10,14 +10,14 @@ import { validateUiPreferences, sanitizeUiPreferences } from '../server/ui-prefe
 const servers: any[] = [], dirs: string[] = []
 afterEach(async () => { await Promise.all(servers.splice(0).map(s => new Promise<void>(r => s.close(r)))); dirs.splice(0).forEach(d => rmSync(d, { recursive: true, force: true })) })
 const home = () => { const d = mkdtempSync(join(tmpdir(), 'chat-onb-')); dirs.push(d); return d }
-const STATE = { chat: 'wizard_1765300000000_abcdef012345', startedAt: '2026-12-10T03:00:00.000Z', at: 'importer', paused: false,
+const STATE = { chat: 'wizard_1765300000000_abcdef012345', startedAt: '2026-12-10T03:00:00.000Z', host: 'mac', at: 'importer', paused: false,
   steps: { phone: 'skipped' }, log: ['bot:welcome', 'me:start', 'bot:importer'] }
 
 describe('chatOnboarding ui preference', () => {
   it('keeps a valid state and refuses anything else', () => {
     expect(validateUiPreferences({ chatOnboarding: STATE })).toEqual({ chatOnboarding: STATE })
     expect(validateUiPreferences({ chatOnboarding: { ...STATE, at: 'done', tips: 'yes', doneAt: '2026-12-10T03:10:00.000Z', nudged: true } })).toBeTruthy()
-    for (const bad of [null, [], 'x', { ...STATE, chat: 'a b' }, { ...STATE, startedAt: 'today' }, { ...STATE, at: 'nowhere' },
+    for (const bad of [null, [], 'x', { ...STATE, chat: 'a b' }, { ...STATE, startedAt: 'today' }, { ...STATE, at: 'nowhere' }, { ...STATE, host: 'win' },
       { ...STATE, steps: { phone: 'maybe' } }, { ...STATE, steps: { other: 'done' } }, { ...STATE, log: ['Bad line'] }, { ...STATE, extra: 1 }])
       expect(() => validateUiPreferences({ chatOnboarding: bad })).toThrow('invalid_preferences')
     expect(sanitizeUiPreferences({}).chatOnboarding).toBeUndefined()
