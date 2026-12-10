@@ -318,6 +318,24 @@
       "policy_exemptions": []
     },
     {
+      "id": "chat-onboarding-state",
+      "description": "humanitylabs-org/wizard-ux chat onboarding (wizard-agent-service #916, wizard-setup #9): the scripted first chat after setup keeps its place in one box-wide owner ui-preference `chatOnboarding` (chat, startedAt, host mac|linux, step, outcomes, shown lines) and its Send me tips / No thanks start or stop the existing five-day tips through owner-only POST /wizard/v1/tips, with no run, on every kind.",
+      "layer": "server",
+      "fixture": "chat-onboarding-state",
+      "how_to_test": "For each runtime kind, read its real routed transcript (host-profile via its profile API, restricted via mode-0600 Unix ingress), then PUT wizard-setup's exact first write (host mac, then linux; seconds-only startedAt; empty log) to the shell's owner /wizard/v1/ui-preferences. Require absent-stays-absent, the write echoed back (setup's kept check), unrelated stored fields preserved, restart readback, atomic rejection of an unknown host, owner-only POST /wizard/v1/tips start/stop for the main agent (400 bad action, 405 GET, 403 non-owner), unchanged transcript and zero admitted replies. Synthetic HTTP fixture evidence only; the scripted flow itself is wizard-ux tests/qa-chat-onboarding.cjs (browser, synthetic Service).",
+      "source_refs": [
+        "server/ui-preferences.mjs",
+        "server/service.mjs",
+        "server/onboarding.mjs"
+      ],
+      "reference_tests": [
+        "qa/agent-parity/server-checks.mjs",
+        "tests/chat-onboarding.test.ts",
+        "wizard-ux/tests/qa-chat-onboarding.cjs"
+      ],
+      "policy_exemptions": []
+    },
+    {
       "id": "reply-summary-ask-length",
       "description": "While the owner's short-answer view is on (ui-preferences replySummary.on), its length line/sentences/paragraph sets the status ask budget to 80/140/300 characters in the instructions sent to main, host-profile, container and restricted runtimes; off or absent keeps 140.",
       "layer": "server",

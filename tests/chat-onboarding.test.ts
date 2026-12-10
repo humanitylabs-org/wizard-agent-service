@@ -22,6 +22,25 @@ describe('chatOnboarding ui preference', () => {
       expect(() => validateUiPreferences({ chatOnboarding: bad })).toThrow('invalid_preferences')
     expect(sanitizeUiPreferences({}).chatOnboarding).toBeUndefined()
   })
+  it('accepts host mac and linux (wizard-setup writes mac, the Linux start writes linux) and refuses others', () => {
+    for (const host of ['mac', 'linux']) expect(validateUiPreferences({ chatOnboarding: { ...STATE, host } })).toEqual({ chatOnboarding: { ...STATE, host } })
+    for (const host of ['', 'Mac', 'windows', 1, null]) expect(() => validateUiPreferences({ chatOnboarding: { ...STATE, host } })).toThrow('invalid_preferences')
+  })
+  it("keeps wizard-setup's exact first write (seconds-only startedAt, empty log) over HTTP, so setup never falls back to a first run", async () => {
+    // wizard-setup server.py start_chat_onboarding: PUT with Host + Origin = the public UX origin, time.strftime('%Y-%m-%dT%H:%M:%SZ').
+    const d = home()
+    const s = createWizardServer({ wizardOsHome: d, hermesKey: 'test', agentBridge: false, followThrough: false, requireAccess: false,
+      runQueueStatePath: join(d, 'q.db'), runQueuePollIntervalMs: 0, channelStore: false })
+    servers.push(s)
+    const a: any = await listen(s), base = `http://127.0.0.1:${a.port}`
+    for (const host of ['mac', 'linux']) {
+      const write = { chat: `wizard_${Date.now()}_0123456789ab`, startedAt: '2026-12-11T01:02:03Z', host, at: 'welcome', log: [] }
+      const r = await fetch(`${base}/wizard/v1/ui-preferences`, { method: 'PUT', headers: { 'content-type': 'application/json', origin: base }, body: JSON.stringify({ chatOnboarding: write }) })
+      expect(r.status).toBe(200)
+      // setup counts it kept only when the answer echoes the same chat
+      expect((await r.json()).chatOnboarding).toEqual(write)
+    }
+  })
   it('is shared over HTTP and the tips route starts and stops the drip for the main agent', async () => {
     const d = home()
     const s = createWizardServer({ wizardOsHome: d, hermesKey: 'test', agentBridge: false, followThrough: false, requireAccess: false,

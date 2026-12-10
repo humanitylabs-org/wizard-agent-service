@@ -856,6 +856,49 @@ export const serverChecks = {
       for (const other of [80, 140, 300].filter(n => n !== max)) assert.ok(!text.includes(`at most ${other} characters`), `${s.kind}: ${JSON.stringify(replySummary)} sends no ${other}-character ask rule`)
     }
   },
+  'chat-onboarding-state': async s => {
+    // Chat onboarding (wizard-ux core/chat-onboarding.js, wizard-setup #9): its state is one box-wide owner
+    // ui-preference and its Send me tips / No thanks go through POST /wizard/v1/tips. With any kind's chat open,
+    // setup's exact write (host mac or linux, seconds-only startedAt) is kept and read back after a restart, a bad
+    // host is refused atomically, the tips drip is the main agent's, and nothing admits a run or touches the
+    // routed transcript.
+    const file = join(s.root, 'os', 'ui-preferences.json')
+    const stored = { compact: true, futureShellKey: { keep: true } }
+    writeFileSync(file, JSON.stringify(stored) + '\n')
+    const read = async () => { const r = await s.raw('/wizard/v1/ui-preferences'); assert.equal(r.status, 200); return r.json() }
+    const put = value => s.raw('/wizard/v1/ui-preferences', { ...post(value), method: 'PUT' })
+    const tips = (action, headers = {}) => { const req = post({ action }); return s.raw('/wizard/v1/tips', { ...req, headers: { ...req.headers, ...headers } }) }
+    const before = await history(s)
+    const sends = () => s.seen.filter(r => r.method === 'POST' && /\/(?:v1\/runs|chat\/stream)$/.test(r.path)).length
+    const admitted = sends()
+    assert.equal(Object.hasOwn(await read(), 'chatOnboarding'), false, 'a box that never had it never sees the flow')
+    let kept
+    for (const host of ['mac', 'linux']) {
+      kept = { chat: `wizard_1765400000000_${host === 'mac' ? 'aaaaaaaaaaaa' : 'bbbbbbbbbbbb'}`, startedAt: '2026-12-11T01:02:03Z', host, at: 'welcome', log: [] }
+      const r = await put({ chatOnboarding: kept })
+      assert.equal(r.status, 200, `${s.kind}: host ${host} is accepted`)
+      assert.deepEqual((await r.json()).chatOnboarding, kept, 'setup reads its own chat back, so it never falls back to a first run')
+    }
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { ...stored, chatOnboarding: kept })
+    await s.restart()
+    assert.deepEqual((await read()).chatOnboarding, kept, 'every device and a reload see the same step')
+    const saved = readFileSync(file, 'utf8')
+    assert.equal((await put({ chatOnboarding: { ...kept, host: 'windows' }, compact: false })).status, 400)
+    assert.equal(readFileSync(file, 'utf8'), saved, 'an invalid host cannot partially write')
+    assert.equal((await tips('go')).status, 400)
+    assert.equal((await s.raw('/wizard/v1/tips')).status, 405)
+    assert.equal((await tips('start', { 'X-Wizard-Owner-Proof': 'not-the-owner' })).status, 403, 'only the owner starts tips')
+    const started = await tips('start')
+    assert.equal(started.status, 200)
+    const body = await started.json()
+    assert.equal(body.started, true)
+    assert.ok(body.tips.length > 0 && body.tips.every(t => !t.agent || t.agent === 'main'), 'the drip belongs to the main agent on every kind')
+    const stopped = await tips('stop')
+    assert.equal(stopped.status, 200)
+    assert.ok((await stopped.json()).stopped > 0)
+    assert.deepEqual(await history(s), before, 'main and routed transcripts remain unchanged')
+    assert.equal(sends(), admitted, 'onboarding state and tips never generate a reply')
+  },
   'head-row-owner-write-parity': async s => {
     if (s.kind === 'main') {
       const db = new DatabaseSync(join(s.root, 'hermes-state.db'))
