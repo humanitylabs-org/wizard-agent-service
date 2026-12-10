@@ -77,6 +77,10 @@ const validators = {
   replyShortcuts: v => validChips(v),
   // The installed app the selection menu's Save sends the exact words to (wizard-ux issue 2186); '' = none chosen.
   saveTo: v => typeof v === 'string' && /^(?:[a-z0-9][a-z0-9._-]{0,63})?$/u.test(v), // app-bindings APP_ID_RE's grammar
+  // The chat-based onboarding after Mac setup (wizard-ux chat-onboarding.js): which chat it lives in, the step it waits
+  // on, each step's outcome and the scripted lines already shown, so every device and a reload see the same place.
+  // Written by wizard-setup when it opens the "Meet <name>" chat; a box that never had it never sees the flow.
+  chatOnboarding: v => validChatOnboarding(v),
   // Pinned Chats threads, in pin order, shared by every device of the owner.
   savedWizards: validSavedWizards,
   pinnedChats: v => Array.isArray(v) && v.length <= 300 && v.every(s => typeof s === 'string' && /^[A-Za-z0-9._:-]{1,180}$/.test(s)) && new Set(v).size === v.length,
@@ -85,6 +89,21 @@ const validators = {
   unpinnedChats: v => Array.isArray(v) && v.length <= 300 && v.every(s => typeof s === 'string' && /^[A-Za-z0-9._:-]{1,180}$/.test(s)) && new Set(v).size === v.length,
 }
 const isPlainObject = v => !!v && typeof v === 'object' && !Array.isArray(v)
+const ONBOARDING_STEPS = ['welcome', 'importer', 'phone', 'messenger', 'finish', 'done']
+const ONBOARDING_LINE = /^[a-z0-9][a-z0-9:._-]{0,47}(?![\s\S])/u
+function validChatOnboarding(v) {
+  if (!isPlainObject(v) || Object.keys(v).some(k => !['chat', 'startedAt', 'host', 'at', 'paused', 'steps', 'log', 'tips', 'nudgeAt', 'nudged', 'doneAt'].includes(k))) return false
+  if (typeof v.chat !== 'string' || !THREAD_ID.test(v.chat) || !iso(v.startedAt)) return false
+  if (Object.hasOwn(v, 'at') && !ONBOARDING_STEPS.includes(v.at)) return false
+  if (Object.hasOwn(v, 'paused') && typeof v.paused !== 'boolean') return false
+  if (Object.hasOwn(v, 'nudged') && typeof v.nudged !== 'boolean') return false
+  if (Object.hasOwn(v, 'tips') && !['yes', 'no'].includes(v.tips)) return false
+  if (Object.hasOwn(v, 'host') && !['mac', 'linux'].includes(v.host)) return false
+  for (const k of ['nudgeAt', 'doneAt']) if (Object.hasOwn(v, k) && !iso(v[k])) return false
+  if (Object.hasOwn(v, 'steps') && !(isPlainObject(v.steps) && Object.entries(v.steps).every(([k, s]) => ['importer', 'phone', 'messenger'].includes(k) && ['done', 'skipped'].includes(s)))) return false
+  if (Object.hasOwn(v, 'log') && !(Array.isArray(v.log) && v.log.length <= 80 && v.log.every(x => typeof x === 'string' && ONBOARDING_LINE.test(x)))) return false
+  return true
+}
 // One reply shortcut: {id, label, text}. The label is the chip's words, the text the line it adds under the quote.
 const CHIP_ID = /^[a-z0-9][a-z0-9-]{0,39}(?![\s\S])/u
 const chipWords = v => isPlainObject(v) && Object.keys(v).length === 2 && text(v.label, 24) && text(v.text, 500)
@@ -131,7 +150,28 @@ export function updateUiPreferences(path, patch) {
   const stored = readStored(path) || {}
   // Full writes (an older shell's PUT snapshot) are held to the one-Space rule too.
   if (Object.hasOwn(patch, 'spaces')) patch = { ...patch, spaces: oneSpaceEach(patch.spaces, sanitizeUiPreferences(stored).spaces) }
+  if (Object.hasOwn(patch, 'chatOnboarding')) patch = { ...patch, chatOnboarding: mergeChatOnboarding(sanitizeUiPreferences(stored).chatOnboarding, patch.chatOnboarding) }
   return writePreferences(path, stored, { ...stored, ...patch }, patch)
+}
+
+// Two devices acting at once on the chat onboarding (wizard-ux chat-onboarding.js) each write the whole state they
+// read a moment ago. Inside this same synchronous read/merge/rename, a write for the same chat never drops what the
+// box already holds: a step outcome only moves forward (done beats skipped), shown lines are the union in time order,
+// nudged/doneAt stay once set, and a writer that still waits on a step another device finished keeps the stored step.
+const LINE_TIME = l => { const m = /:([a-z0-9]+)$/u.exec(l); return m ? parseInt(m[1], 36) : 0 }
+export function mergeChatOnboarding(stored, next) {
+  if (!isPlainObject(stored) || !isPlainObject(next) || stored.chat !== next.chat) return next
+  const out = { ...next }
+  const steps = { ...(stored.steps || {}) }
+  for (const [k, s] of Object.entries(next.steps || {})) if (steps[k] !== 'done') steps[k] = s
+  if (Object.keys(steps).length) out.steps = steps
+  const lines = [...new Set([...(stored.log || []), ...(next.log || [])])]
+  out.log = lines.map((l, i) => [l, i]).sort((a, b) => LINE_TIME(a[0]) - LINE_TIME(b[0]) || a[1] - b[1]).map(([l]) => l).slice(-80)
+  if (stored.nudged === true) out.nudged = true
+  if (stored.doneAt && !out.doneAt) out.doneAt = stored.doneAt
+  const STEP_IDS = ['importer', 'phone', 'messenger']
+  if (STEP_IDS.includes(out.at) && steps[out.at] && STEP_IDS.includes(stored.at) && !steps[stored.at]) out.at = stored.at
+  return out
 }
 
 // Item operations on shared lists. PUT replaces a whole list, so a device that had not pulled yet erased
