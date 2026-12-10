@@ -9,6 +9,13 @@ import { STATUS_PROTOCOL_INSTRUCTIONS } from '../../server/thread-status.mjs'
 import { notificationScene, checkBoundNotification, phoneReplyScene, checkPhoneReplyNote } from './scheduler-notify.mjs'
 
 const featureScenes = {
+  // wizard-os issue 1514: another chat holds the agent (Hermes reports a live turn on another thread), this one has none.
+  'wait-behind-other-chat': async kind => {
+    const stops = []
+    const s = await scene(kind, { activeSessionReader: async () => ['parity-other-thread'], sessionLeaseReader: async () => false,
+      cancelNotStartedRun: async r => { stops.push(r.upstreamRunId); return true }, runQueueNotStartedSeconds: 5, runQueuePollIntervalMs: 200 })  // the rescue runs on the poll tick
+    return Object.assign(s, { notStartedStops: stops })
+  },
   'archive-source-log': kind => scene(kind, ({ root }) => ({ archiveLogPath: join(root, 'archive-log.jsonl') })),
   'thread-tracker': kind => scene(kind, { threadTracker: true }),
   // Issue 811: a runtime that applies, so the Service's own managed-harness write runs at start.

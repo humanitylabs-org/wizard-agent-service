@@ -980,6 +980,40 @@ export const serverChecks = {
   },
   // 8-9 Nov 2026: a gateway restart drain failed every accepted-but-unstarted reply with runtime_draining and
   // each thread showed "Reply not sent" until James tapped Retry. The queue now sends it again by itself, once.
+  // wizard-os issue 1514: a reply Hermes holds queued while another chat's turn works on the agent was stopped after
+  // ~60 s, resent three times and shown "Not sent". Main keeps it queued and lists it as waiting for another chat;
+  // routed agents have no never-started rescue, so nothing about their list changes.
+  'wait-behind-other-chat': async s => {
+    const listed = async () => (await (await s.request('/api/sessions?view=list')).json()).data.find(x => x.id === 'wizard_parity')
+    assert.equal((await s.request('/api/sessions/wizard_parity', { ...post({ hidden: false, title: 'Parity · waits' }), method: 'PATCH' })).status, 200)
+    const first = await admit(s, { input: 'Synthetic words sent while another chat works' })
+    const upstream = [...s.runs.values()].at(-1)
+    Object.assign(upstream, { status: 'queued', updated_at: Date.now() / 1000 })
+    const main = s.kind === 'main'
+    let item
+    for (let n = 0; n < 60; n++) {
+      await s.request('/v1/runs/' + first.run_id)
+      item = await listed()
+      if (main ? item?.queueReason === 'other_chat' : ACTIVE.has(item?.status)) break
+      await new Promise(r => setTimeout(r, 100))
+    }
+    if (main) {
+      assert.equal(item?.queueReason, 'other_chat', 'main: the waiting reply says it waits for another chat')
+      // Past the never-started rescue's wait (5 s here, 60 s on a box): still waiting, never stopped.
+      const until = Date.now() + 6500
+      while (Date.now() < until) { await s.request('/v1/runs/' + first.run_id); await new Promise(r => setTimeout(r, 250)) }
+      item = await listed()
+      assert.equal(item?.queueReason, 'other_chat', 'main: still waiting for the other chat after the rescue window')
+    } else assert.notEqual(item?.queueReason, 'other_chat', `${s.kind}: routed lists are unchanged`)
+    assert.ok(ACTIVE.has(item?.status), `${s.kind}: the reply still counts as sending, not failed`)
+    assert.deepEqual(s.notStartedStops ?? [], [], `${s.kind}: nothing stops a reply that only waits its turn`)
+    const sends = s.seen.filter(r => r.method === 'POST' && /\/(?:v1\/runs|chat\/stream)$/.test(r.path)).length
+    assert.equal(sends, 1, `${s.kind}: sent once, never resent`)
+    // Hermes starts it once the other chat is done: the waiting line clears.
+    Object.assign(upstream, { status: 'running', updated_at: Date.now() / 1000 })
+    for (let n = 0; n < 40; n++) { await s.request('/v1/runs/' + first.run_id); item = await listed(); if (item?.queueReason !== 'other_chat') break; await new Promise(r => setTimeout(r, 50)) }
+    assert.notEqual(item?.queueReason, 'other_chat', `${s.kind}: the waiting line clears once it starts`)
+  },
   'restart-refused-resend': async s => {
     const input = 'Synthetic owner words sent while the gateway restarted.'
     const first = await admit(s, { input })
