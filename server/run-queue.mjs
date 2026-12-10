@@ -51,6 +51,14 @@ const RESTART_REFUSED_ERROR = 'runtime_draining'
 const RESTART_PENDING = 'restart_pending'
 const RESTART_RESEND_WINDOW_SECONDS = 30 * 60 // a refusal older than this (Wizard itself was down) stays visible with Retry
 export const NOT_STARTED_SAFE_ERROR = 'Your agent took this message but never started on it, even after Wizard sent it again. Your message is saved. Tap Retry, or open Troubleshooter if it keeps happening.'
+// Issue 913: the same give-up for a message carrying several pictures says what to change.
+export const notStartedPicturesError = (pictures) => `Your agent could not start on this message with ${pictures} pictures at once, even after Wizard sent it again. Your message is saved. Send fewer pictures at a time, or tap Retry.`
+// Issue 913: Hermes takes longer to start a heavy message (pictures go inline), and each resend starts that over, so a
+// 4-photo message on a long thread was cancelled at 60 s four times and never started. The not-started window grows
+// with the saved request: NOT_STARTED_SECONDS_PER_MB more per MB, at most NOT_STARTED_MAX_EXTRA_SECONDS. A text-only
+// message (well under 35 KB) keeps the plain window.
+export const NOT_STARTED_SECONDS_PER_MB = 30
+export const NOT_STARTED_MAX_EXTRA_SECONDS = 240
 export const INTERRUPT_RECOVERY_PREFIX = 'wizard-interrupt-recovery-'
 export const INTERRUPTED_SAFE_ERROR = 'Wizard restarted while this was running, so the reply was cut off.'
 // Pending steer replay: Hermes accepts a steer (POST /v1/runs/<id>/steer -> 200) and injects it at the
@@ -378,6 +386,7 @@ export class DurableRunQueue {
     this.failureProjections = new Map()
     this.gaveUpAt = []
     this.notStartedSince = new Map()
+    this.notStartedBytes = new Map() // public run id -> saved request size, read once (bodies never change)
     // Never-started replies Hermes holds only because another chat is working on the agent (issue 1514).
     // publicRunId -> sessionId. Not stored: it is folded into the list/thread revisions so cached lists re-project.
     this.behindOtherChat = new Map()
@@ -2002,7 +2011,8 @@ export class DurableRunQueue {
         continue
       }
       this.behindOtherChat.delete(record.publicRunId)
-      if (now - this.notStartedSince.get(record.publicRunId) < this.notStartedSeconds) continue
+      const waitSeconds = this._notStartedWindow(record)
+      if (now - this.notStartedSince.get(record.publicRunId) < waitSeconds) continue
       const generation = (record.idempotencyKey.match(/^wizard-not-started-requeue-(\d)-/)?.[1] ?? '0') | 0
       let held
       try { held = await this.leaseHeld(record) } catch { held = null }
@@ -2015,13 +2025,13 @@ export class DurableRunQueue {
       let cancelled = false
       try { cancelled = (await this.cancelUpstream(record)) === true } catch { cancelled = false }
       // A cancel Hermes will not confirm cannot be resent safely; it must still not wait forever.
-      const giveUp = generation >= NOT_STARTED_MAX_RESENDS || (!cancelled && stalledFor >= (NOT_STARTED_MAX_RESENDS + 1) * this.notStartedSeconds)
+      const giveUp = generation >= NOT_STARTED_MAX_RESENDS || (!cancelled && stalledFor >= (NOT_STARTED_MAX_RESENDS + 1) * this.notStartedSeconds + (waitSeconds - this.notStartedSeconds))
       if (giveUp) {
         // Give up honestly. If Hermes does start it later, its answer lands in the thread and the failure stops
         // showing (the failure predates that answer).
         this._update(record.publicRunId, { status: 'failed', waitingReason: '', terminalAt: nowSeconds(),
           payload: { ...(record.payload ?? {}), status: 'failed', last_event: 'run.not_started', reconciled_reason: 'not_started_gave_up',
-            upstream_cancelled: cancelled, safe_error: NOT_STARTED_SAFE_ERROR } })
+            upstream_cancelled: cancelled, safe_error: this._notStartedSafeError(record) } })
         // The production cancel marks the run owner-stopped so Hermes's `cancelled` is never resumed. This cancel
         // was Wizard's, not the owner's: clear that marker or savedRetry/Retry would refuse the row (409).
         if (!ownerStoppedBefore) this._clearOwnerStop(record)
@@ -2053,12 +2063,36 @@ export class DurableRunQueue {
       } catch { /* the next tick tries again */ }
     }
     for (const id of this.notStartedSince.keys()) if (!seen.has(id)) this.notStartedSince.delete(id)
+    for (const id of this.notStartedBytes.keys()) if (!seen.has(id)) this.notStartedBytes.delete(id)
     for (const id of [...this.behindOtherChat.keys()]) if (!seen.has(id)) this.behindOtherChat.delete(id)
     // Keep the stall clock only for a resend still waiting to launch; once Hermes leaves `queued` (or the row ends)
     // the reply has started and health stops counting it.
     for (const id of this.stalledSince.keys()) if (!seen.has(id) && !WAITING_TO_LAUNCH.has(this._statusOf(id))) this.stalledSince.delete(id)
     const horizon = now - 15 * 60
     while (this.gaveUpAt.length && this.gaveUpAt[0] < horizon) this.gaveUpAt.shift()
+  }
+
+  // Seconds a reply Hermes took may stay `queued` before it is cancelled and resent (see NOT_STARTED_SECONDS_PER_MB).
+  // The size comes from SQLite, so the multi-MB body itself is never loaded for it.
+  _notStartedWindow(record) {
+    let bytes = this.notStartedBytes.get(record.publicRunId)
+    if (bytes === undefined) {
+      const row = this._statement('SELECT length(CAST(body AS BLOB)) AS body, length(CAST(fold_body AS BLOB)) AS fold FROM wizard_run_queue WHERE public_run_id = ?').get(record.publicRunId)
+      bytes = Math.max(Number(row?.body) || 0, Number(row?.fold) || 0)
+      this.notStartedBytes.set(record.publicRunId, bytes)
+    }
+    return this.notStartedSeconds + Math.min(NOT_STARTED_MAX_EXTRA_SECONDS, Math.floor(bytes / (1024 * 1024) * NOT_STARTED_SECONDS_PER_MB))
+  }
+
+  _notStartedSafeError(record) {
+    let pictures = 0
+    try {
+      const input = JSON.parse(String(record.foldBody || record.body || '{}'))?.input
+      for (const message of Array.isArray(input) ? input : []) {
+        for (const part of Array.isArray(message?.content) ? message.content : []) if (part?.type === 'image_url') pictures++
+      }
+    } catch { pictures = 0 }
+    return pictures >= 2 ? notStartedPicturesError(pictures) : NOT_STARTED_SAFE_ERROR
   }
 
   _statusOf(publicRunId) {

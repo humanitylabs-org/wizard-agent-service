@@ -125,9 +125,12 @@ export function readAgentAudio(home, raw, maxBytes) {
  * agent text in argv. `probe` -> seconds or null; `cut` -> one mono 16 kHz WAV part (Buffer, possibly empty).
  */
 export function ffmpegMedia({ ffmpeg = process.env.WIZARD_FFMPEG || 'ffmpeg', ffprobe = process.env.WIZARD_FFPROBE || 'ffprobe', spawnImpl = spawn, timeoutMs = 120_000 } = {}) {
-  const run = (bin, args, fd, limit) => new Promise((resolveRun, rejectRun) => {
+  // `input` (a Buffer) is written to the child's stdin instead of handing it a file descriptor.
+  const run = (bin, args, fd, limit, input = null) => new Promise((resolveRun, rejectRun) => {
     let child
-    try { child = spawnImpl(bin, args, { stdio: ['ignore', 'pipe', 'pipe', fd], windowsHide: true }) } catch (error) { rejectRun(error); return }
+    const stdio = input ? ['pipe', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe', fd]
+    try { child = spawnImpl(bin, args, { stdio, windowsHide: true }) } catch (error) { rejectRun(error); return }
+    if (input) { child.stdin.on('error', () => {}); child.stdin.end(input) }
     const out = []
     let size = 0
     let err = ''
@@ -154,6 +157,13 @@ export function ffmpegMedia({ ffmpeg = process.env.WIZARD_FFMPEG || 'ffmpeg', ff
     async cut(fd, start, seconds) {
       const wav = await run(ffmpeg, ['-nostdin', '-hide_banner', '-loglevel', 'error', '-ss', String(start), '-t', String(seconds), '-i', '/dev/fd/3', '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', '-map_metadata', '-1', '-fflags', '+bitexact', '-flags:a', '+bitexact', '-f', 'wav', 'pipe:1'], fd, 64 * 1024 * 1024)
       return sealWav(wav)
+    },
+    // Issue 913: one still picture as a JPEG whose longest side is at most `side` px (never enlarged), metadata
+    // dropped. Rejects when ffmpeg fails or the result would not be smaller than the picture it was given.
+    async shrinkPicture(bytes, side) {
+      return run(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-i', 'pipe:0', '-frames:v', '1',
+        '-vf', `scale=w='min(${side},iw)':h='min(${side},ih)':force_original_aspect_ratio=decrease`,
+        '-map_metadata', '-1', '-q:v', '4', '-f', 'image2pipe', '-c:v', 'mjpeg', 'pipe:1'], null, bytes.length - 1, bytes)
     },
   }
 }

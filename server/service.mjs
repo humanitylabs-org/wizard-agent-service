@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url'
 import { createRemoteJWKSet, jwtVerify } from 'jose'
 import { contentDisposition } from './content-disposition.mjs'
 import { createDevices, devicesTool } from './devices.mjs'
-import { sealWav, transcribeTool } from './transcribe.mjs'
+import { ffmpegMedia, sealWav, transcribeTool } from './transcribe.mjs'
 import { applyScreenContext, createScreenContextResolver, screenContextInstructions, SCREEN_NOTE_FIELD, youTubeAudioTranscriber } from './screen-context.mjs'
 import { collapseSpeechRepeats } from './speech-repeats.mjs'
 import { projectOpenAskSession, backgroundHelperStatus, threadBackground, liveWorker, ENDED_WITH_ERROR, replyEpoch } from './open-ask.mjs'
@@ -2163,18 +2163,59 @@ function imageMimeFromMagic(bytes) {
   return ''
 }
 
-function nativeImageParts(files) {
-  const parts = []
-  let totalBytes = 0
+// Issue 913: a message with two or more pictures adding up to more than PHOTO_SHRINK_FROM_BYTES sends each big one
+// smaller. Full-size phone shots went inline as ~1 MB of base64 each and that whole body rode every step before the
+// turn started (the queue row, Hermes' admission, its run.started echo), so a 4-photo message on a long thread never
+// started in time. PHOTO_SHRINK_SIDE is the longest side Claude scales a picture down to itself, so the model sees the
+// same picture. A single photo (whatever its size), small photos, GIFs, WebPs and see-through PNGs go exactly as
+// before; the original stays in Files and its path still rides in WIZARD_FILES_V1.
+const PHOTO_SHRINK_FROM_BYTES = 1024 * 1024
+const PHOTO_SHRINK_MIN_BYTES = 300 * 1024
+const PHOTO_SHRINK_SIDE = 1568
+const PHOTO_SHRINK_AT_ONCE = 3
+const photoMedia = ffmpegMedia({ timeoutMs: 20_000 })
+const defaultShrinkPhoto = (bytes) => photoMedia.shrinkPicture(bytes, PHOTO_SHRINK_SIDE)
+
+// A JPEG would turn see-through parts black: a PNG with an alpha channel (colour types 4 and 6) or a tRNS chunk before
+// its pixels stays as it is. WebP (may be see-through) and GIF (may move) are never converted.
+const pngSeeThrough = (bytes) => {
+  if (bytes.length > 25 && (bytes[25] === 4 || bytes[25] === 6)) return true
+  const pixels = bytes.indexOf('IDAT')
+  const transparency = bytes.indexOf('tRNS')
+  return transparency !== -1 && (pixels === -1 || transparency < pixels)
+}
+const shrinkable = (picture) => picture.bytes.length > PHOTO_SHRINK_MIN_BYTES
+  && (picture.mime === 'image/jpeg' || (picture.mime === 'image/png' && !pngSeeThrough(picture.bytes)))
+
+async function nativeImageParts(files, shrinkPhoto = defaultShrinkPhoto) {
+  const pictures = []
   for (const file of files) {
     const mime = file.mime.toLowerCase() === 'image/jpg' ? 'image/jpeg' : file.mime.toLowerCase()
     if (!['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(mime)) continue
-    if (file.bytes < 1 || file.bytes > WIZARD_AGENT_IMAGE_LIMIT || totalBytes + file.bytes > WIZARD_AGENT_IMAGE_LIMIT) continue
+    if (file.bytes < 1 || file.bytes > WIZARD_AGENT_IMAGE_LIMIT) continue
     let bytes
     // Media-folder files carry the service's own path; Inbox files are read where the Inbox put them.
     try { bytes = readFileSync(Object.hasOwn(file, 'localPath') ? file.localPath : file.trusted_path) } catch { continue }
     if (bytes.length !== file.bytes || file.sha256 && createHash('sha256').update(bytes).digest('hex') !== file.sha256) continue
     if (imageMimeFromMagic(bytes) !== mime) continue
+    pictures.push({ mime, bytes })
+  }
+  if (pictures.length >= 2 && pictures.reduce((sum, picture) => sum + picture.bytes.length, 0) > PHOTO_SHRINK_FROM_BYTES) {
+    const big = pictures.filter(shrinkable)
+    for (let start = 0; start < big.length; start += PHOTO_SHRINK_AT_ONCE) {
+      await Promise.all(big.slice(start, start + PHOTO_SHRINK_AT_ONCE).map(async (picture) => {
+        let smaller
+        try { smaller = await shrinkPhoto(picture.bytes) } catch { return } // no ffmpeg, or it failed: the original goes
+        if (!Buffer.isBuffer(smaller) || !smaller.length || smaller.length >= picture.bytes.length || imageMimeFromMagic(smaller) !== 'image/jpeg') return
+        picture.bytes = smaller
+        picture.mime = 'image/jpeg'
+      }))
+    }
+  }
+  const parts = []
+  let totalBytes = 0
+  for (const { mime, bytes } of pictures) {
+    if (totalBytes + bytes.length > WIZARD_AGENT_IMAGE_LIMIT) continue
     parts.push({ type: 'image_url', image_url: { url: `data:${mime};base64,${bytes.toString('base64')}` } })
     totalBytes += bytes.length
   }
@@ -2185,10 +2226,10 @@ const TEXT_ONLY_IMAGE_NOTE = '\n\n[WIZARD_IMAGE_INTENT_V1]\nYour current model c
 
 const VISION_HELPER_IMAGE_NOTE = '\n\n[WIZARD_IMAGE_INTENT_V1]\nYour own model cannot see images, so the attached images were saved at the paths in WIZARD_FILES_V1 instead. Look at each one with vision_analyze on its path before answering; it runs on a confidential image model on the same private route. Ask it the specific question you need, and call it again for any detail you are unsure of. Never guess what an image shows.\n[/WIZARD_IMAGE_INTENT_V1]'
 
-function appendFileMarker(input, files, includeNativeImages = false) {
+async function appendFileMarker(input, files, includeNativeImages = false, shrinkPhoto = defaultShrinkPhoto) {
   const withHelper = includeNativeImages === 'text-only-helper'
   const textOnly = includeNativeImages === 'text-only' || withHelper
-  const images = includeNativeImages && !textOnly ? nativeImageParts(files) : []
+  const images = includeNativeImages && !textOnly ? await nativeImageParts(files, shrinkPhoto) : []
   const imageFiles = files.filter((file) => file.mime.toLowerCase().startsWith('image/'))
   const toolInspection = textOnly && imageFiles.length ? (withHelper ? VISION_HELPER_IMAGE_NOTE : TEXT_ONLY_IMAGE_NOTE) : imageFiles.length > images.length
     ? '\n\n[WIZARD_IMAGE_INTENT_V1]\nThese attached images are direct user evidence. Inspect images with a trusted_path in WIZARD_FILES_V1 with vision_analyze before answering. If placement_error is set, use native image content when available; otherwise explain that the image is unavailable.\n[/WIZARD_IMAGE_INTENT_V1]'
@@ -2216,7 +2257,7 @@ function appendFileMarker(input, files, includeNativeImages = false) {
   return [message]
 }
 
-export async function prepareRunBody(body, resolveFiles, includeNativeImages = false, projectFiles = async (files) => files) {
+export async function prepareRunBody(body, resolveFiles, includeNativeImages = false, projectFiles = async (files) => files, { shrinkPhoto = defaultShrinkPhoto } = {}) {
   const value = parseJsonBody(body)
   const recovered = recoverProjectedFileChips(value.input)
   const declared = Object.hasOwn(value, 'wizard_file_ids')
@@ -2234,7 +2275,7 @@ export async function prepareRunBody(body, resolveFiles, includeNativeImages = f
   delete value.wizard_file_ids
   if (!ids.length) return { body: Buffer.from(JSON.stringify(value)), trustedPaths: [] }
   const files = await projectFiles(await resolveFiles(ids))
-  value.input = appendFileMarker(value.input, files, includeNativeImages)
+  value.input = await appendFileMarker(value.input, files, includeNativeImages, shrinkPhoto)
   return {
     body: Buffer.from(JSON.stringify(value)),
     // Files in the shared user-files folder are the user's own files, not secrets: the agent may name them.
@@ -3212,6 +3253,8 @@ export function createWizardServer(options = {}) {
   } catch (error) { void lifetime.drain(); throw error }
 }
 function buildWizardServer(options, lifetime) {
+  // Issue 913: how a message's several photos are made smaller before they go inline (tests and parity scenes stand in).
+  const photoShrink = { shrinkPhoto: options.shrinkPhoto ?? defaultShrinkPhoto }
   const distDir = resolve(options.distDir ?? resolve(process.cwd(), 'dist'))
   const upstreamOrigin = confinedUpstream(options.upstreamOrigin ?? 'http://127.0.0.1:8642')
   const sttOrigin = confinedUpstream(options.sttOrigin ?? 'http://127.0.0.1:8864')
@@ -4048,7 +4091,7 @@ function buildWizardServer(options, lifetime) {
     isThreadVisible: (session) => isHumanSession(session, false),
     mainSecrets: [hermesKey, options.inboxToken ?? ''].filter(Boolean),
     accessOk: async (request) => !(request[TAILNET_INGRESS] || baseRequireAccess) || await accessVerified(request, request[TAILNET_INGRESS] ? tailnetVerifier : baseAccessVerifier),
-    prepareAgentRun: (agent, body) => prepareRunBody(body, resolveFiles, agentModelSeesImages(agent) ? true : agentVisionHelper(agent) ? 'text-only-helper' : 'text-only', files => placeAgentFiles(agent, files, agentRuntime)),
+    prepareAgentRun: (agent, body) => prepareRunBody(body, resolveFiles, agentModelSeesImages(agent) ? true : agentVisionHelper(agent) ? 'text-only-helper' : 'text-only', files => placeAgentFiles(agent, files, agentRuntime), photoShrink),
     deliveryToken: options.agentDeliveryToken ?? '',
     deliver: async (agent, payload) => {
       if (agent.id !== MAIN_AGENT_ID && agent.runtime.kind === 'external') throw new AgentError(409, 'external_agent_read_only', 'agent.runtime')
@@ -7382,7 +7425,7 @@ function buildWizardServer(options, lifetime) {
         .sort((a, b) => b.createdAt - a.createdAt)[0] : null
       const raw = Buffer.from(JSON.stringify({ session_id: sessionId, input,
         ...(locked ? { model: locked.model, provider: locked.provider, require_model_lock: true } : {}) }))
-      const prepared = await prepareRunBody(raw, resolveFiles, true)
+      const prepared = await prepareRunBody(raw, resolveFiles, true, undefined, photoShrink)
       const body = prepared.body
       const projected = directBody('POST', '/v1/runs', body, contract, osInstructions, runTitleNote, askMaxNow, smartInboxOn)
       if (await helperSessionActive(sessionId)) {
@@ -10521,7 +10564,7 @@ function buildWizardServer(options, lifetime) {
           catch (error) { sendJson(response, error.status, { error: { code: error.code, message: error.message } }); return }
         }
         if (queuedProxyRecord && queuedPath[2] === 'steer' && !queuedProxyRecord.upstreamRunId) {
-          const prepared = await prepareRunBody(body, resolveFiles, true)
+          const prepared = await prepareRunBody(body, resolveFiles, true, undefined, photoShrink)
           const guidance = trackerOn() ? expandReplyToInput(parseJsonBody(prepared.body).input, id => threadItems.titleOf('hermes', queuedProxyRecord.sessionId, id)) : parseJsonBody(prepared.body).input
           const updated = await runQueue.appendGuidance(
             queuedProxyRecord.publicRunId, guidance, prepared.trustedPaths)
@@ -10587,7 +10630,7 @@ function buildWizardServer(options, lifetime) {
         // turn is admitted (its screenshot joins the files only when the resolver needs it); a note a client sends is dropped.
         if (body && request.method === 'POST' && (upstreamPath === '/v1/runs' || steerPathId)) body = await applyScreenContext(body, resolveScreenContext, { allowed: !operator && !steerPathId && principal.kind === 'owner' })
         if (body && (upstreamPath === '/v1/runs' || steerPathId)) {
-          const prepared = await prepareRunBody(body, resolveFiles, upstreamPath === '/v1/runs')
+          const prepared = await prepareRunBody(body, resolveFiles, upstreamPath === '/v1/runs', undefined, photoShrink)
           body = prepared.body
           trustedPaths = prepared.trustedPaths
           audioPaths = prepared.audioPaths ?? []
