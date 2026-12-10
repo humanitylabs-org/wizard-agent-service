@@ -2780,6 +2780,21 @@
       "policy_exemptions": []
     },
     {
+      "id": "chat-bare-app-paths",
+      "description": "humanitylabs-org/wizard-ux issue 2793 (a bug fix, on for everyone): a bare Wizard path in a reply (\"Here's the chat: /messenger/.\") whose first folder is an installed app's folder or /wizard-os-home/ is a tappable link that opens that app inside Wizard, like [Messenger](/messenger/); trailing punctuation stays outside, and filesystem paths (/home/..., /etc/hosts), unknown folders, //host and code stay plain text.",
+      "layer": "ux",
+      "how_to_test": "Render the same reply in a main thread and in a routed thread of each kind (host profile, container, restricted, read through /sessions?agent=) on phone and desktop; assert only /messenger/ is a link, the full stop stays outside, /home/oscar/x and /etc/hosts stay plain, and tapping it opens Messenger inside Wizard with no new tab.",
+      "source_refs": [
+        "wizard-ux/web/core/chat-kit.js"
+      ],
+      "reference_tests": [
+        "wizard-ux/tests/autolink.test.mjs",
+        "wizard-ux/tests/qa-bare-app-path-links.cjs"
+      ],
+      "fixture": null,
+      "policy_exemptions": []
+    },
+    {
       "id": "pending-first-send",
       "description": "Create an empty main/agent thread and send once",
       "layer": "ux",
