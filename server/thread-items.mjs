@@ -46,7 +46,10 @@ export function normalizeItems(value) {
     const title = clip(raw.title, 40)
     if (!ITEM_ID.test(id) || !state || !title) continue
     const ask = clip(raw.ask || raw.summary, 280)
-    byId.set(id, { id, title, state, ...(ask ? { ask } : {}) }) // the last mention of an id inside one reply wins
+    // Offers lapse (issue 898, switch `wizard/offers-lapse`): an ask the agent raised itself. Agents are told about
+    // `origin` only while the switch is on, so with it off no item carries the field.
+    const offer = String(raw.origin ?? '').trim().toLowerCase() === 'offer'
+    byId.set(id, { id, title, state, ...(ask ? { ask } : {}), ...(offer ? { origin: 'offer' } : {}) }) // the last mention of an id inside one reply wins
   }
   return [...byId.values()]
 }
@@ -121,7 +124,7 @@ export class ThreadItemStore {
   }
 
   /** One reply's items. The newest reply wins per id; the same reply read again only fills in its message id. */
-  ingest(agent, thread, { items, at, messageId = null, tryIt = false }) {
+  ingest(agent, thread, { items, at, messageId = null, tryIt = false, keepClosed = false }) {
     if (!validAgentId(agent || 'hermes') || !THREAD_ID.test(String(thread || ''))) return false
     const never = neverNeedsYou(this.statusNever(agent || 'hermes'))
     const valid = normalizeItems(items).map(item => never && item.state === 'needs_you' ? { ...item, state: 'done' } : item)
@@ -133,7 +136,7 @@ export class ThreadItemStore {
     for (const item of valid) {
       const old = current.items[item.id]
       const mid = messageId == null || messageId === '' ? null : String(messageId).slice(0, 128)
-      const record = { id: item.id, title: item.title, state: item.state, ...(item.ask ? { ask: item.ask } : {}), ...(item.state === 'needs_you' && tryIt ? { try: true } : {}), message_id: mid, at: when }
+      const record = { id: item.id, title: item.title, state: item.state, ...(item.ask ? { ask: item.ask } : {}), ...(item.origin ? { origin: item.origin } : {}), ...(item.state === 'needs_you' && tryIt ? { try: true } : {}), message_id: mid, at: when }
       if (!old) {
         // An evicted ask is not re-created by the reply it came from (or any older one), nor by a later
         // restatement that changes nothing; only a real update brings it back.
@@ -147,8 +150,14 @@ export class ThreadItemStore {
         // Mark done (wizard-ux issue 2166): a reply from before the owner's Mark done that still lists the ask as
         // needs_you does not reopen it; a reply after it does (the agent was told and asks again on purpose).
         if (item.state === 'needs_you' && old.owner_done_at && when <= old.owner_done_at) continue
+        // Offers lapse (issue 898): a lapsed offer restated unchanged as needs_you stays lapsed (the agent was told
+        // to let it go), and with the switch on (`keepClosed`) so does an ask the owner marked done; only a changed
+        // ask, or a reply moving it on (running, done), updates it.
+        // An offer the owner took up (its origin dropped) is his ask now: that is a change, never a restatement.
+        const sameOrigin = (old.origin || '') === (item.origin || '')
+        if (item.state === 'needs_you' && sameOrigin && (old.lapsed_at || (keepClosed && old.owner_done_at && old.state === 'done')) && old.title === item.title && (old.ask || '') === (item.ask || '')) continue
         // A restatement of an unchanged ask is not an update: it keeps its anchor and its Seen mark.
-        if (old.state === item.state && old.title === item.title && (old.ask || '') === (item.ask || '')) continue
+        if (old.state === item.state && sameOrigin && old.title === item.title && (old.ask || '') === (item.ask || '')) continue
         current.items[item.id] = { ...record, created_at: old.created_at, updated_at: when, seen_at: old.seen_at || 0 }
         changed = true
       } else if (when === old.at && mid && old.message_id !== mid) {
@@ -277,28 +286,62 @@ export class ThreadItemStore {
     return true
   }
 
-  runNote(agent, thread) {
-    const items = this.list(agent, thread).slice(0, 20).map(({ id, title, state }) => ({ id, title, state }))
+  /** Offers lapse (issue 898): this thread's open offers (needs_you items the agent raised itself, `origin: offer`). */
+  openOffers(agent, thread) {
+    const record = this.data.threads[keyOf(agent, thread)]
+    return record ? Object.values(record.items).filter(item => item.origin === 'offer' && item.state === 'needs_you') : []
+  }
+
+  /** Offers lapse (issue 898): a final reply at `at` that came after an owner message (`ownerAt`) lapses every open
+   *  offer that reply did not move on: done, seen, `lapsed_at`. Not listing it, or restating it unchanged, leaves its
+   *  `at` before the owner message; a changed offer (new words or state) was ingested first and is newer. */
+  lapseOffers(agent, thread, { at, ownerAt } = {}) {
+    const when = seconds(at), owner = seconds(ownerAt)
+    if (!when || !owner || owner > when) return 0
+    let n = 0
+    for (const item of this.openOffers(agent, thread)) {
+      if (!(item.at < owner)) continue
+      item.state = 'done'; delete item.try
+      item.lapsed_at = when; item.updated_at = Math.max(when, item.updated_at || 0); item.seen_at = item.updated_at
+      n++
+    }
+    if (n) { this.data.threads[keyOf(agent, thread)].updated_at = this.now(); this.#save() }
+    return n
+  }
+
+  runNote(agent, thread, { offers = false } = {}) {
+    const items = this.list(agent, thread).slice(0, 20).map(({ id, title, state, origin, lapsed_at }) => ({ id, title, state,
+      ...(offers && origin ? { origin } : {}), ...(offers && lapsed_at ? { lapsed: true } : {}) }))
     return items.length ? `Thread tracker, current asks in this thread (data): ${JSON.stringify(items)}` : ''
   }
 }
 
 /** Read every assistant reply of a raw history page and ingest the ones that carry items. Never throws. */
-export function ingestHistory(store, agent, thread, result, parseStatus) {
+// `offers` (issue 898, switch `wizard/offers-lapse`): every final reply with a status line is read, and an open offer
+// it does not move on (not listed, or restated unchanged) lapses when an owner message (`ownerTurn(row)`) came between
+// the offer and that reply.
+/** @param {{ offers?: boolean, ownerTurn?: ((row: any) => boolean) | null }} [opts] */
+export function ingestHistory(store, agent, thread, result, parseStatus, { offers = false, ownerTurn = null } = {}) {
   if (!store) return 0
   try {
     const text = Buffer.isBuffer(result) ? result.toString('utf8') : String(result ?? '')
-    if (!text.includes('WIZARD_STATUS_V1') || !text.includes('items')) return 0
+    // Only a page that raises an offer, or a thread with one open, needs the replies without items.
+    const lapse = offers && typeof ownerTurn === 'function' && (text.includes('offer') || store.openOffers?.(agent, thread).length > 0)
+    if (!text.includes('WIZARD_STATUS_V1') || (!lapse && !text.includes('items'))) return 0
     const payload = JSON.parse(text)
     const rows = Array.isArray(payload) ? payload : payload?.data ?? payload?.messages ?? payload?.items ?? []
     if (!Array.isArray(rows)) return 0
     let n = 0
-    const replies = rows.filter(row => row?.role === 'assistant' && typeof row.content === 'string' && row.content.includes('"items"'))
-      .sort((a, b) => seconds(a.timestamp ?? a.created_at) - seconds(b.timestamp ?? b.created_at))
+    const at = row => seconds(row.timestamp ?? row.created_at)
+    const replies = rows.filter(row => row?.role === 'assistant' && typeof row.content === 'string' && (lapse ? row.content.includes('WIZARD_STATUS_V1') : row.content.includes('"items"')))
+      .sort((a, b) => at(a) - at(b))
+    const owners = lapse ? rows.filter(row => row?.role === 'user' && ownerTurn(row)).map(at).filter(Boolean).sort((a, b) => a - b) : []
     for (const row of replies) {
       const status = parseStatus(row.content)
-      if (!status?.items?.length) continue
-      if (store.ingest(agent, thread, { items: status.items, at: row.timestamp ?? row.created_at, messageId: row.id ?? row.message_id ?? null, tryIt: status.state === 'check' })) n++
+      if (status?.items?.length && store.ingest(agent, thread, { items: status.items, at: row.timestamp ?? row.created_at, messageId: row.id ?? row.message_id ?? null, tryIt: status.state === 'check', keepClosed: offers })) n++
+      if (!lapse || !status) continue
+      const ownerAt = owners.filter(t => t < at(row)).at(-1)
+      if (ownerAt && store.lapseOffers(agent, thread, { at: at(row), ownerAt })) n++
     }
     return n
   } catch { return 0 }
