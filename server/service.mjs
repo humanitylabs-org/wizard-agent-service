@@ -9022,6 +9022,27 @@ function buildWizardServer(options, lifetime) {
         sendJson(response, 200, { thread, agent, items: threadItems.list(agent, thread), counts: threadItems.counts(agent, thread), ...(seen && versioned ? { results } : {}) }, { 'Cache-Control': 'no-store' })
         return
       }
+      // The owner's own Send me tips / No thanks (wizard-ux chat-onboarding.js, the scripted last step after Mac setup):
+      // the same five-day drip the wizard_tips tool starts for the main agent (server/onboarding.mjs), without a run.
+      if (url.pathname === '/wizard/v1/tips') {
+        if (requireAccess && !await accessVerified(request, accessVerifier)) { sendJson(response, 403, { error: 'access_required' }); return }
+        if (!ownerLike(principalOf(request))) { sendJson(response, 403, { error: 'owner_only' }); return }
+        if (request.method !== 'POST') { sendJson(response, 405, { error: 'method_not_allowed' }, { Allow: 'POST' }); return }
+        if (skinOriginRefused(request)) { sendJson(response, 403, { error: 'cross_origin_request' }); return }
+        if (!/^application\/json(?:;|$)/iu.test(String(request.headers['content-type'] || ''))) { sendJson(response, 415, { error: 'json_required' }); return }
+        let input
+        try { input = JSON.parse((await readBoundedBody(request, 4096)).toString('utf8')) } catch { sendJson(response, 400, { error: 'invalid_request' }); return }
+        const action = input?.action
+        if (!['start', 'stop', 'status'].includes(action)) { sendJson(response, 400, { error: 'invalid_action' }); return }
+        if (!onboarding) { sendJson(response, 503, { error: 'scheduler_unavailable' }); return }
+        const answer = await onboarding.call('wizard_tips', { action }, GATEWAY_MAIN_AGENT)
+        const text = answer?.content?.[0]?.text || ''
+        if (answer?.isError) { sendJson(response, 503, { error: 'tips_unavailable', detail: text.slice(0, 300) }); return }
+        let value = {}
+        try { value = JSON.parse(text) } catch { /* plain words */ }
+        sendJson(response, 200, { ok: true, ...value }, { 'Cache-Control': 'no-store' })
+        return
+      }
       if (url.pathname === '/wizard/v1/ui-preferences' || url.pathname === '/wizard/v1/ui-preferences/seed') {
         const seed = url.pathname.endsWith('/seed')
         if (requireAccess && !await accessVerified(request, accessVerifier)) { sendJson(response, 403, { error: 'access_required' }); return }

@@ -77,6 +77,10 @@ const validators = {
   replyShortcuts: v => validChips(v),
   // The installed app the selection menu's Save sends the exact words to (wizard-ux issue 2186); '' = none chosen.
   saveTo: v => typeof v === 'string' && /^(?:[a-z0-9][a-z0-9._-]{0,63})?$/u.test(v), // app-bindings APP_ID_RE's grammar
+  // The chat-based onboarding after Mac setup (wizard-ux chat-onboarding.js): which chat it lives in, the step it waits
+  // on, each step's outcome and the scripted lines already shown, so every device and a reload see the same place.
+  // Written by wizard-setup when it opens the "Meet <name>" chat; a box that never had it never sees the flow.
+  chatOnboarding: v => validChatOnboarding(v),
   // Pinned Chats threads, in pin order, shared by every device of the owner.
   savedWizards: validSavedWizards,
   pinnedChats: v => Array.isArray(v) && v.length <= 300 && v.every(s => typeof s === 'string' && /^[A-Za-z0-9._:-]{1,180}$/.test(s)) && new Set(v).size === v.length,
@@ -85,6 +89,20 @@ const validators = {
   unpinnedChats: v => Array.isArray(v) && v.length <= 300 && v.every(s => typeof s === 'string' && /^[A-Za-z0-9._:-]{1,180}$/.test(s)) && new Set(v).size === v.length,
 }
 const isPlainObject = v => !!v && typeof v === 'object' && !Array.isArray(v)
+const ONBOARDING_STEPS = ['welcome', 'importer', 'phone', 'messenger', 'finish', 'done']
+const ONBOARDING_LINE = /^[a-z0-9][a-z0-9:._-]{0,47}(?![\s\S])/u
+function validChatOnboarding(v) {
+  if (!isPlainObject(v) || Object.keys(v).some(k => !['chat', 'startedAt', 'at', 'paused', 'steps', 'log', 'tips', 'nudgeAt', 'nudged', 'doneAt'].includes(k))) return false
+  if (typeof v.chat !== 'string' || !THREAD_ID.test(v.chat) || !iso(v.startedAt)) return false
+  if (Object.hasOwn(v, 'at') && !ONBOARDING_STEPS.includes(v.at)) return false
+  if (Object.hasOwn(v, 'paused') && typeof v.paused !== 'boolean') return false
+  if (Object.hasOwn(v, 'nudged') && typeof v.nudged !== 'boolean') return false
+  if (Object.hasOwn(v, 'tips') && !['yes', 'no'].includes(v.tips)) return false
+  for (const k of ['nudgeAt', 'doneAt']) if (Object.hasOwn(v, k) && !iso(v[k])) return false
+  if (Object.hasOwn(v, 'steps') && !(isPlainObject(v.steps) && Object.entries(v.steps).every(([k, s]) => ['importer', 'phone', 'messenger'].includes(k) && ['done', 'skipped'].includes(s)))) return false
+  if (Object.hasOwn(v, 'log') && !(Array.isArray(v.log) && v.log.length <= 80 && v.log.every(x => typeof x === 'string' && ONBOARDING_LINE.test(x)))) return false
+  return true
+}
 // One reply shortcut: {id, label, text}. The label is the chip's words, the text the line it adds under the quote.
 const CHIP_ID = /^[a-z0-9][a-z0-9-]{0,39}(?![\s\S])/u
 const chipWords = v => isPlainObject(v) && Object.keys(v).length === 2 && text(v.label, 24) && text(v.text, 500)
