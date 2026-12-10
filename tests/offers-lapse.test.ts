@@ -48,6 +48,12 @@ describe('the tracker ledger', () => {
     // Restated unchanged as needs_you later on: it stays lapsed. Taken up (done) it moves on.
     s.ingest('hermes', 't1', { items: [offer], at: T + 40 })
     expect(state(s, 'glenn-invite')?.state).toBe('done')
+    // Taken up by the owner with the same words but no origin: it is his ask now, open and never lapsing.
+    const { origin: _o, ...adopted } = offer
+    s.ingest('hermes', 't1', { items: [adopted], at: T + 45 })
+    expect(state(s, 'glenn-invite')).toMatchObject({ state: 'needs_you' })
+    expect(state(s, 'glenn-invite')?.origin).toBeUndefined()
+    expect(s.lapseOffers('hermes', 't1', { at: T + 60, ownerAt: T + 55 })).toBe(0)
     s.ingest('hermes', 't1', { items: [{ ...offer, state: 'running' }], at: T + 50 })
     expect(state(s, 'glenn-invite')?.state).toBe('running')
   })

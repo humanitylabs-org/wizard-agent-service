@@ -153,9 +153,11 @@ export class ThreadItemStore {
         // Offers lapse (issue 898): a lapsed offer restated unchanged as needs_you stays lapsed (the agent was told
         // to let it go), and with the switch on (`keepClosed`) so does an ask the owner marked done; only a changed
         // ask, or a reply moving it on (running, done), updates it.
-        if (item.state === 'needs_you' && (old.lapsed_at || (keepClosed && old.owner_done_at && old.state === 'done')) && old.title === item.title && (old.ask || '') === (item.ask || '')) continue
+        // An offer the owner took up (its origin dropped) is his ask now: that is a change, never a restatement.
+        const sameOrigin = (old.origin || '') === (item.origin || '')
+        if (item.state === 'needs_you' && sameOrigin && (old.lapsed_at || (keepClosed && old.owner_done_at && old.state === 'done')) && old.title === item.title && (old.ask || '') === (item.ask || '')) continue
         // A restatement of an unchanged ask is not an update: it keeps its anchor and its Seen mark.
-        if (old.state === item.state && old.title === item.title && (old.ask || '') === (item.ask || '')) continue
+        if (old.state === item.state && sameOrigin && old.title === item.title && (old.ask || '') === (item.ask || '')) continue
         current.items[item.id] = { ...record, created_at: old.created_at, updated_at: when, seen_at: old.seen_at || 0 }
         changed = true
       } else if (when === old.at && mid && old.message_id !== mid) {
