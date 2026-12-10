@@ -3830,6 +3830,23 @@
       ],
       "fixture": "offers-lapse",
       "policy_exemptions": []
+    },
+    {
+      "id": "several-photos-smaller",
+      "description": "Issue 913: a chat message with two or more photos adding up to over 1 MB sends each photo over 300 KB to the agent as a JPEG at most 1568 px on its longest side (ffmpeg in the Service image), so a 4- or 10-screenshot message is a small request that starts on the first send and every picture fits the 5 MB inline budget. A single photo, small photos, GIFs, WebPs and see-through PNGs go exactly as before; the original stays in Files and its path still rides in WIZARD_FILES_V1. Same on every kind (prepareRunBody). The never-started rescue's longer window for a heavy request (30 s per MB, at most 4 extra minutes) and its many-picture give-up words are main's run queue only: routed agents have no never-started rescue (see wait-behind-other-chat).",
+      "layer": "server",
+      "fixture": "several-photos-smaller",
+      "how_to_test": "Through each runtime's actual Service HTTP routes with a stand-in shrinker: upload two 700 KB JPEGs, send them with wizard_file_ids and require both image parts at the model boundary to be the smaller JPEG; send one alone and require its exact original bytes. Synthetic HTTP fixture evidence; tests/photo-send-start.test.ts covers real ffmpeg, the not-started window and the give-up words.",
+      "source_refs": [
+        "server/service.mjs",
+        "server/transcribe.mjs",
+        "server/run-queue.mjs"
+      ],
+      "reference_tests": [
+        "tests/photo-send-start.test.ts",
+        "qa/agent-parity/server-checks.mjs"
+      ],
+      "policy_exemptions": []
     }
   ]
 }

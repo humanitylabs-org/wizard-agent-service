@@ -80,6 +80,34 @@ describe('photos travel smaller (issue 913)', () => {
     expect(notJpeg.images[1]).toBe(`data:image/jpeg;base64,${jpeg(700 * 1024, 2).toString('base64')}`)
   })
 
+  it('never turns see-through PNGs or WebPs into JPEGs', async () => {
+    const dir = await tempDir()
+    const png = (colourType: number, chunk = '') => {
+      const b = Buffer.alloc(600 * 1024, 5)
+      Buffer.from('\x89PNG\r\n\x1a\n', 'binary').copy(b, 0)
+      b.write('IHDR', 12, 'latin1'); b[25] = colourType
+      if (chunk) b.write(chunk, 40, 'latin1')
+      b.write('IDAT', 60, 'latin1')
+      return b
+    }
+    const webp = Buffer.alloc(600 * 1024, 6); webp.write('RIFF', 0, 'latin1'); webp.write('WEBP', 8, 'latin1')
+    const pictures = [['alpha.png', 'image/png', png(6)], ['trns.png', 'image/png', png(2, 'tRNS')], ['photo.webp', 'image/webp', webp]] as const
+    const files = []
+    for (const [name, mime, bytes] of pictures) {
+      const path = join(dir, name); await writeFile(path, bytes)
+      files.push({ id: id(files.length + 1), filename: name, mime, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'), trusted_path: path })
+    }
+    const shrinkPhoto = vi.fn(async () => jpeg(100, 9))
+    const sent = await send(files, shrinkPhoto)
+    expect(shrinkPhoto).not.toHaveBeenCalled()
+    expect(sent.images.map((url: string) => url.slice(0, 16))).toEqual(['data:image/png;b', 'data:image/png;b', 'data:image/webp;'])
+    // An opaque PNG beside them is made smaller.
+    const opaque = png(2), path = join(dir, 'opaque.png'); await writeFile(path, opaque)
+    files.push({ id: id(9), filename: 'opaque.png', mime: 'image/png', bytes: opaque.length, sha256: createHash('sha256').update(opaque).digest('hex'), trusted_path: path })
+    await send(files, shrinkPhoto)
+    expect(shrinkPhoto).toHaveBeenCalledTimes(1)
+  })
+
   const ffmpeg = process.env.WIZARD_FFMPEG || 'ffmpeg'
   const hasFfmpeg = spawnSync(ffmpeg, ['-version']).status === 0
   it.skipIf(!hasFfmpeg)('ffmpeg makes a real phone-size picture smaller, never bigger than 1568 px', async () => {

@@ -4766,4 +4766,29 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     if (s.kind === 'main') assert.equal(row.wizard_attention, undefined, 'main: no Needs you on the lapsed offer')
     else assert.equal(row.wizard_attention?.state, 'needs_you', `${s.kind}: routed list unchanged`)
   },
+  // Issue 913: a message with several big photos sends each smaller (the scene's stand-in shrinker), every picture still
+  // reaching the agent; a single photo goes byte for byte as before. Same on every kind: all share prepareRunBody.
+  'several-photos-smaller': async s => {
+    const photo = (fill) => { const b = Buffer.alloc(700 * 1024, fill); b[0] = 0xff; b[1] = 0xd8; b[2] = 0xff; return b }
+    const ids = []
+    for (const fill of [1, 2]) {
+      const r = await s.upload(photo(fill), `shot-${fill}.jpg`, 'image/jpeg'); assert.equal(r.status, 201)
+      ids.push((await r.json()).file.id)
+    }
+    const sends = () => s.seen.filter(r => r.method === 'POST' && r.path.endsWith('/v1/runs'))
+    // Each send in its own thread, so neither waits behind the other.
+    const pictures = async (session_id, wizard_file_ids) => {
+      if (session_id !== 'wizard_parity') assert.equal((await s.request('/api/sessions', post({ id: session_id, source: 'wizard-mobile', hidden: true }))).status, 201)
+      const before = sends().length
+      assert.equal((await s.request('/v1/runs', post({ session_id, input: 'Synthetic photos', wizard_file_ids }))).status, 202)
+      for (let n = 0; n < 80 && sends().length === before; n++) await new Promise(r => setTimeout(r, 25))
+      assert.equal(sends().length, before + 1, `${s.kind}: the photo message was sent`)
+      const body = sends().at(-1).body
+      return (body.input?.[0]?.content ?? []).filter(p => p.type === 'image_url').map(p => p.image_url.url)
+    }
+    const small = `data:image/jpeg;base64,${s.smallerPhoto.toString('base64')}`
+    assert.deepEqual(await pictures('wizard_parity', ids), [small, small], `${s.kind}: both photos go smaller and both reach the agent`)
+    const one = await pictures('wizard_parity_one_photo', [ids[0]])
+    assert.ok(one.length === 1 && one[0] === `data:image/jpeg;base64,${photo(1).toString('base64')}`, `${s.kind}: one photo goes as it is`)
+  },
 }

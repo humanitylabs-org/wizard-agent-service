@@ -16,6 +16,11 @@ const featureScenes = {
       cancelNotStartedRun: async r => { stops.push(r.upstreamRunId); return true }, runQueueNotStartedSeconds: 5, runQueuePollIntervalMs: 200 })  // the rescue runs on the poll tick
     return Object.assign(s, { notStartedStops: stops })
   },
+  // Issue 913: a stand-in for ffmpeg, so the check never depends on the runner having it.
+  'several-photos-smaller': async kind => {
+    const smallerPhoto = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 0xff, 0xd9])
+    return Object.assign(await scene(kind, { shrinkPhoto: async () => smallerPhoto }), { smallerPhoto })
+  },
   'archive-source-log': kind => scene(kind, ({ root }) => ({ archiveLogPath: join(root, 'archive-log.jsonl') })),
   'thread-tracker': kind => scene(kind, { threadTracker: true }),
   'offers-lapse': kind => scene(kind, ({ root }) => ({ offersLapse: true, threadItemsStatePath: join(root, 'items.json') })),
