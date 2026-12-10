@@ -3020,6 +3020,24 @@
       "policy_exemptions": []
     },
     {
+      "id": "chat-context-actions",
+      "description": "wizard-ux issue 2719 (shell switch wizard/context-chat-actions, off by default): while a chat's work is still underway and owes a result (its run, a background helper, or an active follow-up watcher) Mark done is not offered (Needs you line, reply card, actions row, row menus) and Archive reads Archive for now: it archives without telling the agent the ask is done (no thread-done event, no run, no follow-up stop) and the result brings the chat back. No Didn't need me vote on a reply that answers a direct question the owner asked, and none while work is underway. Same rules for main, host-profile, container and restricted threads; switch off changes nothing.",
+      "layer": "ux",
+      "how_to_test": "In wizard-ux run node --test tests/context-chat-actions.test.mjs (real contextActions, attentionVotes, canMarkDone, actionLabel and archive hold for main, host-profile, container and restricted rows, switch on and off) and QA_PLAYWRIGHT=... node tests/qa-context-chat-actions.cjs (served shell, phone and desktop Classic, main and routed host agent, QA_SWITCH=off for the baseline).",
+      "source_refs": [
+        "wizard-ux/web/core/chats-threadacts.js",
+        "wizard-ux/web/core/chats-done.js",
+        "wizard-ux/web/core/chats-rowacts.js",
+        "wizard-ux/web/live.js"
+      ],
+      "reference_tests": [
+        "wizard-ux/tests/context-chat-actions.test.mjs",
+        "wizard-ux/tests/qa-context-chat-actions.cjs"
+      ],
+      "fixture": null,
+      "policy_exemptions": []
+    },
+    {
       "id": "chat-smart-inbox-check-thread",
       "description": "wizard-ux issue 2316 (a bug fix, on for everyone; with the shell switch wizard/smart-inbox on): a thread whose status line is check is not Needs you in the Chats list (chanNeeds: no amber dot, none once read), so its open thread no longer draws it as one either: no amber dot, no \"Your call\" line, no Mark done beside it, no reply-card Needs you state, and the actions row reads Snooze · Archive (needsShown in core/chats-done.js). needs_you keeps its amber Needs you line and Mark done; a menu's Mark done still clears a check ask; with Smart inbox off a check shows \"Your call\" and Mark done as before. Main and routed threads (host-profile, container, restricted) follow the same rule from their own row's attention.",
       "layer": "ux",
