@@ -4159,6 +4159,7 @@ function buildWizardServer(options, lifetime) {
   const spacesToolsFor = channels => createSpacesTools({
     path: resolve(bridgeOsHome || wizardOsHome(), 'ui-preferences.json'), channels,
     agentExists: id => Boolean(agents?.read(id)),
+    sentToInbox: (id, thread) => agentInbox.sentByOwner(id, thread),
     threadExists: (id, thread) => agentCtx.sessionExists(id, thread, { strict: true }),
     loadThreads: async id => {
       const agent = agents.read(id)
@@ -4170,6 +4171,25 @@ function buildWizardServer(options, lifetime) {
         headers, secrets,
         signal: AbortSignal.timeout(15000), archiveLimit: 100000, requireComplete: true,
       })
+      // Issue 928: Hermes lists no hidden thread, so a chat the owner sent to the inbox is read one by one (kept 10 s,
+      // 3 s cap) and added as hidden; the search returns it as a background thread instead of saying it is gone.
+      const sent = agentInbox.sentThreads(id, { skip: new Set(rows.map(row => row?.id)) })
+      if (sent.length) {
+        const readOne = async thread => {
+          const response = await registry.fetchAgent(agent, `/api/sessions/${encodeURIComponent(thread)}`, { headers, redirect: 'manual', signal: AbortSignal.timeout(2500) })
+          const raw = Buffer.from(await response.arrayBuffer())
+          if (!response.ok) return { ok: false, status: response.status }
+          if (secrets.some(secret => raw.includes(Buffer.from(secret)))) return { ok: false, status: 502 }
+          const value = JSON.parse(raw.toString('utf8'))
+          return { ok: true, status: response.status, row: value?.session ?? value }
+        }
+        let found = new Map()
+        try { found = await threadStateReads.rows(id, sent, readOne) } catch { found = new Map() }
+        for (const thread of sent) {
+          const row = found.get(thread)
+          if (row && row.id === thread && sessionStateOf(row)?.hidden && Number(row.message_count) > 0) rows.push({ ...row, hidden: true })
+        }
+      }
       // Subjects come from status projection, not the raw upstream census. Use
       // the session-list projection with the same scoped transport; omit title/
       // filing hooks here so metadata search itself remains read-only.

@@ -12,13 +12,13 @@ const definitions = [
   ['spaces_create', 'Create an empty Space for yourself when the owner asks. Reuses an existing same-name Space.', schema({ name: { type: 'string', minLength: 1, maxLength: 60 } }, ['name'])],
   ...['add', 'remove'].map(op => [`spaces_${op}`, `${op === 'add' ? 'Add' : 'Remove'} your own canonical thread IDs ${op === 'add' ? 'into' : 'from'} your own Space. ${op === 'add' ? 'A thread is in one Space at a time: this removes it from your other Spaces. ' : ''}Idempotent.`, schema({ space_id: sid, thread_ids: ids }, ['space_id', 'thread_ids'])]),
   ['spaces_delete', 'Delete your own Space only when asked; never deletes threads.', schema({ space_id: sid }, ['space_id'])],
-  ['spaces_search_threads', 'Search your own thread metadata (IDs, titles, subjects), including archived threads. No message content or other agents. Page with offset; empty query lists candidates.', schema({ query: { type: 'string', maxLength: 200 }, offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 100 } })],
+  ['spaces_search_threads', 'Search your own thread metadata (IDs, titles, subjects), including archived and background threads. `background: true` = the owner sent it to the inbox (Send to inbox): it is not in Chats but not gone; Open on its inbox item brings it back. Search with an empty query before ever saying a chat is gone. No message content or other agents. Page with offset; empty query lists candidates.', schema({ query: { type: 'string', maxLength: 200 }, offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 100 } })],
 ].map(([name, description, inputSchema]) => ({ name, description: `[Wizard Spaces] ${description}`, inputSchema }))
 const fail = message => { throw new Error(message) }
 const summary = s => ({ id: s.id, name: s.name, count: s.threads.length })
 // `channels` (issue 440, WIZARD_CHANNEL_STORE=1): the same tools read and write the channel store instead.
 const channelSummary = c => ({ id: c.id, name: c.name, count: c.count })
-export function createSpacesTools({ path, loadThreads, threadExists, agentExists = () => true, channels = null }) {
+export function createSpacesTools({ path, loadThreads, threadExists, agentExists = () => true, channels = null, sentToInbox = () => false }) {
   const own = (id, agent) => { if (!channels) return readUiPreferences(path).spaces.some(s => s.id === id && spaceAgent(s) === agent); try { return channels.get(id).agent === agent } catch { return false } }
   return {
     list: () => definitions,
@@ -36,9 +36,11 @@ export function createSpacesTools({ path, loadThreads, threadExists, agentExists
           const rows = await loadThreads(agent)
           const seen = new Set()
           const matches = rows.filter(row => {
-            if (!row || typeof row.id !== 'string' || !threadId.test(row.id) || seen.has(row.id) || row.hidden || row.parent_session_id || row.source === 'tool') return false
+            if (!row || typeof row.id !== 'string' || !threadId.test(row.id) || seen.has(row.id) || row.parent_session_id || row.source === 'tool') return false
+            // A hidden thread lists only when the owner sent it to the inbox himself (issue 928); worker threads he never saw stay out.
+            if (row.hidden && !sentToInbox(agent, row.id)) return false
             seen.add(row.id); return true
-          }).map(row => ({ id: row.id, title: String(row.title || row.name || ''), subject: String(row.wizard_attention?.subject || row.subject || ''), archived: Boolean(row.archived) }))
+          }).map(row => ({ id: row.id, title: String(row.title || row.name || ''), subject: String(row.wizard_attention?.subject || row.subject || ''), archived: Boolean(row.archived), ...(row.hidden ? { background: true } : {}) }))
             .filter(row => words.every(word => `${row.id} ${row.title} ${row.subject}`.toLowerCase().includes(word)))
           result = { threads: matches.slice(offset, offset + limit), total: matches.length, offset, has_more: offset + limit < matches.length }
         } else if (name === 'spaces_list') {
