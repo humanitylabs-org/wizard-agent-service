@@ -4173,8 +4173,7 @@ function buildWizardServer(options, lifetime) {
       })
       // Issue 928: Hermes lists no hidden thread, so a chat the owner sent to the inbox is read one by one (kept 10 s,
       // 3 s cap) and added as hidden; the search returns it as a background thread instead of saying it is gone.
-      const known = new Set(rows.map(row => row?.id))
-      const sent = agentInbox.sentThreads(id).filter(thread => !known.has(thread))
+      const sent = agentInbox.sentThreads(id, { skip: new Set(rows.map(row => row?.id)) })
       if (sent.length) {
         const readOne = async thread => {
           const response = await registry.fetchAgent(agent, `/api/sessions/${encodeURIComponent(thread)}`, { headers, redirect: 'manual', signal: AbortSignal.timeout(2500) })

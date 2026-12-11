@@ -4881,9 +4881,10 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     assert.ok(!('thread_archived' in got[s.kind === 'main' ? mainRow : routedRow]), `${s.kind}: restored: the mark is gone`)
     if (s.kind === 'main') assert.notEqual((await ownWindow())?.archived, true, 'main: restored: not archived in the list')
   },
-  // Issue 928: Hermes lists no hidden thread (fixtureHideHidden). Main: Send to inbox hides a chat and the agent's
-  // spaces_search_threads still returns it with background: true; Open brings it back as a plain row. A hidden thread
-  // the owner never sent stays out on every kind (routed agents have no Send to inbox here).
+  // Issue 928: Hermes lists no hidden thread (fixtureHideHidden). Send to inbox hides a chat and the agent's
+  // spaces_search_threads still returns it with background: true; Open brings it back as a plain row. Main moves its
+  // own chat; a routed kind moves its chat as the private default agent (issue 631), where that kind can be one. A
+  // hidden thread the owner never sent stays out on every kind.
   'spaces-search-background': async s => {
     const tool = async (query) => {
       const r = await s.agentMcp('tools/call', { name: 'spaces_search_threads', arguments: { query } })
@@ -4894,13 +4895,25 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     }
     s.sessions.set('wizard_parity_meet', { id: 'wizard_parity_meet', title: 'Synthetic Meet Wiz', source: 'wizard-mobile', created_at: 1, messages: [{ role: 'user', timestamp: 2, content: 'Synthetic hello' }] })
     s.sessions.set('wizard_parity_worker', { id: 'wizard_parity_worker', title: 'Synthetic Meet worker', source: 'wizard-mobile', created_at: 1, hidden: true, messages: [{ role: 'assistant', timestamp: 2, content: 'Synthetic done' }] })
-    if (s.kind === 'main') {
-      const move = path => s.raw(`/wizard/v1/agent-inbox/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ thread_id: 'wizard_parity_meet' }) })
-      assert.equal((await move('send')).status, 200)
-      assert.equal(s.sessions.get('wizard_parity_meet').hidden, true)
-      assert.deepEqual((await tool('Meet')).map(t => [t.id, t.background]), [['wizard_parity_meet', true]], 'main: the sent chat is found as background')
+    let movable = s.kind === 'main'
+    if (!movable) {
+      s.setSupervisorSeal('private', false)
+      const settingsPath = join(s.root, 'os', 'settings.json')
+      const current = existsSync(settingsPath) ? JSON.parse(readFileSync(settingsPath, 'utf8')) : {}
+      mkdirSync(dirname(settingsPath), { recursive: true })
+      writeFileSync(settingsPath, JSON.stringify({ ...current, agents: { default_agent_id: s.id } }))
+      const agents = (await (await s.raw('/wizard/v1/agents')).json()).agents
+      movable = agents.some(a => a.id === s.id && a.is_default && a.privacy === 'private')
+      if (!movable) assert.equal(s.kind, 'host-profile', `${s.kind}: the private agent can be the default`)
+    }
+    if (movable) {
+      const move = path => s.raw(`/wizard/v1/agent-inbox/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ thread_id: 'wizard_parity_meet', ...(s.kind === 'main' ? {} : { agent: s.id }) }) })
+      const sent = await move('send')
+      assert.equal(sent.status, 200, `${s.kind}: send ${await sent.clone().text()}`)
+      assert.equal(s.sessions.get('wizard_parity_meet').hidden, true, `${s.kind}: hidden in its own runtime`)
+      assert.deepEqual((await tool('Meet')).map(t => [t.id, t.background]), [['wizard_parity_meet', true]], `${s.kind}: the sent chat is found as background`)
       assert.equal((await move('open')).status, 200)
-      assert.deepEqual((await tool('Meet')).map(t => [t.id, t.background]), [['wizard_parity_meet', undefined]], 'main: opened again: a plain row')
+      assert.deepEqual((await tool('Meet')).map(t => [t.id, t.background]), [['wizard_parity_meet', undefined]], `${s.kind}: opened again: a plain row`)
     } else assert.deepEqual((await tool('Meet')).map(t => t.id), ['wizard_parity_meet'], `${s.kind}: a plain chat lists`)
     assert.ok(!(await tool('')).some(t => t.id === 'wizard_parity_worker'), `${s.kind}: a hidden thread the owner never sent stays out`)
   },

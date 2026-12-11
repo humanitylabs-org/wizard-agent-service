@@ -305,15 +305,19 @@ export class AgentInboxStore {
     return Object.values(this.data.records).some(r => r.agent === (agent || 'hermes') && r.thread_id === thread && (r.sent_at || r.source === 'chats:send'))
   }
 
-  /** The threads the owner sent to the inbox (sentByOwner), newest send first, at most `limit`. */
-  sentThreads(agent, limit = 200) {
-    const at = new Map()
+  /** The threads in the background now: sent to the inbox by the owner (sentByOwner) and not opened or typed in since
+   *  (Open and an owner turn set `owner_turn_at`, a new send clears it). Newest send first; ids in `skip` (already
+   *  listed) are left out before the `limit` applies. */
+  sentThreads(agent, { skip = new Set(), limit = 200 } = {}) {
+    const at = new Map(), back = new Set()
     for (const r of Object.values(this.data.records)) {
-      if (r.agent !== (agent || 'hermes') || !(r.sent_at || r.source === 'chats:send') || typeof r.thread_id !== 'string' || !r.thread_id) continue
+      if (r.agent !== (agent || 'hermes') || typeof r.thread_id !== 'string' || !r.thread_id) continue
+      if (r.owner_turn_at) back.add(r.thread_id)
+      if (!(r.sent_at || r.source === 'chats:send')) continue
       const t = Number(r.sent_at || r.created_at) || 0
       if (!at.has(r.thread_id) || t > at.get(r.thread_id)) at.set(r.thread_id, t)
     }
-    return [...at].sort((a, b) => b[1] - a[1]).slice(0, limit).map(([thread]) => thread)
+    return [...at].filter(([thread]) => !back.has(thread) && !skip.has(thread)).sort((a, b) => b[1] - a[1]).slice(0, limit).map(([thread]) => thread)
   }
 
   /** Send to inbox (wizard-ux issue 1570): the owner moves a visible thread into the background. The thread's record
