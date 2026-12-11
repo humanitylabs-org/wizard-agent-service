@@ -2814,6 +2814,21 @@
       "policy_exemptions": []
     },
     {
+      "id": "chat-copy-markdown-source",
+      "description": "humanitylabs-org/wizard-ux issue 2810 (a bug fix, on for everyone): message Copy and quote Copy under a reply also put the exact Markdown source on the clipboard, as text/markdown and as one <!--wizard-markdown:BASE64--> comment (UTF-8 source, base64) at the end of text/html for Android, so Notes can paste Markdown; text/plain and the visible HTML are unchanged and selection copy adds neither.",
+      "layer": "ux",
+      "how_to_test": "Render the same Markdown reply (heading, bullets, emoji, Thai, a quote) in a main thread and in a routed thread of each kind (host profile, container, restricted, read through /sessions?agent=) on phone and desktop; tap the message's Copy and the quote's Copy and assert text/markdown and the decoded HTML marker equal the source byte for byte while text/plain stays the readable bullet version.",
+      "source_refs": [
+        "wizard-ux/web/core/chat-kit.js"
+      ],
+      "reference_tests": [
+        "wizard-ux/tests/copy-markdown-source.test.mjs",
+        "wizard-ux/tests/qa-copy-markdown-source.cjs"
+      ],
+      "fixture": null,
+      "policy_exemptions": []
+    },
+    {
       "id": "pending-first-send",
       "description": "Create an empty main/agent thread and send once",
       "layer": "ux",
