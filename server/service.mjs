@@ -4740,6 +4740,15 @@ function buildWizardServer(options, lifetime) {
       if (!done.ok) throw inboxError(done.status === 404 ? 404 : 503, done.status === 404 ? 'not_found' : 'agent_unavailable')
       return done.payload
     }
+    // The move goes to Hermes directly, past the proxy write that refreshes the Chats list (wizard-ux issue 2816): the
+    // cached listing and the list snapshot kept a sent chat listed (and an opened one out) for minutes, so the shell
+    // put it back and its Undo went with it. Read the listing again before answering, then expire the snapshot.
+    const listingMoved = async () => {
+      if (routed) return
+      canonicalSessionCache.expiresAt = 0
+      await refreshCanonicalSessionsAfterNow().catch(() => undefined)
+      listCache.touch()
+    }
     let session
     if (routed) {
       const read = await deliverySession(routedPath).catch(() => null)
@@ -4762,11 +4771,13 @@ function buildWizardServer(options, lifetime) {
       if (fixed) throw inboxError(409, `${fixed}_thread`)
       const running = sessionTurnsOf(inboxQueue(agent), thread).some(record => record.terminalAt == null)
       await setHidden(true)
+      await listingMoved()
       const record = agentInbox.sendToInbox(agent, thread, { title: typeof input.title === 'string' ? input.title : String(row?.title || ''), ask: said, running })
       const example = agentInbox.addRouteExample({ utterance: said || record.ask || record.title, chosen: 'agent', wanted: 'dump' })
       return { record, hidden: true, example }
     }
     await setHidden(false)
+    await listingMoved()
     const record = agentInbox.openFromInbox(agent, thread)
     const example = agentInbox.addRouteExample({ utterance: said || record?.ask || '', chosen: 'dump', wanted: 'agent' })
     return { record, hidden: false, example }

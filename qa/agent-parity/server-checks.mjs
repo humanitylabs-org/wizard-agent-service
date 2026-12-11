@@ -2321,12 +2321,13 @@ export const serverChecks = {
     assert.equal(s.sessions.get('wizard_parity').hidden, true, 'Send to inbox hides the thread')
     assert.equal(record.worker, true, 'its record is a worker record')
     assert.ok(['running', 'new'].includes(record.state), 'its result waits for the sweep')
-    await settle(false, 'a sent thread leaves the chat list')
+    // wizard-ux issue 2816: the move refreshes the cached list before it answers, so the next read already agrees.
+    assert.equal(await listed(), false, 'a sent thread leaves the chat list at once')
     const opened = await s.raw('/wizard/v1/agent-inbox/open', json({ thread_id: 'wizard_parity' }))
     assert.equal(opened.status, 200, await opened.clone().text())
     assert.equal((await opened.json()).record.id, record.id)
     assert.equal(s.sessions.get('wizard_parity').hidden, false, 'Open shows the thread again')
-    await settle(true, 'an opened thread lists in Chats')
+    assert.equal(await listed(), true, 'an opened thread lists in Chats at once')
     assert.deepEqual(examples().map(e => [e.utterance, e.chosen, e.wanted]), [['Synthetic quarterly numbers', 'dump', 'agent'], ['Synthetic quarterly numbers', 'agent', 'dump']], 'each tap stores one example')
   },
   // Issue 550: the signal sweep card. Built from the agent inbox, posted as the last row of today's Daily thread of
