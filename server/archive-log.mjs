@@ -74,3 +74,55 @@ export function createArchiveLog({ path = '', now = Date.now, log = line => cons
     },
   }
 }
+
+/**
+ * Issue 922: what this Service knows about its main agent's archived chats when it can't read Hermes' state.db. Wraps
+ * an archive log: every change recorded through it (and, read once on first use, the log's file from before a
+ * restart) is kept as the newest change per chat. Changes made for another agent (`agent` set) are left out.
+ * `lastActive(id)` names the chat's last activity (seconds) when it is recorded, if known; `changed(id)` hears each
+ * main-agent change.
+ * @param {ReturnType<typeof createArchiveLog>} log
+ * @param {{ lastActive?: (id: string) => number, changed?: (id: string) => void, max?: number, now?: () => number }} [options]
+ */
+export function createArchiveMemory(log, { lastActive = () => 0, changed = () => {}, max = 500, now = Date.now } = {}) {
+  /** @type {Map<string, { archived: boolean, at: number, last_active: number }>} */
+  const known = new Map()
+  let loaded = false
+  const put = (entry, active = 0) => {
+    if (!entry || entry.agent || !entry.session || typeof entry.archived !== 'boolean') return
+    const at = Date.parse(entry.at) || now(), had = known.get(entry.session)
+    if (had && had.at > at) return
+    known.set(entry.session, { archived: entry.archived, at, last_active: active || (had && had.at === at ? had.last_active : 0) })
+    if (known.size > max) {
+      const oldest = [...known].sort((a, b) => a[1].at - b[1].at).slice(0, known.size - max)
+      for (const [id] of oldest) known.delete(id)
+    }
+  }
+  const load = () => {
+    if (loaded) return
+    loaded = true
+    try { for (const entry of log.read()) put(entry) } catch { /* a log that can't be read knows nothing */ }
+  }
+  return {
+    ...log,
+    /** @param {Parameters<ReturnType<typeof createArchiveLog>['record']>[0]} change */
+    record(change) {
+      const entry = log.record(change)
+      if (entry && !entry.agent) {
+        let active = 0
+        try { active = Number(lastActive(entry.session)) || 0 } catch { active = 0 }
+        put(entry, active)
+        try { changed(entry.session) } catch { /* a listener never breaks the record */ }
+      }
+      return entry
+    },
+    /** The chats whose newest change archived them, newest change first: [{ id, at (ms), last_active (s, 0 = unknown) }]. */
+    archivedChats(limit = 100) {
+      load()
+      return [...known].filter(([, k]) => k.archived).sort((a, b) => b[1].at - a[1].at).slice(0, limit)
+        .map(([id, k]) => ({ id, at: k.at, last_active: k.last_active }))
+    },
+    /** True when the newest change this Service knows for the chat archived it. */
+    archived(id) { load(); return known.get(id)?.archived === true },
+  }
+}

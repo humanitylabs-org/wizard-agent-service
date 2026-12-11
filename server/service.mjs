@@ -137,7 +137,8 @@ import { createAppBindings, appForToken } from './app-bindings.mjs'
 import { createShareAgentRouting } from './share-agents.mjs'
 import { DEFAULT_PRIVATE_ACCESS_SOCKET, createPhoneSetup } from './phone-setup.mjs'
 import { readArchivedSessions, readSessionStates } from './archived-sessions.mjs'
-import { ARCHIVE_SOURCE_HEADER, archivePatch, createArchiveLog } from './archive-log.mjs'
+import { ARCHIVE_SOURCE_HEADER, archivePatch, createArchiveLog, createArchiveMemory } from './archive-log.mjs'
+import { createSessionStateReads, sessionStateOf } from './session-state-reads.mjs'
 import { createHermesStateHealth } from './hermes-state-health.mjs'
 import { createMainProviderAttach } from './main-provider-attach.mjs'
 import { createPrivateFirst, PRIVATE_FIRST_SWITCH } from './private-first.mjs'
@@ -3912,8 +3913,14 @@ function buildWizardServer(options, lifetime) {
   }) : null
   const launchHold = restartGate ? () => restartGate.holding() : null
   // Who archived a chat (issue 764): one log line per archive change, kept in archive-log.jsonl beside the thread state.
-  const archiveLog = options.archiveLog ?? createArchiveLog({ path: options.archiveLogPath ? resolve(String(options.archiveLogPath))
-    : options.threadTitleStatePath ? join(dirname(resolve(String(options.threadTitleStatePath))), 'archive-log.jsonl') : '' })
+  // Issue 922: the log also keeps the newest change per main-agent chat (createArchiveMemory), so a box without Hermes'
+  // state.db still knows which chats it archived. threadStateReads: kept per-session state reads (session-state-reads.mjs).
+  const threadStateReads = createSessionStateReads({ pageMs: Number(options.routedSentStatePageMs ?? 3000) })
+  const archiveLog = createArchiveMemory(options.archiveLog ?? createArchiveLog({ path: options.archiveLogPath ? resolve(String(options.archiveLogPath))
+    : options.threadTitleStatePath ? join(dirname(resolve(String(options.threadTitleStatePath))), 'archive-log.jsonl') : '' }), {
+    lastActive: id => Number(canonicalSessionCache.sessions?.find?.(row => String(row?.id) === id)?.last_active) || 0,
+    changed: id => threadStateReads.forget(MAIN_AGENT_ID, id),
+  })
   const routedQueues = agents && options.runQueueStatePath ? createRoutedQueues({ recordArchive: change => archiveLog.record(change), launchHold, registry: agents, queuedHistory: queuedOwnerHistory, restoreOwnerTurns: routedOwnerTurns || routedFoldedTurns, keepOwnerTurns: ownerTurnLedger, own: dispose => lifetime.own(dispose), ...providerRecoveryOptions, pollIntervalMs: options.runQueuePollIntervalMs ?? 1500, maxActive: Number(options.runQueueMaxActive ?? 8),
     ...(options.runQueueLaunchWaitMs !== undefined ? { launchWaitMs: Number(options.runQueueLaunchWaitMs) } : {}),
     decorateDispatch: (agentId, sessionId, body) => {
@@ -4025,7 +4032,7 @@ function buildWizardServer(options, lifetime) {
     agentStatePath: agent => { const home=routedAgentMedia(agent)?.home; return home ? join(home,'state.db') : '' },
     routedPresentation,
     // wizard-ux issue 2254: an owner's archive, restore or hide of a routed thread is read fresh by the next Sent page.
-    sentThreadChanged: (agentId, sessionId) => { routedStateCache.delete(`${agentId}\u0000${sessionId}`) },
+    sentThreadChanged: (agentId, sessionId) => { threadStateReads.forget(agentId, sessionId) },
     // An owner-dismissed failure of this agent's thread stops showing until a newer run (wizard-ux issue 1488).
     failureDismissed: (agentId, sessionId, runId) => dismissedFailureStore.isDismissed(sessionId, runId, agentId),
     // One read of the agent's state.db per 100 listed threads, not three opens per row:
@@ -4326,7 +4333,8 @@ function buildWizardServer(options, lifetime) {
   const pendingFirstSendReader = options.pendingFirstSendReader ?? ((ids) => (hermesStatePath ? hermesStateHealth.read('pending-first-send', () => readPendingFirstSendSessions(hermesStatePath, ids)) : []))
   const archivedSessionReader = options.archivedSessionReader ?? (() => (hermesStatePath ? hermesStateHealth.read('archive', () => readArchivedSessions(hermesStatePath)) : []))
   // The Chats listing's archived rows, read in the list worker (issue 584).
-  const archivedListReader = options.archivedSessionReader ?? (async () => (hermesStatePath ? await hermesStateHealth.readAsync('archive', () => hermesListRead('archive', { limit: 100 })) : []))
+  // Issue 922: without state.db, the chats this Service archived (archive log), each read from Hermes.
+  const archivedListReader = options.archivedSessionReader ?? (async () => (hermesStatePath ? await hermesStateHealth.readAsync('archive', () => hermesListRead('archive', { limit: 100 })) : await archivedChatsHttp().catch(() => [])))
   const sessionArchivedReader = options.sessionArchivedReader ?? null
   const canonicalSessionParents = new Map()
   const canonicalSessionReader = options.canonicalSessionReader
@@ -5233,8 +5241,9 @@ function buildWizardServer(options, lifetime) {
     return { scheduled }
   }
   // wizard-ux issue 2187: Map thread id → { archived, hidden } for a Sent page, from the read-only state.db (every
-  // thread, any age); without it, from the cached canonical listing (the threads it holds). A failed read says nothing.
-  const sentThreadStates = (ids) => {
+  // thread, any age); without it (issue 922), from the cached canonical listing for the threads it shows and, for the
+  // rest and for a chat archived here since, one session read from Hermes (threadStateReads). A failed read says nothing.
+  const sentThreadStates = async (ids) => {
     const out = new Map()
     if (!ids.length) return out
     try {
@@ -5244,16 +5253,41 @@ function buildWizardServer(options, lifetime) {
     const want = new Set(ids)
     for (const row of canonicalSessionCache.sessions || []) {
       const id = String(row?.id ?? '')
-      if (want.has(id)) out.set(id, { archived: row.archived === true, hidden: row.hidden === true })
+      if (want.has(id) && (row.archived === true || !archiveLog.archived(id))) out.set(id, { archived: row.archived === true, hidden: row.hidden === true })
+    }
+    try { return await threadStateReads.states(MAIN_AGENT_ID, ids, mainSessionRow, out) } catch { return out }
+  }
+  // Issue 922: one main-agent session row from Hermes (`GET /api/sessions/<id>`, which names archived and hidden).
+  const mainSessionRow = async (id) => {
+    try {
+      const value = await hermesJson(`/api/sessions/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(2500) }, true)
+      return { ok: true, status: 200, row: value?.session ?? value }
+    } catch (error) {
+      if (error?.status === 404) return { ok: false, status: 404 }
+      throw error
+    }
+  }
+  // Issue 922: the Chats listing's archived rows without state.db: the chats this Service archived (newest 100), each
+  // read from Hermes, kept only while Hermes still calls them archived. A chat archived elsewhere (another surface)
+  // isn't known here; its Sent rows are still marked by sentThreadStates.
+  const archivedChatsHttp = async () => {
+    const known = archiveLog.archivedChats(100)
+    if (!known.length) return []
+    const rows = await threadStateReads.rows(MAIN_AGENT_ID, known.map(k => k.id), mainSessionRow)
+    const out = []
+    for (const { id, at, last_active: active } of known) {
+      const row = rows.get(id), state = sessionStateOf(row)
+      if (!state?.archived || state.hidden || row.is_internal_child || !(Number(row.message_count) > 0)) continue
+      out.push({ id, source: row.source, model: row.model, title: row.title, started_at: row.started_at, ended_at: row.ended_at ?? null,
+        end_reason: row.end_reason ?? null, message_count: row.message_count, parent_session_id: row.parent_session_id ?? null,
+        last_active: Number(row.last_active) || active || at / 1000, pinned: Boolean(row.pinned), archived: true, hidden: false })
     }
     return out
   }
   // wizard-ux issue 2254: a privately routed row's thread lives in its own agent's runtime (Philosopher, Private), so
   // what it is now comes from there: that agent's state.db when the Service can read it (host profile, container),
-  // else one session read through the agent's runtime (Hermes' session read names archived and hidden; a restricted
-  // agent's home is sealed). State flags only, never content. Runtime reads are kept briefly so the shell's Sent poll
-  // asks each thread at most every ROUTED_STATE_MS, and one page waits at most ROUTED_PAGE_MS. Map id → { archived, hidden } for the ids it could read.
-  const ROUTED_STATE_MS = 10_000, ROUTED_PAGE_MS = Number(options.routedSentStatePageMs ?? 3000), routedStateCache = new Map()
+  // else one session read through the agent's runtime (threadStateReads; Hermes' session read names archived and
+  // hidden; a restricted agent's home is sealed). Map id → { archived, hidden } for the ids it could read.
   const routedSentThreadStates = async (agentId, ids) => {
     const out = new Map()
     if (!ids.length) return out
@@ -5265,37 +5299,15 @@ function buildWizardServer(options, lifetime) {
     if (!agent) return out
     const home = routedAgentMedia(agent)?.home
     try { if (home) for (const [id, state] of readSessionStates(join(home, 'state.db'), ids)) out.set(id, state) } catch { /* sealed or unreadable: ask the runtime */ }
-    const now = Date.now(), ask = []
-    for (const id of new Set(ids)) {
-      if (out.has(id)) continue
-      const hit = routedStateCache.get(`${agentId}\u0000${id}`)
-      if (hit && now - hit.at < ROUTED_STATE_MS) { if (hit.state) out.set(id, hit.state) } else ask.push(id)
-    }
     let key = ''
     try { key = agents.apiKey(agentId) || '' } catch { key = '' }
     const readOne = async (id) => {
-      let state = null
-      try {
-        const response = await agents.fetchAgent(agent, `/api/sessions/${encodeURIComponent(id)}`, { headers: key ? { Authorization: `Bearer ${key}` } : {}, redirect: 'error', signal: AbortSignal.timeout(2500) })
-        if (response.ok) {
-          const value = await response.json(), row = value?.session ?? value
-          if (row && typeof row === 'object') state = { archived: row.archived === true || row.archived === 1, hidden: row.hidden === true || row.hidden === 1 }
-        } else await response.body?.cancel().catch(() => undefined)
-        // A thread the runtime no longer has (404) is remembered as unknown; a failed read is asked again next time.
-        if (response.ok || response.status === 404) routedStateCache.set(`${agentId}\u0000${id}`, { at: Date.now(), state })
-      } catch { state = null; stalled = true }
-      if (state) out.set(id, state)
+      const response = await agents.fetchAgent(agent, `/api/sessions/${encodeURIComponent(id)}`, { headers: key ? { Authorization: `Bearer ${key}` } : {}, redirect: 'error', signal: AbortSignal.timeout(2500) })
+      if (!response.ok) { await response.body?.cancel().catch(() => undefined); return { ok: false, status: response.status } }
+      const value = await response.json()
+      return { ok: true, status: response.status, row: value?.session ?? value }
     }
-    // Every thread of the page is asked (4 at a time), but the page waits at most ROUTED_PAGE_MS: what isn't read by
-    // then is left unmarked on this page and lands in the kept reads for the next one. A runtime that stops answering
-    // (a read times out or fails) is asked nothing more for this page.
-    let stalled = false, timer
-    const queue = [...ask]
-    const work = Promise.all(Array.from({ length: Math.min(4, queue.length) }, async () => { while (queue.length && !stalled) await readOne(queue.shift()) }))
-      .finally(() => { while (routedStateCache.size > 2000) routedStateCache.delete(routedStateCache.keys().next().value) })
-    await Promise.race([work, new Promise(resolve => { timer = setTimeout(resolve, ROUTED_PAGE_MS); timer.unref?.() })])
-    clearTimeout(timer)
-    return new Map(out)
+    return threadStateReads.states(agentId, ids, readOne, out)
   }
   // Issue 891: the catch-up's one chat listing (retried in catch-up.mjs on a 5xx; Hermes' own status is kept so a 4xx
   // is not retried). The chat read and the Sent read both use it.
@@ -8792,7 +8804,7 @@ function buildWizardServer(options, lifetime) {
             // Sent › Processed. A main-agent thread is read from main's store; a privately routed row's thread from its own
             // agent (wizard-ux issue 2254: Philosopher and Private threads archived there stayed in Sent for good).
             const isMain = row => !row.agent_id || row.agent_id === MAIN_AGENT_ID
-            const states = sentThreadStates(kept.filter(row => row.thread_id && isMain(row)).map(row => row.thread_id))
+            const states = await sentThreadStates(kept.filter(row => row.thread_id && isMain(row)).map(row => row.thread_id))
             const routedIds = new Map()
             for (const row of kept) if (row.thread_id && !isMain(row)) { if (!routedIds.has(row.agent_id)) routedIds.set(row.agent_id, []); routedIds.get(row.agent_id).push(row.thread_id) }
             const routed = new Map(await Promise.all([...routedIds].map(async ([agentId, ids]) => [agentId, await routedSentThreadStates(agentId, ids).catch(() => new Map())])))
