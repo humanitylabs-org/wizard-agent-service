@@ -4881,4 +4881,27 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     assert.ok(!('thread_archived' in got[s.kind === 'main' ? mainRow : routedRow]), `${s.kind}: restored: the mark is gone`)
     if (s.kind === 'main') assert.notEqual((await ownWindow())?.archived, true, 'main: restored: not archived in the list')
   },
+  // Issue 928: Hermes lists no hidden thread (fixtureHideHidden). Main: Send to inbox hides a chat and the agent's
+  // spaces_search_threads still returns it with background: true; Open brings it back as a plain row. A hidden thread
+  // the owner never sent stays out on every kind (routed agents have no Send to inbox here).
+  'spaces-search-background': async s => {
+    const tool = async (query) => {
+      const r = await s.agentMcp('tools/call', { name: 'spaces_search_threads', arguments: { query } })
+      assert.equal(r.status, 200)
+      const reply = (await r.json()).result
+      assert.notEqual(reply.isError, true, JSON.stringify(reply))
+      return JSON.parse(reply.content[0].text).threads
+    }
+    s.sessions.set('wizard_parity_meet', { id: 'wizard_parity_meet', title: 'Synthetic Meet Wiz', source: 'wizard-mobile', created_at: 1, messages: [{ role: 'user', timestamp: 2, content: 'Synthetic hello' }] })
+    s.sessions.set('wizard_parity_worker', { id: 'wizard_parity_worker', title: 'Synthetic Meet worker', source: 'wizard-mobile', created_at: 1, hidden: true, messages: [{ role: 'assistant', timestamp: 2, content: 'Synthetic done' }] })
+    if (s.kind === 'main') {
+      const move = path => s.raw(`/wizard/v1/agent-inbox/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ thread_id: 'wizard_parity_meet' }) })
+      assert.equal((await move('send')).status, 200)
+      assert.equal(s.sessions.get('wizard_parity_meet').hidden, true)
+      assert.deepEqual((await tool('Meet')).map(t => [t.id, t.background]), [['wizard_parity_meet', true]], 'main: the sent chat is found as background')
+      assert.equal((await move('open')).status, 200)
+      assert.deepEqual((await tool('Meet')).map(t => [t.id, t.background]), [['wizard_parity_meet', undefined]], 'main: opened again: a plain row')
+    } else assert.deepEqual((await tool('Meet')).map(t => t.id), ['wizard_parity_meet'], `${s.kind}: a plain chat lists`)
+    assert.ok(!(await tool('')).some(t => t.id === 'wizard_parity_worker'), `${s.kind}: a hidden thread the owner never sent stays out`)
+  },
 }

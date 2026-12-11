@@ -299,6 +299,23 @@ export class AgentInboxStore {
     return records.some(r => r.worker === true || r.source === 'orb:dump') && !records.some(r => r.owner_turn_at)
   }
 
+  /** A thread the owner moved into the background himself (Send to inbox, issue 928): any record on it carries
+   *  `sent_at`, also once that record is answered or archived. A worker thread the owner never saw has none. */
+  sentByOwner(agent, thread) {
+    return Object.values(this.data.records).some(r => r.agent === (agent || 'hermes') && r.thread_id === thread && (r.sent_at || r.source === 'chats:send'))
+  }
+
+  /** The threads the owner sent to the inbox (sentByOwner), newest send first, at most `limit`. */
+  sentThreads(agent, limit = 200) {
+    const at = new Map()
+    for (const r of Object.values(this.data.records)) {
+      if (r.agent !== (agent || 'hermes') || !(r.sent_at || r.source === 'chats:send') || typeof r.thread_id !== 'string' || !r.thread_id) continue
+      const t = Number(r.sent_at || r.created_at) || 0
+      if (!at.has(r.thread_id) || t > at.get(r.thread_id)) at.set(r.thread_id, t)
+    }
+    return [...at].sort((a, b) => b[1] - a[1]).slice(0, limit).map(([thread]) => thread)
+  }
+
   /** Send to inbox (wizard-ux issue 1570): the owner moves a visible thread into the background. The thread's record
    *  (or a new one) becomes a worker record the Service may hide (`worker: true`, every `owner_turn_at` cleared), so
    *  its next result reaches the sweep. `running`: a turn is still on its way, so the record waits for it; otherwise
