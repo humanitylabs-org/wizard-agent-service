@@ -3933,6 +3933,24 @@
         "qa/agent-parity/server-checks.mjs"
       ],
       "policy_exemptions": []
+    },
+    {
+      "id": "catch-up-listing-sources",
+      "description": "Issue 931: on a box with tens of thousands of cron sessions a month, the main agent's catch me up (and the Chats list without state.db) read Hermes' GET /api/sessions with no source filter and paged through every cron session (~170 pages, 3.5 min), so the catch-up always outlasted its 90 s wait. The listing now asks Hermes only for the chat sources (api_server and the human sources, one source= per request, never cron), merged by last_active; the 30-day window, filters and archived rows are unchanged, and an old pinned row Hermes back-fills no longer ends a source's paging early. Routed agents never run the catch-up.",
+      "layer": "server",
+      "how_to_test": "Through each runtime's actual Service HTTP routes with a Hermes fetch that records every listing page's query and five recent cron sessions with messages: on main, \"catch me up\" reaches the agent with the catch-up note listing the answered chat, no cron chat and no \"could not be read\" line; every 200-row listing page names one chat source and none is cron; the Chats list lists the chat and no cron row and asks only chat sources. Routed kinds: the run carries no catch-up. tests/hermes-http-readers.test.ts covers 30,000 cron rows (at most 10 requests) and the pinned back-fill. Synthetic HTTP fixture evidence, not live box proof.",
+      "source_refs": [
+        "server/hermes-http-readers.mjs",
+        "server/service.mjs",
+        "server/catch-up.mjs"
+      ],
+      "reference_tests": [
+        "tests/hermes-http-readers.test.ts",
+        "tests/catch-up-listing-retry.node.mjs",
+        "qa/agent-parity/server-checks.mjs"
+      ],
+      "fixture": "catch-up-listing-sources",
+      "policy_exemptions": []
     }
   ]
 }
