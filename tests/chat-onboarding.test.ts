@@ -84,3 +84,19 @@ describe('chatOnboarding ui preference', () => {
     else expect(j.started).toBe(true)
   })
 })
+
+describe('chat onboarding run note', () => {
+  it('tells a run in the onboarding chat where setup stands, only there and only while unfinished', async () => {
+    const { chatOnboardingNote } = await import('../server/chat-onboarding-note.mjs')
+    const st = { ...STATE, log: ['bot:welcome:a', 'me:welcome.start:b', 'bot:importer:b', 'me:importer.later:c', 'bot:later-importer:c', 'bot:phone:c'], at: 'phone', steps: {} }
+    const note = chatOnboardingNote(st, STATE.chat)
+    expect(note).toMatch(/^Onboarding: this chat is the owner's setup chat/)
+    expect(note).toContain('1. Importer (bring chats from ChatGPT/Claude): left for later')
+    expect(note).toContain('2. Phone (put the Wizard on your phone with the companion app): current')
+    expect(note).toContain('"Continue setup"')
+    expect(chatOnboardingNote({ ...st, paused: true }, STATE.chat)).toContain('Setup is paused')
+    expect(chatOnboardingNote(st, 'wizard_other')).toBe('')
+    expect(chatOnboardingNote({ ...st, at: 'done' }, STATE.chat)).toBe('')
+    expect(chatOnboardingNote(undefined, STATE.chat)).toBe('')
+  })
+})

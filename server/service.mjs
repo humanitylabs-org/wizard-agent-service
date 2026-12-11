@@ -145,6 +145,7 @@ import { createPrivateMode, isPersonalDataApp } from './private-mode.mjs'
 import { createResultReader, readerFacts } from './result-reader.mjs'
 import { routingNames, nameRule, chooseAgent, privateLabelBlock } from './private-routing.mjs'
 import { FIRST_CHAT_NOTE } from './first-chat.mjs'
+import { chatOnboardingNote } from './chat-onboarding-note.mjs'
 import { OwnerDoneStore, openItems as ownerDoneOpenItems } from './owner-done.mjs'
 import { OFFERS_LAPSE_SWITCH, OFFERS_INSTRUCTIONS, projectClosedAsks } from './offers-lapse.mjs'
 import { createPhoneReplyNotes, CHATS_APP, CHAT_REPLY_TAG } from './phone-reply-notes.mjs'
@@ -3371,6 +3372,9 @@ function buildWizardServer(options, lifetime) {
   // Five-choice first chat (issue 650, first-chat.mjs; on for everyone, the wizard/first-chat-goals switch was removed):
   // one run-note line for every agent, and wizard_tips builds the tips from the owner's pick.
   const firstChatNote = () => FIRST_CHAT_NOTE
+  // The chat onboarding (chat-onboarding-note.mjs): a run in the "Meet <name>" chat, while setup there is unfinished,
+  // is told where it stands, so a typed question mid-setup gets a sensible answer.
+  const onboardingNote = (sessionId) => { try { return chatOnboardingNote(readUiPreferences(resolve(bridgeOsHome || wizardOsHome(), 'ui-preferences.json')).chatOnboarding, sessionId) } catch { return '' } }
   // Catch me up (issue 668, catch-up.mjs; on for everyone, the wizard/catch-me-up switch was removed): "catch me up" (or
   // "signal sweep") to the main agent runs the built catch-up and the main agent gets the wizard_catch_up tool.
   let catchUp = null
@@ -3869,7 +3873,7 @@ function buildWizardServer(options, lifetime) {
     try { return channelStoreNow()?.list({ agent }).channels.map(channel => channel.name).filter(name => typeof name === 'string') ?? [] } catch { return [] }
   }
   const routedPresentation = agents ? createRoutedPresentation({ registry: agents, subjects: new SubjectCatalog(options.subjectsPath || ''), spaces: spaceFiling,
-    heavyStatus, heavyNotices, postNames: channelPostNames, trackerNote: (agentId, id) => [trackerNote(agentId, id), ownerDone.noteContext(agentId, id), dailyNote(agentId, id), capabilities.runNote(agentId), firstChatNote(), buttonsNote(), quickNote()].filter(Boolean).join('\n') }) : null
+    heavyStatus, heavyNotices, postNames: channelPostNames, trackerNote: (agentId, id) => [trackerNote(agentId, id), ownerDone.noteContext(agentId, id), dailyNote(agentId, id), capabilities.runNote(agentId), onboardingNote(id), firstChatNote(), buttonsNote(), quickNote()].filter(Boolean).join('\n') }) : null
   const dismissedFailureStore = new DismissedFailureStore(options.dismissedFailureStatePath ? resolve(String(options.dismissedFailureStatePath)) : '')
   const providerFailureDismissed = record => dismissedFailureStore.isDismissedAfter(record.sessionId, record.createdAt * 1000, record.agent_id)
     || dismissedFailureStore.isDismissed(record.sessionId, record.publicRunId, record.agent_id)
@@ -6558,7 +6562,7 @@ function buildWizardServer(options, lifetime) {
   const runTitleNote = (sessionId) => {
     const appNote = [appProvenanceRunNote(appCatalog()), spaceFiling.runNote('hermes', typeof sessionId === 'string' ? sessionId : '')].filter(Boolean).join('\n')
     if (typeof sessionId !== 'string' || !sessionId) return [subjectCatalog.runNote(), appNote, trackerNote('hermes', ''), firstChatNote(), buttonsNote(), quickNote()].filter(Boolean).join('\n')
-    return [titleNote(sessionId), subjectCatalog.runNote(servedSubjects.get(sessionId) ?? ''), appNote, heavyNotices('hermes', sessionId), trackerNote('hermes', sessionId), ownerDone.noteContext('hermes', sessionId), dailyNote('hermes', sessionId), sweepRunNote(sessionId), catchUpRunNote(sessionId), dumpRunNote(sessionId), firstChatNote(), buttonsNote(), quickNote()].filter(Boolean).join('\n')
+    return [titleNote(sessionId), subjectCatalog.runNote(servedSubjects.get(sessionId) ?? ''), appNote, heavyNotices('hermes', sessionId), trackerNote('hermes', sessionId), ownerDone.noteContext('hermes', sessionId), dailyNote('hermes', sessionId), sweepRunNote(sessionId), catchUpRunNote(sessionId), dumpRunNote(sessionId), onboardingNote(sessionId), firstChatNote(), buttonsNote(), quickNote()].filter(Boolean).join('\n')
   }
   const patchHermesTitle = async (sessionId, title, { exact = false, datedAt = null } = {}) => {
     // A title another thread holds is dated, never numbered (James, 8 Nov: no #N). An exact patch never is.
