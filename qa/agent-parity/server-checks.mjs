@@ -902,6 +902,18 @@ export const serverChecks = {
     assert.ok((await stopped.json()).stopped > 0)
     assert.deepEqual(await history(s), before, 'main and routed transcripts remain unchanged')
     assert.equal(sends(), admitted, 'onboarding state and tips never generate a reply')
+    // A question typed in the onboarding chat mid-setup reaches the agent told where setup stands
+    // (chat-onboarding-note.mjs); a run in any other chat is not.
+    const chat = `wizard_parity_onboarding_${s.kind}`.replace(/[^A-Za-z0-9._:-]/g, '_')
+    assert.equal((await put({ chatOnboarding: { chat, startedAt: '2026-12-11T02:00:00Z', host: 'mac', at: 'phone', paused: false, steps: {}, log: ['bot:welcome:a', 'me:welcome.start:b', 'bot:importer:b', 'me:importer.later:c', 'bot:later-importer:c', 'bot:phone:c'] } })).status, 200)
+    await s.request('/api/sessions', post({ id: chat }))
+    await admit(s, { session_id: chat, input: 'Synthetic question mid-setup' })
+    const told = sent(s).instructions
+    assert.ok(told.includes("Onboarding: this chat is the owner's setup chat") && told.includes('Importer (bring chats from ChatGPT/Claude): left for later') && told.includes('"Continue setup"'), `${s.kind}: the onboarding chat's run gets the onboarding note`)
+    const elsewhere = `wizard_parity_not_onboarding_${s.kind}`.replace(/[^A-Za-z0-9._:-]/g, '_')
+    await s.request('/api/sessions', post({ id: elsewhere }))
+    await admit(s, { session_id: elsewhere, input: 'Synthetic other chat' })
+    assert.ok(!sent(s).instructions.includes('Onboarding: this chat'), `${s.kind}: other chats get no onboarding note`)
   },
   'head-row-owner-write-parity': async s => {
     if (s.kind === 'main') {
