@@ -8,6 +8,14 @@ import { readArchivedSessions } from '../server/archived-sessions.mjs'
 
 // GET /api/sessions on stock Hermes: newest first, compression chains listed under their root id
 // with the live tip's fields (_lineage_root_id), delegate children flagged is_internal_child.
+// Stock Hermes' GET /api/sessions: one `source=` per request, newest first, paged by limit/offset.
+const listing = (path: string, rows: Array<Record<string, any>>) => {
+  const u = new URL(path, 'http://h')
+  const source = u.searchParams.get('source')
+  const offset = Number(u.searchParams.get('offset')); const limit = Number(u.searchParams.get('limit'))
+  return { object: 'list', data: rows.filter((r) => !source || r.source === source).slice(offset, offset + limit) }
+}
+
 describe('canonical session listing over Hermes HTTP', () => {
   it('keeps Wizard-visible human threads, under their root id, and appends archived ones', async () => {
     const now = Date.UTC(2026, 9, 11)
@@ -22,24 +30,24 @@ describe('canonical session listing over Hermes HTTP', () => {
       { id: 'wizard_old', source: 'api_server', last_active: t - 40 * 86400, message_count: 3 },
     ]
     const seen: string[] = []
-    const request = async (path: string) => { seen.push(path); return { object: 'list', data: path.includes('offset=0') ? page : [] } }
+    const request = async (path: string) => { seen.push(path); return listing(path, page) }
     const archived = () => [{ id: 'wizard_archived', source: 'api_server', last_active: t - 15, message_count: 2, archived: true, pinned: false, hidden: false }]
     const sessions = await readCanonicalSessionsHttp(request, { archived, now })
     expect(sessions.map((s) => s.id)).toEqual(['wizard_root', 'wizard_archived', 'tg_1'])
     expect(sessions[0]).toMatchObject({ id: 'wizard_root', title: 'Live tip title', archived: false, pinned: false, hidden: false })
     expect(sessions[0]).not.toHaveProperty('_lineage_root_id')
-    expect(seen).toEqual(['/api/sessions?limit=200&offset=0'])
+    // Issue 931: one page per chat source; cron and other sources are never asked for.
+    expect(seen).toContain('/api/sessions?source=api_server&limit=200&offset=0')
+    expect(seen).toContain('/api/sessions?source=telegram&limit=200&offset=0')
+    expect(seen.some((p) => !p.includes('source=') || p.includes('source=cron'))).toBe(false)
+    expect(seen.length).toBe(8)
   })
 
   it('pages until Hermes runs out or the listing reaches its limit', async () => {
     const now = Date.UTC(2026, 9, 11)
     const t = now / 1000
     const all = Array.from({ length: 450 }, (_, i) => ({ id: `wizard_${i}`, source: 'api_server', last_active: t - i, message_count: 1 }))
-    const request = async (path: string) => {
-      const u = new URL(path, 'http://h')
-      const offset = Number(u.searchParams.get('offset')); const limit = Number(u.searchParams.get('limit'))
-      return { object: 'list', data: all.slice(offset, offset + limit) }
-    }
+    const request = async (path: string) => listing(path, all)
     expect((await readCanonicalSessionsHttp(request, { now })).length).toBe(450)
     expect((await readCanonicalSessionsHttp(request, { now, limit: 250 })).length).toBe(250)
   })
@@ -60,7 +68,7 @@ describe('canonical session listing over Hermes HTTP', () => {
     const request = async (path: string) => {
       seen.push(path)
       if (path === '/api/sessions/slack_far') return { object: 'hermes.session', session: { id: 'slack_far', end_reason: 'branched' } }
-      return { object: 'list', data: path.includes('offset=0') ? page : [] }
+      return listing(path, page)
     }
     const parents = new Map()
     const sessions = await readCanonicalSessionsHttp(request, { now, parents })
@@ -70,6 +78,32 @@ describe('canonical session listing over Hermes HTTP', () => {
     expect(seen.filter((p) => !p.startsWith('/api/sessions?'))).toEqual(['/api/sessions/slack_far'])
     await readCanonicalSessionsHttp(request, { now: now + 1000, parents })
     expect(seen.filter((p) => p === '/api/sessions/slack_far')).toHaveLength(1)
+  })
+
+  // Issue 931: a busy box has tens of thousands of cron sessions a month; walking them took ~170 pages (3.5 min)
+  // and the catch-up timed out. Only the chat sources are listed, each merged by last_active.
+  it('never pages through cron sessions, and an old pinned row does not end a source early', async () => {
+    const now = Date.UTC(2026, 11, 11)
+    const t = now / 1000
+    const cron = Array.from({ length: 30_000 }, (_, i) => ({ id: `cron_${i}`, source: 'cron', last_active: t - i * 80, message_count: i % 10 ? 0 : 1 }))
+    const chats = Array.from({ length: 450 }, (_, i) => ({ id: `wizard_${i}`, source: 'api_server', last_active: t - i * 5000, message_count: 2 }))
+    const tg = [{ id: 'tg_1', source: 'telegram', last_active: t - 7, message_count: 2 }]
+    // Hermes back-fills pinned rows past its recency window on each page.
+    const pinned = { id: 'wizard_pinned_old', source: 'api_server', last_active: t - 60 * 86400, message_count: 2, pinned: true }
+    const rows = [...cron, ...chats, ...tg].sort((a, b) => b.last_active - a.last_active)
+    const seen: string[] = []
+    const request = async (path: string) => {
+      seen.push(path)
+      const page = listing(path, rows)
+      if (path.includes('source=api_server')) page.data.push(pinned)
+      return page
+    }
+    const sessions = await readCanonicalSessionsHttp(request, { now })
+    expect(sessions).toHaveLength(451)
+    expect(sessions.slice(0, 3).map((s) => s.id)).toEqual(['wizard_0', 'tg_1', 'wizard_1'])
+    expect(sessions.some((s) => s.id.startsWith('cron_') || s.id === 'wizard_pinned_old')).toBe(false)
+    expect(seen.filter((p) => p.includes('source=api_server'))).toHaveLength(3)
+    expect(seen.length).toBeLessThanOrEqual(10)
   })
 
   it('keeps an archived conversation after a /new in the archive, without sub-agent or compression children', () => {

@@ -23,7 +23,9 @@ const boot = ({ failures = 1, status = 503, retryAfter = null } = {}) => {
     writeFileSync(join(root, 'sent-log.json'), JSON.stringify({ schema: 1, rows, check: null }))
     const flaky = async (url, init) => {
       const u = new URL(String(url))
-      if ((init?.method ?? 'GET') === 'GET' && u.pathname === '/api/sessions' && u.searchParams.has('offset')) {
+      if ((init?.method ?? 'GET') === 'GET' && u.pathname === '/api/sessions' && u.searchParams.has('offset')
+        // Issue 931: a listing reads each chat source; its api_server page stands for the listing.
+        && (u.searchParams.get('source') ?? 'api_server') === 'api_server') {
         listings.push(performance.now())
         if (left > 0) {
           left -= 1

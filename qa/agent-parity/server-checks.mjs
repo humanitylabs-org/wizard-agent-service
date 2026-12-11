@@ -4918,4 +4918,51 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     } else assert.deepEqual((await tool('Meet')).map(t => t.id), ['wizard_parity_meet'], `${s.kind}: a plain chat lists`)
     assert.ok(!(await tool('')).some(t => t.id === 'wizard_parity_worker'), `${s.kind}: a hidden thread the owner never sent stays out`)
   },
+  // Issue 931: a busy box has tens of thousands of cron sessions a month; the catch-up's listing paged through all of
+  // them (~170 pages) and outlasted its 90 s wait. Main's listing now asks Hermes only for the chat sources (one
+  // `source=` per request, never cron), so the cron chats stay out and the answered chat is still listed. Routed
+  // agents never run the catch-up.
+  'catch-up-listing-sources': async s => {
+    const id = 'wizard_parity_931_answered', thread = 'wizard_parity_931_catchup', t = Date.now() / 1000 - 3600
+    await s.request('/api/sessions', post({ id, source: 'wizard-mobile' }))
+    Object.assign(s.sessions.get(id), { hidden: false, title: 'Synthetic answered chat', updated_at: t + 1 })
+    s.sessions.get(id).messages = [{ role: 'user', content: 'Synthetic task', timestamp: t }, { role: 'assistant', content: 'Synthetic answer', timestamp: t + 1, finish_reason: 'stop' }]
+    for (let n = 0; n < 5; n++) {
+      const cron = `cron_parity_931_${n}`
+      s.sessions.set(cron, { id: cron, source: 'cron', title: `Synthetic cron tick ${n}`, hidden: false, created_at: t + 2 + n,
+        messages: [{ role: 'user', content: 'tick', timestamp: t + 2 + n }, { role: 'assistant', content: 'ok', timestamp: t + 2 + n, finish_reason: 'stop' }] })
+    }
+    await s.request('/api/sessions', post({ id: thread, source: 'wizard-mobile' }))
+    const before = s.seen.length
+    s.listingQueries.length = 0
+    const admitted = await s.request('/v1/runs', post({ session_id: thread, input: 'catch me up' }))
+    assert.equal(admitted.status, 202, `${s.kind}: admitted`)
+    const runId = (await admitted.json()).run_id
+    let run
+    for (let n = 0; n < 200 && !run; n++) {
+      run = s.seen.slice(before).filter(r => r.method === 'POST' && r.path.endsWith('/v1/runs') && r.body?.session_id === thread).at(-1)
+      if (!run) { await s.request(`/v1/runs/${runId}`); await new Promise(r => setTimeout(r, 50)) }
+    }
+    assert.ok(run, `${s.kind}: the turn reaches the agent`)
+    const note = String(run.body.instructions || '')
+    if (s.kind !== 'main') {
+      assert.ok(!note.includes('End step one with this one button row') && !note.includes('could not be read'), `${s.kind}: a routed agent never runs the catch-up`)
+      return
+    }
+    assert.ok(note.includes('End step one with this one button row'), 'main: the run carries the catch-up')
+    assert.ok(!note.includes('could not be read') && !note.includes('could not read his chats'), 'main: no failure line')
+    assert.ok(note.includes(`id ${id} | "Synthetic answered chat"`), 'main: the answered chat is listed')
+    assert.ok(!note.includes('Synthetic cron tick'), 'main: cron sessions are not chats')
+    // The chat listing reads 200-row pages; other one-page reads (limit 50/100) are not this listing.
+    const sources = q => q.filter(p => p.get('limit') === '200').map(p => p.get('source'))
+    assert.ok(sources(s.listingQueries).length > 0, 'main: the catch-up read the listing')
+    assert.ok(sources(s.listingQueries).every(v => v && v !== 'cron'), `main: every listing page names one chat source, never cron (${sources(s.listingQueries)})`)
+    assert.ok(sources(s.listingQueries).includes('api_server'), 'main: Wizard chats (api_server) are listed')
+    // The Chats list reads Hermes with the same listing.
+    s.listingQueries.length = 0
+    const list = await (await s.request('/api/sessions?view=list&limit=100')).json()
+    const ids = (list.data ?? []).map(row => row.id)
+    assert.ok(ids.includes(id) && !ids.some(v => v.startsWith('cron_parity_931_')), `main: Chats lists the chat, no cron rows (${ids})`)
+    assert.ok(sources(s.listingQueries).length > 0 && sources(s.listingQueries).every(v => v && v !== 'cron'), `main: the Chats list asks only chat sources (${sources(s.listingQueries)})`)
+  },
 }

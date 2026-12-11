@@ -80,7 +80,9 @@ const featureScenes = {
     const flaky = { left: 0, listings: 0 }
     const fetchImpl = async (url, init) => {
       const u = new URL(String(url))
-      if ((init?.method ?? 'GET') === 'GET' && u.pathname.endsWith('/api/sessions') && u.searchParams.has('offset')) {
+      if ((init?.method ?? 'GET') === 'GET' && u.pathname.endsWith('/api/sessions') && u.searchParams.has('offset')
+        // Issue 931: one listing reads each chat source; its api_server page stands for the listing.
+        && (u.searchParams.get('source') ?? 'api_server') === 'api_server') {
         flaky.listings += 1
         if (flaky.left > 0) {
           flaky.left -= 1
@@ -91,6 +93,19 @@ const featureScenes = {
     }
     return scene(kind, ({ root }) => ({ agentInboxStatePath: join(root, 'agent-inbox.json'), pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false, fetchImpl }))
       .then(s => Object.assign(s, { flakyListing: flaky }))
+  },
+  // Issue 931: records each Hermes listing query (GET /api/sessions?...&offset=) the Service makes, so the check can see
+  // which sources it asks for. Main's Chats list reads Hermes over HTTP here (no state.db), like the catch-up.
+  'catch-up-listing-sources': kind => {
+    const queries = []
+    const fetchImpl = async (url, init) => {
+      const u = new URL(String(url))
+      if ((init?.method ?? 'GET') === 'GET' && u.pathname.endsWith('/api/sessions') && u.searchParams.has('offset')) queries.push(u.searchParams)
+      return fetch(url, init)
+    }
+    return scene(kind, ({ root }) => ({ agentInboxStatePath: join(root, 'agent-inbox.json'), pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false, fetchImpl,
+      canonicalSessionListing: true, canonicalSessionCacheMs: 0, ...(kind === 'main' ? { hermesStatePath: '' } : {}) }))
+      .then(s => Object.assign(s, { listingQueries: queries }))
   },
   // Issue 892: WIZARD_AGENT_BRIDGE=gateway, the app gateway for container agents only (the main agent has none).
   'catch-up-no-gateway': kind => scene(kind, ({ root }) => ({ agentInboxStatePath: join(root, 'agent-inbox.json'), pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false, agentBridge: 'gateway', bridgeWriteSkills: false })),
