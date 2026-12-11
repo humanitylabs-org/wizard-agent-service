@@ -4850,4 +4850,35 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     const one = await pictures('wizard_parity_one_photo', [ids[0]])
     assert.ok(one.length === 1 && one[0] === `data:image/jpeg;base64,${photo(1).toString('base64')}`, `${s.kind}: one photo goes as it is`)
   },
+  // Issue 922: no Hermes state.db (hermesStatePath ''; Hermes lists live chats only). Main: an archive through the
+  // owner's PATCH marks the thread's Sent rows thread_archived at once and puts it in the list's archive window; a
+  // restore clears both. Routed kinds: the row routed to this agent is marked from its own runtime (the shared session
+  // read), and main's archive memory never learns of the routed archive (main's archive window stays without it).
+  'archive-without-state-db': async s => {
+    const id = 'wizard_parity_arch', mainRow = `sent_${'a'.repeat(24)}`, routedRow = `sent_${'b'.repeat(24)}`
+    assert.equal((await s.request('/api/sessions', post({ id, source: 'wizard-mobile' }))).status, 201)
+    s.sessions.get(id).messages.push({ id: 1, role: 'user', timestamp: Date.now() / 1000 - 60, content: 'Synthetic: archive me' })
+    const rows = async () => Object.fromEntries((await (await s.raw('/wizard/v1/sent?limit=100')).json()).rows.map(r => [r.id, r]))
+    const listed = async (path) => ((await (await s.raw(path)).json()).data || []).find(r => r.id === id)
+    const ownWindow = () => listed(`/wizard/hermes/api/sessions?view=list&window=archive-50&agent=${s.kind === 'main' ? 'hermes' : 'parity-agent'}`)
+    const patch = archived => s.request(`/api/sessions/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', 'X-Wizard-Archive-Source': 'owner-tap' }, body: JSON.stringify({ archived }) })
+    let got = await rows()
+    assert.ok(!('thread_archived' in got[mainRow]) && !('thread_archived' in got[routedRow]), `${s.kind}: nothing archived yet: no mark`)
+    assert.equal((await patch(true)).status, 200)
+    got = await rows()
+    if (s.kind === 'main') {
+      assert.equal(got[mainRow].thread_archived, true, 'main: the archived thread\'s Sent row is marked at once')
+      assert.ok(!('thread_archived' in got[routedRow]), 'main: a row routed to an agent this box lacks is not marked from main')
+      assert.equal((await ownWindow())?.archived, true, 'main: the archive window lists the archived chat')
+      assert.equal((await rows())[mainRow].thread_archived, true, 'main: still marked on the next poll')
+    } else {
+      assert.equal(got[routedRow].thread_archived, true, `${s.kind}: the routed row is marked from this agent's runtime`)
+      assert.equal(s.sessions.get(id).archived, true, `${s.kind}: the archive reached this agent's runtime`)
+      assert.equal(await listed('/wizard/hermes/api/sessions?view=list&window=archive-50&agent=hermes').catch(() => undefined), undefined, `${s.kind}: main's archive window never lists this agent's chat`)
+    }
+    assert.equal((await patch(false)).status, 200)
+    got = await rows()
+    assert.ok(!('thread_archived' in got[s.kind === 'main' ? mainRow : routedRow]), `${s.kind}: restored: the mark is gone`)
+    if (s.kind === 'main') assert.notEqual((await ownWindow())?.archived, true, 'main: restored: not archived in the list')
+  },
 }

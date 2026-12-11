@@ -3883,6 +3883,23 @@
         "qa/agent-parity/server-checks.mjs"
       ],
       "policy_exemptions": []
+    },
+    {
+      "id": "archive-without-state-db",
+      "description": "Issue 922 (a bug fix, on for everyone): when the Agent Service can't read Hermes' state.db (no WIZARD_HERMES_STATE_PATH: the standard Mac guest, alongside without shared sessions), Hermes' own listing leaves archived chats out, so the Service keeps the newest archive change per main-agent chat it made or passed on (its archive log, read again after a restart) and reads such a chat once from Hermes (GET /api/sessions/<id>, state flags only, kept 10 s, a page waits at most 3 s). Main: a chat archived through the owner's PATCH marks its Sent rows thread_archived at once and on every later poll and is listed in the Chats list's archive window while Hermes still calls it archived; a restore clears both. A main-agent Sent thread the cached listing does not show open is read the same way. Host-profile, container and restricted agents: their routed Sent rows are marked from their own runtime through the same kept session reads as before (wizard-ux issue 2254), and main's archive memory never takes their archives. With a state.db path nothing changes.",
+      "layer": "server",
+      "fixture": "archive-without-state-db",
+      "how_to_test": "Through each runtime's actual Service HTTP routes with no state.db and a fixture Hermes that lists live chats only: seed one main-agent and one routed Sent row on the same thread, archive it with the owner's PATCH. Main: its row is thread_archived at once and on the next poll, the archive window lists it archived, the routed row (no such agent here) is unmarked; restore clears both. Host-profile, container and restricted: the routed row is marked from that runtime and main's archive window never lists it; restore clears it. tests/sent-no-state-db-archive.test.ts covers the same on main plus a restart, a chat Hermes no longer calls archived, a state.db path reading no session, the archive memory and the session read cache. Synthetic HTTP fixture evidence, not live box proof.",
+      "source_refs": [
+        "server/service.mjs",
+        "server/archive-log.mjs",
+        "server/session-state-reads.mjs"
+      ],
+      "reference_tests": [
+        "tests/sent-no-state-db-archive.test.ts",
+        "qa/agent-parity/server-checks.mjs"
+      ],
+      "policy_exemptions": []
     }
   ]
 }
