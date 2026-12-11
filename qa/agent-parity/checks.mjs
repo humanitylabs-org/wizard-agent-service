@@ -80,7 +80,9 @@ const featureScenes = {
     const flaky = { left: 0, listings: 0 }
     const fetchImpl = async (url, init) => {
       const u = new URL(String(url))
-      if ((init?.method ?? 'GET') === 'GET' && u.pathname.endsWith('/api/sessions') && u.searchParams.has('offset')) {
+      if ((init?.method ?? 'GET') === 'GET' && u.pathname.endsWith('/api/sessions') && u.searchParams.has('offset')
+        // Issue 931: one listing reads each chat source; its api_server page stands for the listing.
+        && (u.searchParams.get('source') ?? 'api_server') === 'api_server') {
         flaky.listings += 1
         if (flaky.left > 0) {
           flaky.left -= 1

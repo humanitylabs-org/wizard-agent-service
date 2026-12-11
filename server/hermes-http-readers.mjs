@@ -7,7 +7,7 @@
 //   turn held          POST /v1/runs/<id>/steer {input:""}  400 = agent attached, 404/409 = none
 //   abandoned outcome  GET  /api/sessions/<id>/messages?order=latest
 //   follow-through     GET  /api/sessions  +  GET /api/sessions/<id>/messages?order=latest&limit=1
-//   canonical listing  GET  /api/sessions (paged)
+//   canonical listing  GET  /api/sessions?source=<s> (paged, one listing per LISTED_SOURCES source)
 //
 // `request(path, init)` is the caller's authenticated fetch: it returns parsed JSON or throws.
 
@@ -15,6 +15,11 @@ export const FOLLOW_THROUGH_DISPLAY_KIND = 'async_delegation_complete'
 const HUMAN_SESSION_SOURCES = new Set(['webui', 'telegram', 'discord', 'slack', 'whatsapp', 'signal', 'wizard-mobile'])
 const HUMAN_ID_PREFIXES = ['wizard_', 'wizard-assistant-', 'wizardop_user_']
 const SESSION_PAGE = 200
+// Issue 931: the sources a Wizard-visible chat can live in. Hermes files every session the Service creates under
+// `api_server` (it turns `wizard-mobile` and any unknown source into `api_server`), the messaging gateways under their
+// own name. Listing only these (Hermes' GET /api/sessions takes one `source=` each) keeps the cron, subagent and tool
+// sessions, tens of thousands a month on a busy box, out of the read: walking them took 170 pages and 3.5 minutes.
+const LISTED_SOURCES = ['api_server', ...HUMAN_SESSION_SOURCES]
 // A parent ended at one of these is a conversation boundary: the child after a /new (/reset, daily or
 // idle reset) or a /branch is its own conversation, as stock Hermes lists it (hermes_state_common.py
 // _RESET_END_REASONS + 'branched'). Any other child (a sub-agent run) stays out of Chats.
@@ -219,7 +224,6 @@ export async function readCanonicalSessionsHttp(request, { limit = 2_000, archiv
   const out = []
   const known = new Set()
   const endReasons = new Map()
-  const children = []
   let lookups = 0
   const ownConversation = async (session) => {
     const parent = String(session.parent_session_id)
@@ -235,33 +239,39 @@ export async function readCanonicalSessionsHttp(request, { limit = 2_000, archiv
     if (parents.size > 5_000) parents.delete(parents.keys().next().value)
     return boundary
   }
-  for (let offset = 0; out.length < limit; offset += SESSION_PAGE) {
-    const page = listOf(await request(`/api/sessions?limit=${SESSION_PAGE}&offset=${offset}`))
-    let older = false
-    for (const session of page) {
-      if (session?.id != null) endReasons.set(String(session.id), String(session.end_reason ?? ''))
-    }
-    for (const session of page) {
-      const lastActive = Number(session?.last_active ?? session?.started_at ?? 0)
-      if (lastActive < cutoff) { older = true; continue }
-      if (session?.hidden || session?.is_internal_child || !(Number(session?.message_count) > 0) || !isHumanSession(session)) continue
-      if (session.parent_session_id) { children.push(session); continue }
-      const id = String(session._lineage_root_id ?? session.id)
-      if (known.has(id)) continue
-      known.add(id)
-      const { _lineage_root_id: _root, _lineage_ids: _ids, ...rest } = session
-      out.push({ ...rest, id, last_active: lastActive, pinned: Boolean(session.pinned), archived: Boolean(session.archived), hidden: false })
-    }
-    for (const session of children.splice(0)) {
-      if (!(await ownConversation(session))) continue
-      const id = String(session._lineage_root_id ?? session.id)
-      if (known.has(id)) continue
-      known.add(id)
-      const { _lineage_root_id: _root, _lineage_ids: _ids, ...rest } = session
-      out.push({ ...rest, id, last_active: Number(session.last_active ?? session.started_at ?? 0), pinned: Boolean(session.pinned), archived: Boolean(session.archived), hidden: false })
-    }
-    if (out.length >= limit || page.length < SESSION_PAGE || older) break
+  const add = (session, lastActive) => {
+    const id = String(session._lineage_root_id ?? session.id)
+    if (known.has(id)) return 0
+    known.add(id)
+    const { _lineage_root_id: _root, _lineage_ids: _ids, ...rest } = session
+    out.push({ ...rest, id, last_active: lastActive, pinned: Boolean(session.pinned), archived: Boolean(session.archived), hidden: false })
+    return 1
   }
+  // One source, newest first, until it has `limit` chats, Hermes runs out, or a row is older than the window.
+  const listSource = async (source) => {
+    let listed = 0
+    for (let offset = 0; listed < limit; offset += SESSION_PAGE) {
+      const page = listOf(await request(`/api/sessions?source=${enc(source)}&limit=${SESSION_PAGE}&offset=${offset}`))
+      const children = []
+      let older = false
+      for (const session of page) {
+        if (session?.id != null) endReasons.set(String(session.id), String(session.end_reason ?? ''))
+      }
+      for (const session of page) {
+        const lastActive = Number(session?.last_active ?? session?.started_at ?? 0)
+        // Hermes back-fills old pinned rows past the window: they are dropped but do not end the paging.
+        if (lastActive < cutoff) { if (!session?.pinned) older = true; continue }
+        if (session?.hidden || session?.is_internal_child || !(Number(session?.message_count) > 0) || !isHumanSession(session)) continue
+        if (session.parent_session_id) children.push(session)
+        else listed += add(session, lastActive)
+      }
+      for (const session of children) {
+        if (await ownConversation(session)) listed += add(session, Number(session.last_active ?? session.started_at ?? 0))
+      }
+      if (listed >= limit || page.length < SESSION_PAGE || older) break
+    }
+  }
+  await Promise.all(LISTED_SOURCES.map(listSource))
   const byActivity = (a, b) => Number(b.last_active ?? b.started_at ?? 0) - Number(a.last_active ?? a.started_at ?? 0)
   if (out.length > limit) out.sort(byActivity).length = limit
   for (const session of await archived()) {

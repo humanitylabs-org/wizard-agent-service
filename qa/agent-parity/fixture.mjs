@@ -134,7 +134,9 @@ export async function scene(kind, serverOptions = {}) {
     }
     if (path === '/api/sessions') {
       const offset = Number(url.searchParams.get('offset') || 0), limit = Number(url.searchParams.get('limit') || 100)
-      const rows = [...sessions.values()].filter(row => !((searchDb || serverOptions.fixtureHideArchived) && row.archived) && !(serverOptions.fixtureHideHidden && row.hidden)).map(row => ({ ...row, message_count: row.messages.length, latest_message: row.messages.at(-1), last_active: row.messages.at(-1)?.timestamp || row.created_at,
+      const rows = [...sessions.values()].filter(row => !((searchDb || serverOptions.fixtureHideArchived) && row.archived) && !(serverOptions.fixtureHideHidden && row.hidden)
+        // Stock Hermes takes one `source=` (an unknown or Wizard source is stored as api_server).
+        && (!url.searchParams.get('source') || url.searchParams.get('source') === (['api_server', 'hermes_browser', 'cli', 'telegram', 'discord', 'slack', 'desktop', 'dashboard'].includes(row.source) ? row.source : 'api_server'))).map(row => ({ ...row, message_count: row.messages.length, latest_message: row.messages.at(-1), last_active: row.messages.at(-1)?.timestamp || row.created_at,
         // Stock Hermes lists each session's start time (gateway/session_live_listing.py s.started_at).
         started_at: row.started_at ?? row.created_at,
         // Stock Hermes marks a session with a live turn as running; opt-in so older contracts keep their rows.
