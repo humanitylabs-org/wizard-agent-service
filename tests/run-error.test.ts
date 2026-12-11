@@ -35,6 +35,14 @@ describe('classifyRunError', () => {
     const run = failed({ error: undefined, output: said('ChatGPT hit its limit after 3 attempts — its usage limit resets in 3h.', 'usage_limit_reached') })
     expect(classifyRunError(run)).toMatchObject({ code: 'provider_quota', message: 'usage_limit_reached' })
   })
+  it('Claude out of extra usage (HTTP 400) is provider_quota, not unknown (wizard-ux issue 2838)', () => {
+    const run = { status: 'failed', runtime: { provider: 'anthropic', model: 'claude-sonnet-5-5' },
+      error: "HTTP 400: You're out of extra usage. Add more at claude.ai/settings/usage and keep going." }
+    expect(classifyRunError(run)).toMatchObject({ code: 'provider_quota', provider: 'anthropic' })
+    const copy = failed({ runtime: { provider: 'anthropic' }, error: undefined,
+      output: said('Your request was not processed.', "HTTP 400: You're out of extra usage") })
+    expect(classifyRunError(copy)).toMatchObject({ code: 'provider_quota', provider: 'anthropic' })
+  })
   it('a refused sign-in or key is provider_auth', () => {
     expect(classifyRunError(failed({ error: 'Codex token refresh failed (codex_auth_expired)' }))).toMatchObject({ code: 'provider_auth', provider: 'openai-codex' })
     expect(classifyRunError({ status: 'failed', error: 'HTTP 401: invalid_api_key' }, { provider: 'anthropic' })).toMatchObject({ code: 'provider_auth', provider: 'anthropic' })
