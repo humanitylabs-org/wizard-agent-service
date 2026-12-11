@@ -173,5 +173,40 @@ class WorkerTests(unittest.TestCase):
         self.assertIsNone(mr._service(lambda: "http://svc/wizard/mcp", lambda n: ""))
 
 
+class ProfileScopeTests(unittest.TestCase):
+    """A multiplexed gateway keeps the profile's secret scope in a ContextVar (issue 924)."""
+
+    def test_the_worker_thread_sees_the_loaders_secret_scope(self):
+        import contextvars
+        import threading
+
+        scope = contextvars.ContextVar("secret_scope_924", default=None)
+
+        def secret(name):  # like agent.secret_scope.get_secret under multiplexing: no scope raises
+            bound = scope.get()
+            if bound is None:
+                raise RuntimeError("UnscopedSecretError: " + name)
+            return bound.get(name)
+
+        seen, done = [], threading.Event()
+
+        def run(worker):
+            try:
+                seen.append(mr._service(worker.gateway_url, worker.secret))
+            finally:
+                done.set()
+
+        ctx = SimpleNamespace(inject_message=lambda *a, **k: True, plugin_id="wizard-os")
+        token = scope.set({"WIZARD_MCP_TOKEN": "profile-token"})
+        try:
+            with mock.patch.object(mr.Worker, "run", run), mock.patch.dict("os.environ", {}, clear=False):
+                mr.os.environ.pop("WIZARD_MESSAGING_REPLIES_WORKER", None)
+                self.assertIsNotNone(mr.start(ctx, lambda: "http://127.0.0.1:8080/wizard/mcp", secret))
+                self.assertTrue(done.wait(5))
+        finally:
+            scope.reset(token)
+        self.assertEqual(seen, [("http://127.0.0.1:8080", "profile-token")])
+
+
 if __name__ == "__main__":
     unittest.main()
