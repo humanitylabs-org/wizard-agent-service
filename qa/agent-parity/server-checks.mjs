@@ -1008,6 +1008,24 @@ export const serverChecks = {
     assert.deepEqual({ code: full.wizard_last_run_error?.code, provider: full.wizard_last_run_error?.provider }, want, `${s.kind}: full row`)
     assert.deepEqual({ code: list.runError?.code, provider: list.runError?.provider }, want, `${s.kind}: compact row`)
     assert.match(list.runError.message, /subscription has ended/)
+    // wizard-ux issue 2838: Claude's native route out of extra usage (HTTP 400) is a quota on every kind's rows, not unknown.
+    const second = await admit(s, { input: 'Synthetic request after extra usage ran out', model: 'fixture-model' })
+    Object.assign([...s.runs.values()].at(-1), { status: 'failed', updated_at: Date.now() / 1000 + 1, output: '',
+      error: "HTTP 400: You're out of extra usage. Add more at claude.ai/settings/usage and keep going.",
+      runtime: { provider: 'anthropic', model: 'fixture-model' } })
+    assert.equal((await (await s.request('/v1/runs/' + second.run_id)).json()).status, 'failed')
+    const quota = { code: 'provider_quota', provider: 'anthropic' }
+    for (const view of ['', '?view=list']) {
+      let item
+      for (let n = 0; n < 40; n++) {
+        item = (await (await s.request('/api/sessions' + view)).json()).data.find(x => x.id === 'wizard_parity')
+        const e = view ? item?.runError : item?.wizard_last_run_error
+        if (e?.code === 'provider_quota') break
+        await new Promise(r => setTimeout(r, 25))
+      }
+      const e = view ? item?.runError : item?.wizard_last_run_error
+      assert.deepEqual({ code: e?.code, provider: e?.provider }, quota, `${s.kind}: out of extra usage is a quota (${view || 'full'})`)
+    }
   },
   // wizard-ux issue 1488: Dismiss on a failed thread's Needs retry card works for every agent's thread (it was
   // main-only, so a routed agent's card stayed with "Couldn't dismiss"), and the list stops showing that failure.

@@ -19,7 +19,10 @@ const BILLING = [
   /\b(?:organization|project)_(?:spend|usage)_limit_exceeded\b/i,
 ]
 // A usage or rate limit that resets: Retry later, or another model now.
+// wizard-ux issue 2838: Claude's native route answers HTTP 400 "You're out of extra usage" once the account's extra
+// usage credit is spent; Retry on that route can't work until it is topped up, so it is a quota, not "unknown".
 const QUOTA = [
+  /\bout of extra usage\b/i,
   /\busage[_ ]limit(?:[_ ]reached)?\b/i, /\bhit your (?:usage )?limit\b/i, /\brate[_ -]?limit/i, /\btoo many requests\b/i,
   /\bresource[_ -]?exhausted\b/i, /\b(?:requests|tokens) per (?:minute|day)\b/i, /\bquota\b/i, /\blimit exceeded\b/i,
 ]
