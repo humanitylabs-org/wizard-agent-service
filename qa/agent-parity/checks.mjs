@@ -54,6 +54,15 @@ const featureScenes = {
   'first-chat-goals': kind => scene(kind, ({ root }) => ({ pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false, schedulerStatePath: join(root, 'schedules.sqlite3'), schedulerTimezone: 'UTC', schedulerEnabled: true, schedulerIntervalMs: 3_600_000, agentBridge: true, bridgeWriteSkills: false, mcpToken: 'parity-main-gateway', agentGatewayUrl: 'http://gateway/wizard/mcp' })),
   'catch-me-up': kind => scene(kind, ({ root }) => ({ archiveLogPath: join(root, 'archive-log.jsonl'), agentInboxStatePath: join(root, 'agent-inbox.json'), pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false, agentBridge: true, bridgeWriteSkills: false, mcpToken: 'parity-main-gateway', agentGatewayUrl: 'http://gateway/wizard/mcp' })),
   // Issue 710: the main agent's Sent log holds four threads he sent into (seeded before the Service starts).
+  // Issue 922: no state.db, Hermes lists live chats only; one main-agent and one routed Sent row on the same thread.
+  'archive-without-state-db': kind => scene(kind, ({ root }) => {
+    mkdirSync(root, { recursive: true })
+    const now = Date.now(), row = (c, extra) => ({ id: `sent_${c.repeat(24)}`, idempotency_key: null, at: now - 60_000, source: 'reply', agent: 'hermes', text: `Synthetic ask ${c}`,
+      route: 'thread', decided_by: 'owner_words', rules_matched: [], model: '', tags: [], urgent: false, correction_id: null, thread_id: 'wizard_parity_arch', record_id: null, run_key: null, routed_at: now - 60_000, ...extra })
+    writeFileSync(join(root, 'sent-log.json'), JSON.stringify({ schema: 1, rows: [row('a', {}), row('b', { agent_id: 'parity-agent', chosen_by: 'owner_words' })], check: null }))
+    // archivedSessionReader: undefined drops the fixture's stand-in, so the Service's own fallback is what runs.
+    return { hermesStatePath: '', archivedSessionReader: undefined, canonicalSessionListing: true, fixtureHideArchived: true, archiveLogPath: join(root, 'archive-log.jsonl'), agentInboxStatePath: join(root, 'agent-inbox.json') }
+  }),
   'catch-up-sent': kind => scene(kind, ({ root }) => {
     mkdirSync(root, { recursive: true })
     const D = 86400_000, now = Date.now()
