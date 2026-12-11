@@ -23,6 +23,7 @@ taken back when it reports it off (only if this worker set it). No Hermes core c
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import os
@@ -286,5 +287,9 @@ def start(ctx, gateway_url, secret) -> Worker | None:
     if os.environ.get("WIZARD_MESSAGING_REPLIES_WORKER") == "0" or not hasattr(ctx, "inject_message"):
         return None
     worker = Worker(ctx, gateway_url, secret)
-    threading.Thread(target=worker.run, name="wizard-os-messaging-replies", daemon=True).start()
+    # Run inside a copy of the loader's context: a multiplexed gateway keeps the profile's home and secret
+    # scope in ContextVars, and a plain thread starts with none, so WIZARD_MCP_TOKEN would raise
+    # UnscopedSecretError and the worker would quietly take nothing (issue 924).
+    context = contextvars.copy_context()
+    threading.Thread(target=context.run, args=(worker.run,), name="wizard-os-messaging-replies", daemon=True).start()
     return worker

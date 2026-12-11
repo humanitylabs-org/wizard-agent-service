@@ -18,6 +18,7 @@ Two parts, Hermes left stock:
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import json
 import logging
 import os
@@ -346,7 +347,10 @@ def start(ctx) -> Watcher | None:
     if switch == "0" or (switch != "1" and not _in_gateway()):
         return None
     watcher = Watcher()
-    threading.Thread(target=watcher.run, name="wizard-os-cron-failures", daemon=True).start()
+    # The loader's context carries the profile's home on a multiplexed gateway; a plain thread would watch
+    # the launch profile's cron jobs instead (issue 924).
+    context = contextvars.copy_context()
+    threading.Thread(target=context.run, args=(watcher.run,), name="wizard-os-cron-failures", daemon=True).start()
     return watcher
 
 

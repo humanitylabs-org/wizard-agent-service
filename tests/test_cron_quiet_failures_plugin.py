@@ -197,5 +197,28 @@ class QuietCronFailuresTests(unittest.TestCase):
         self.assertIsNotNone(watcher)
         watcher.stop.set()
 
+
+class ProfileHomeTests(unittest.TestCase):
+    def test_the_watcher_thread_runs_in_the_loaders_context(self):
+        """On a multiplexed gateway the profile's home is a ContextVar; the watcher must see it (issue 924)."""
+        import contextvars
+        import threading
+
+        home = contextvars.ContextVar('hermes_home_924', default='/launch-home')
+        seen, done = [], threading.Event()
+
+        def run(watcher):
+            seen.append(home.get())
+            done.set()
+
+        token = home.set('/profile-b')
+        try:
+            with patch.dict(os.environ, {'WIZARD_CRON_FAILURE_WATCH': '1'}), patch.object(quiet.Watcher, 'run', run):
+                self.assertIsNotNone(quiet.start(Context()))
+                self.assertTrue(done.wait(5))
+        finally:
+            home.reset(token)
+        self.assertEqual(seen, ['/profile-b'])
+
 if __name__ == '__main__':
     unittest.main()
