@@ -3958,6 +3958,24 @@
       ],
       "fixture": "catch-up-listing-sources",
       "policy_exemptions": []
+    },
+    {
+      "id": "snooze-wake-on-reply",
+      "description": "Issue 938: a snoozed chat comes back to Inbox when the agent posts a visible reply in it after the snooze (also a turn that was already working when the owner snoozed), and a [SILENT] or empty machine turn leaves it snoozed. Machine admissions (scheduled runs, watch wakes) no longer clear a snooze; only the owner's own send does at admission. The finished-run hook (inboxNoteRun) clears that agent's snooze once per run, and only for a reply that finished after the snooze time.",
+      "layer": "server",
+      "how_to_test": "Through each runtime's actual Service HTTP routes: create a thread, admit a turn, snooze it (PUT /wizard/thread-dispositions, routed kinds under their agent id) while the run works, finish the run [SILENT]: still snoozed; a second turn snoozed mid-run that finishes visibly: unsnoozed; snooze again and re-read that run: still snoozed. tests/scheduler.test.ts covers scheduled once/recurring runs and the owner send; tests/snooze-wake.test.mjs the helper. Synthetic HTTP fixture evidence, not live box proof.",
+      "source_refs": [
+        "server/snooze-wake.mjs",
+        "server/service.mjs",
+        "server/thread-dispositions.mjs"
+      ],
+      "reference_tests": [
+        "tests/scheduler.test.ts",
+        "tests/snooze-wake.test.mjs",
+        "qa/agent-parity/server-checks.mjs"
+      ],
+      "fixture": "snooze-wake-on-reply",
+      "policy_exemptions": []
     }
   ]
 }

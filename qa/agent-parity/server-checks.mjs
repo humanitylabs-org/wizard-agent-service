@@ -4945,6 +4945,50 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     } else assert.deepEqual((await tool('Meet')).map(t => t.id), ['wizard_parity_meet'], `${s.kind}: a plain chat lists`)
     assert.ok(!(await tool('')).some(t => t.id === 'wizard_parity_worker'), `${s.kind}: a hidden thread the owner never sent stays out`)
   },
+  // Issue 938: a snoozed chat wakes when the agent's visible reply lands after the snooze (also a turn that was already
+  // working when the owner snoozed), never on a [SILENT] one, and an old reply re-read after a new snooze never wakes it.
+  // Each kind runs this through its own runtime: main's queue and a routed agent's own run hook, under its own agent id.
+  'snooze-wake-on-reply': async s => {
+    const thread = 'wizard_parity_938'
+    const json = (method, body) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    assert.equal((await s.request('/api/sessions', post({ id: thread, source: 'wizard-mobile' }))).status, 201)
+    const snooze = async () => assert.equal((await s.raw('/wizard/thread-dispositions', json('PUT', { runtime: 'direct', session_id: thread, deferred: true,
+      ...(s.kind === 'main' ? {} : { agent_id: s.id }) }))).status, 200, `${s.kind}: snoozed`)
+    const asleep = async () => Object.entries((await (await s.raw('/wizard/thread-dispositions')).json()).state)
+      .some(([key, record]) => key.endsWith(`direct:${thread}`) && record.deferred === true)
+    const turn = async (input, output) => {
+      const admitted = await s.request('/v1/runs', post({ session_id: thread, input }))
+      assert.equal(admitted.status, 202, `${s.kind}: admitted`)
+      const runId = (await admitted.json()).run_id
+      let run
+      for (let n = 0; n < 200 && !run; n++) {
+        run = [...s.runs.values()].find(r => r.session_id === thread && r.status === 'running')
+        if (!run) { await s.request(`/v1/runs/${runId}`); await new Promise(r => setTimeout(r, 25)) }
+      }
+      assert.ok(run, `${s.kind}: the turn reached the agent`)
+      await new Promise(r => setTimeout(r, 5))
+      await snooze() // the owner snoozes while the agent is still working
+      assert.equal(await asleep(), true, `${s.kind}: snoozed while working`)
+      await new Promise(r => setTimeout(r, 5))
+      Object.assign(run, { status: 'completed', output, updated_at: Date.now() / 1000 })
+      s.sessions.get(thread)?.messages.push({ role: 'assistant', content: output, timestamp: Date.now() / 1000, finish_reason: 'stop' })
+      let status = ''
+      for (let n = 0; n < 200 && status !== 'completed'; n++) {
+        status = (await (await s.request(`/v1/runs/${runId}`)).json()).status
+        if (status !== 'completed') await new Promise(r => setTimeout(r, 25))
+      }
+      assert.equal(status, 'completed', `${s.kind}: the reply landed`)
+      return runId
+    }
+    await turn('Synthetic: check the build', 'Still building. [SILENT]')
+    assert.equal(await asleep(), true, `${s.kind}: a [SILENT] reply leaves the chat snoozed`)
+    const visible = await turn('Synthetic: tell me when it is live', 'Synthetic: it is live.')
+    assert.equal(await asleep(), false, `${s.kind}: a visible reply after the snooze wakes the chat`)
+    await new Promise(r => setTimeout(r, 5))
+    await snooze()
+    await s.request(`/v1/runs/${visible}`)
+    assert.equal(await asleep(), true, `${s.kind}: re-reading that reply after a new snooze never wakes it again`)
+  },
   // Issue 931: a busy box has tens of thousands of cron sessions a month; the catch-up's listing paged through all of
   // them (~170 pages) and outlasted its 90 s wait. Main's listing now asks Hermes only for the chat sources (one
   // `source=` per request, never cron), so the cron chats stay out and the answered chat is still listed. Routed
