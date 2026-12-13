@@ -211,12 +211,25 @@ describe('setup API (box-local listener)', () => {
     ]
     const notYet = await call(port, '/wizard/v1/setup/phone')
     expect(notYet.body.step).toBe('serving')
-    expect(notYet.body.phones).toEqual([{ name: 'pixel', os: 'android', online: false }])
+    expect(notYet.body.phones).toEqual([{ name: 'pixel', os: 'android', online: false, last_seen: '2026-10-01T10:00:00Z' }])
     helper.state.peers.push({ id: 'c', name: 'iphone', os: 'iOS', online: true, last_seen: null })
     // A phone that is online on the tailnet has not opened Wizard yet: still serving, listed as a hint.
     const online = await call(port, '/wizard/v1/setup/phone')
     expect(online.body.step).toBe('serving')
-    expect(online.body.phones).toContainEqual({ name: 'iphone', os: 'iOS', online: true })
+    expect(online.body.phones).toContainEqual({ name: 'iphone', os: 'iOS', online: true, last_seen: null })
+    // Settings › Devices (wizard-ux#2825) shows when an offline phone was last seen: only a real timestamp passes.
+    helper.state.peers = [
+      { id: 'b', name: 'pixel', os: 'android', online: false, last_seen: '2026-10-01T10:00:00.123456789+02:00' },
+      { id: 'd', name: 'ipad', os: 'iPadOS', online: false, last_seen: '<img src=x>' },
+      { id: 'e', name: 'tab', os: 'android', online: false, last_seen: 1759312800 },
+    ]
+    const seenAt = (await call(port, '/wizard/v1/setup/phone')).body.phones
+    expect(seenAt.map((p: any) => [p.name, p.last_seen])).toEqual([['pixel', '2026-10-01T08:00:00.123Z'], ['ipad', null], ['tab', null]])
+    helper.state.peers = [
+      { id: 'a', name: 'laptop', os: 'macOS', online: true, last_seen: null },
+      { id: 'b', name: 'pixel', os: 'android', online: false, last_seen: '2026-10-01T10:00:00Z' },
+      { id: 'c', name: 'iphone', os: 'iOS', online: true, last_seen: null },
+    ]
     expect(readSettings(settingsPath).settings.setup.phone_seen_at).toBe('')
     // The phone opens Wizard through Serve (recorded by noteOwnerRequest, covered below).
     updateSettings(settingsPath, (raw: any) => { raw.setup = { ...raw.setup, phone_seen_at: new Date().toISOString() } })

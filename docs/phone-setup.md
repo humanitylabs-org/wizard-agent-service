@@ -58,7 +58,7 @@ and clears `setup.phone_*`. Unknown keys in the file are preserved; an unreadabl
 `phone_seen` = a request reached the tailnet listener, passed owner verification and carried a phone/tablet
 user agent: the owner's phone actually opened Wizard. An iOS/Android device that is merely online in the helper's
 peer list does not count (it is often on Tailscale long before it has the Wizard app or address); it is listed in
-`phones`, which the Setup app can use as a hint ("your iPhone is on your network, now scan the code").
+`phones` (`[{ name, os, online, last_seen }]`; `last_seen` is Tailscale's last-seen time of an offline phone as a UTC ISO string, else `null`; Settings › Devices shows it), which the Setup app can use as a hint ("your iPhone is on your network, now scan the code").
 
 ## Access rules (PR15, unchanged and extended)
 

@@ -85,6 +85,14 @@ export function statusOrigin(status) {
 // ops/private-access/wizard-private-access owner_peers() caps its list at this many peers.
 const HELPER_PEER_LIMIT = 32
 
+// When an offline phone was last on the tailnet (the helper's Tailscale LastSeen), for Settings › Devices
+// (humanitylabs-org/wizard-ux#2825). Only a real UTC timestamp passes; anything else is null.
+function lastSeen(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/u.test(value)) return null
+  const t = Date.parse(value)
+  return Number.isFinite(t) && t > Date.UTC(2001, 0, 1) ? new Date(t).toISOString().replace(/\.000Z$/u, 'Z') : null
+}
+
 function isPhone(peer) {
   return MOBILE_OS.has(String(peer?.os || '').toLowerCase())
 }
@@ -191,7 +199,7 @@ export function createPhoneSetup({ settingsPath, socketPath = DEFAULT_PRIVATE_AC
       return base
     }
     const phones = (Array.isArray(status.peers) ? status.peers : []).filter(isPhone).slice(0, 16)
-      .map((peer) => ({ name: cleanName(peer.name) || 'phone', os: cleanName(peer.os, 32), online: peer.online === true }))
+      .map((peer) => ({ name: cleanName(peer.name) || 'phone', os: cleanName(peer.os, 32), online: peer.online === true, last_seen: lastSeen(peer.last_seen) }))
     const out = { ...base, phones }
     if (!status.installed || status.daemon === 'missing') return { ...out, error: error || 'tailscale_not_installed' }
     const backend = status.backend_state
