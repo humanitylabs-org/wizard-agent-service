@@ -36,6 +36,8 @@ from test_claude_cooldown_recovery import RecoveryTests, StockHermesRehearsal  #
 from test_private_first_api import GatewayCredentialTests, PrivateFirstRelayTests  # noqa: F401,E402
 # wizard-app-store#104 (POST /infer/claude) cases live in their own file too.
 from test_claude_infer import ClaudeInferTests  # noqa: F401,E402
+# wizard-thai#4 (POST /realtime/chatgpt/calls) cases live in their own file too.
+from test_chatgpt_realtime import RealtimeCallTests  # noqa: F401,E402
 
 PREFIX = "/api/plugins/wizard-os"
 MODEL = "gpt-6-luna"

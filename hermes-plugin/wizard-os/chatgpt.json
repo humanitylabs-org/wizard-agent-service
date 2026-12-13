@@ -5,6 +5,7 @@
     {"id": "gpt-6.1-sol", "label": "GPT-6.1 Sol", "tier": "standard", "abilities": ["text", "streaming"]},
     {"id": "gpt-6-astra", "label": "GPT-6 Astra", "tier": "frontier", "abilities": ["text", "streaming"]}
   ],
+  "realtime_models": ["gpt-realtime", "gpt-realtime-1.5", "gpt-realtime-2", "gpt-realtime-mini"],
   "limits": {
     "request_bytes": 262144,
     "messages": 128,

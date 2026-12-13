@@ -37,6 +37,43 @@ All paths below are relative to `/api/plugins/wizard-os`:
   missing/expired credential -> 401; network timeout -> 503; upstream failure -> 502.
   Schema rejection uses `provider_error`; size/output budget rejection uses `limit`.
 
+## Realtime voice calls (`POST /realtime/chatgpt/calls`)
+
+Added for spoken conversation in the Thai app's Talk tab (humanitylabs-org/wizard-thai#4).
+The browser makes a WebRTC SDP offer; the ChatGPT connection app relays it here, and the
+route opens the call at OpenAI with the same Hermes-held ChatGPT sign-in. Audio then
+flows directly between the browser and OpenAI. No app ever holds a credential or an
+ephemeral key.
+
+- Path: `POST /api/plugins/wizard-os/realtime/chatgpt/calls`, the same dashboard
+  authentication, ingress refusals (identity headers, cross-origin `Origin`, any query
+  string), 256 KiB body, 10 s receipt, 120 s deadline, `in_process` requirement and
+  shared concurrency slots as `POST /infer/chatgpt`.
+- Request JSON: `{"model": "<id>", "sdp": "<offer>", "session": {...}}`. `model` must
+  be in `realtime_models` of `../chatgpt.json` (`gpt-realtime`, `gpt-realtime-1.5`,
+  `gpt-realtime-2`, `gpt-realtime-mini`); text models such as `gpt-6-luna` are refused.
+  `sdp` must start with `v=0` and be at most 60000
+  characters. `session` is optional and must be an object; the route always sets
+  `session.model` to `model` and `session.type` to `realtime`. Unknown keys and
+  duplicate JSON keys -> 400.
+- Upstream: `POST https://api.openai.com/v1/realtime/calls`, `multipart/form-data` with
+  the fields `sdp` (the offer) and `session` (the session as a JSON string), header
+  `Authorization: Bearer <openai-codex access token>`. The token comes from
+  `_resolve_credential`, exactly as for `/infer/chatgpt` (one pinned OAuth pool row,
+  refreshed only through Hermes's locked transaction). `/infer/chatgpt` sends no
+  account header, so neither does this route. Plain httpx: no env proxy, no redirects.
+- Success (200): exactly `{"sdp": "<SDP answer>", "call_id": "<rtc_...>"}`. The call id
+  is the last segment of the upstream `Location: /v1/realtime/calls/<id>`. An answer
+  that is not `application/sdp` starting with `v=0`, or has no such `Location`, fails
+  `provider_error` (502); nothing is invented.
+- Errors: the same `{"ok":false,"error":{"code"}}` shape and codes. Upstream 401/403 ->
+  `expired` 401; 429 -> `limit` 429; any other status -> `provider_error` 502 (the
+  upstream body is never read); network failure or timeout -> `unreachable` 503.
+  No token, ephemeral key, upstream header or upstream body appears in an answer, and
+  `httpx`/`httpcore` logging is suppressed for the request like the SDK loggers.
+- Offline tests: `python3 -I test_chatgpt_realtime.py -v` (also run by
+  `test_plugin_api.py`).
+
 ## Operator configuration and limits
 
 `../chatgpt.json` is shipped plugin configuration, read on each request. Nothing in

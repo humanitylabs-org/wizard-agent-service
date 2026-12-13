@@ -5,7 +5,8 @@ shape, so the ChatGPT connection app can report usage without ever holding a tok
 usage reader with read_only=True (no refresh, rotation or store write). Never returns a token.
 
 POST /infer/chatgpt and GET /models/chatgpt implement the raw connection boundary. POST /infer/claude is the same
-boundary for a Claude sign-in held in the agent account pool (wizard-app-store#104).
+boundary for a Claude sign-in held in the agent account pool (wizard-app-store#104). POST /realtime/chatgpt/calls
+opens an OpenAI realtime (WebRTC) call with the same ChatGPT sign-in and returns only the SDP answer and call id.
 See CHATGPT_INFERENCE.md for auth, limits, SSE and Hermes-internal compatibility.
 """
 from __future__ import annotations
@@ -301,8 +302,8 @@ def _error_response(exc):
                         headers={"Cache-Control": "no-store"})
 
 
-async def _read_body(request, config, known=None):
-    """`known(model)` says which model ids a route serves (default: the ChatGPT catalogue in the config)."""
+async def _read_json(request, config):
+    """One bounded JSON object body (type, encoding, size, receipt time, no duplicate keys)."""
     limit = config["limits"]["request_bytes"]
     if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
         raise InferenceError("provider_error", 415)
@@ -329,6 +330,14 @@ async def _read_body(request, config, known=None):
         data = json.loads(body, object_pairs_hook=unique)
     except (ValueError, UnicodeError, RecursionError):
         raise InferenceError("provider_error", 400) from None
+    if not isinstance(data, dict):
+        raise InferenceError("provider_error", 400)
+    return data
+
+
+async def _read_body(request, config, known=None):
+    """`known(model)` says which model ids a route serves (default: the ChatGPT catalogue in the config)."""
+    data = await _read_json(request, config)
     if (not isinstance(data, dict) or set(data) - {"model", "system", "messages", "max_tokens", "stream"}
             or not {"model", "messages"} <= set(data)):
         raise InferenceError("provider_error", 400)
@@ -409,8 +418,10 @@ _SDK_LOG_FILTER = _PrivateSDKLogFilter()
 # OpenAI debug logging includes the entire JSON request and upstream error body.
 # Context-local suppression leaves concurrent normal Hermes logging unchanged.
 # The Claude route (wizard-app-store#104) adds the Anthropic SDK and Hermes' Anthropic adapter: same rule.
+# The realtime call route (wizard-thai#4) posts with plain httpx: its request/connection debug lines stay quiet too.
 for _logger_name in ("openai._base_client", "agent.credential_pool", "hermes_cli.auth_codex",
-                     "anthropic._base_client", "agent.anthropic_adapter", "agent.anthropic_credentials"):
+                     "anthropic._base_client", "agent.anthropic_adapter", "agent.anthropic_credentials",
+                     "httpx", "httpcore.http11", "httpcore.http2", "httpcore.connection"):
     logging.getLogger(_logger_name).addFilter(_SDK_LOG_FILTER)
 
 
@@ -604,9 +615,10 @@ async def post_chatgpt_infer(request: Request):
     return await _raw_infer(request, None, _credentials_private, _events)
 
 
-async def _raw_infer(request, known, resolve, open_events):
+async def _raw_infer(request, known, resolve, open_events, read=None):
     """One raw inference: boundary, slot, body, a credential from `resolve(model)` (in a thread) and the
-    `open_events(data, token, deadline)` stream as SSE or one JSON answer. Shared by ChatGPT and Claude."""
+    `open_events(data, token, deadline)` stream as SSE or one JSON answer. Shared by ChatGPT and Claude,
+    and by the ChatGPT realtime call route (`read` = its own body reader, never streamed)."""
     global _ACTIVE
     acquired = transferred = False
     credential_task = events = None
@@ -623,7 +635,7 @@ async def _raw_infer(request, known, resolve, open_events):
                 raise InferenceError("limit", 429)
             _ACTIVE += 1
             acquired = True
-        data = await _read_body(request, config, known)
+        data = await (read or _read_body)(request, config, known)
         deadline = time.monotonic() + config["limits"]["timeout_seconds"]
         credential_task = asyncio.create_task(asyncio.to_thread(resolve, data["model"]))
         # Cancellation cannot kill a locked refresh thread. Keep its slot until
@@ -801,3 +813,106 @@ async def _claude_events(data, token, deadline):
 @router.post("/infer/claude")
 async def post_claude_infer(request: Request):
     return await _raw_infer(request, _claude_model, _claude_credential_private, _claude_events)
+
+
+# ---------- ChatGPT realtime voice calls (wizard-thai#4) ----------
+# A browser makes a WebRTC SDP offer; the connection app relays it here, and this route opens the call at OpenAI with
+# the same Hermes-held ChatGPT sign-in (the same pinned pool row, the same locked refresh) as /infer/chatgpt. The
+# answer carries only the SDP answer and the call id: never the token, an ephemeral key, upstream headers or an
+# upstream error body. Same boundary, query/Origin/identity-header refusals, body limits, slot and deadline.
+_REALTIME_URL = "https://api.openai.com/v1/realtime/calls"
+_REALTIME_SDP_CHARS = 60000
+_REALTIME_ANSWER_BYTES = 262144
+_REALTIME_CALL_ID = re.compile(r"[A-Za-z0-9_-]{1,200}")
+
+
+def _realtime_models(config):
+    models = config.get("realtime_models")
+    if (not isinstance(models, list) or not models or len(set(models)) != len(models)
+            or not all(isinstance(m, str) and re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,79}", m) for m in models)):
+        raise InferenceError()  # A bad/missing allowlist fails closed.
+    return models
+
+
+async def _read_realtime(request, config, known=None):
+    data = await _read_json(request, config)
+    if set(data) - {"model", "sdp", "session"} or not {"model", "sdp"} <= set(data):
+        raise InferenceError("provider_error", 400)
+    if not isinstance(data["model"], str) or data["model"] not in _realtime_models(config):
+        raise InferenceError("provider_error", 400)
+    sdp = data["sdp"]
+    if (not isinstance(sdp, str) or not sdp.startswith("v=0") or len(sdp) > _REALTIME_SDP_CHARS
+            or "\0" in sdp):
+        raise InferenceError("provider_error", 400)
+    session = data.get("session", {})
+    if not isinstance(session, dict):
+        raise InferenceError("provider_error", 400)
+    # The route, not the caller, names the model and the session type.
+    session = {**session, "type": "realtime", "model": data["model"]}
+    return {"model": data["model"], "sdp": sdp, "stream": False,
+            "session": json.dumps(session, ensure_ascii=True, separators=(",", ":"))}
+
+
+def _realtime_client(seconds):
+    import httpx
+
+    return httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=seconds)
+
+
+def _realtime_status(status):
+    if status in (401, 403):
+        return InferenceError("expired", 401)
+    if status == 429:
+        return InferenceError("limit", 429)
+    return InferenceError()
+
+
+async def _realtime_events(data, token, deadline):
+    """One upstream POST /v1/realtime/calls (multipart: sdp + session JSON) as a single done event."""
+    import httpx
+
+    client = None
+    try:
+        with _private_logs():
+            client = _realtime_client(max(0.001, deadline - time.monotonic()))
+            try:
+                async with asyncio.timeout_at(deadline):
+                    async with client.stream(
+                            "POST", _REALTIME_URL, headers={"Authorization": f"Bearer {token}", "Accept": "application/sdp"},
+                            files={"sdp": (None, data["sdp"]), "session": (None, data["session"])}) as response:
+                        if response.status_code not in (200, 201):
+                            raise _realtime_status(response.status_code)  # The upstream body is never read.
+                        kind = response.headers.get("content-type", "").split(";")[0].strip().lower()
+                        location = response.headers.get("location", "")
+                        body = bytearray()
+                        async for chunk in response.aiter_bytes():
+                            body.extend(chunk)
+                            if len(body) > _REALTIME_ANSWER_BYTES:
+                                raise InferenceError()
+            except httpx.TransportError:
+                raise InferenceError("unreachable", 503) from None
+            except TimeoutError:
+                raise InferenceError("unreachable", 503) from None
+        try:
+            answer = body.decode("utf-8")
+        except UnicodeError:
+            raise InferenceError() from None
+        call_id = urlsplit(location).path.rstrip("/").rsplit("/", 1)[-1]
+        if (kind != "application/sdp" or not answer.startswith("v=0")
+                or not urlsplit(location).path.rstrip("/").startswith("/v1/realtime/calls/")
+                or not _REALTIME_CALL_ID.fullmatch(call_id)):
+            raise InferenceError()  # Never invent a call id or pass on something that is not an SDP answer.
+        yield "done", {"sdp": answer, "call_id": call_id}
+    finally:
+        import anyio
+        with _private_logs(), anyio.move_on_after(2, shield=True):
+            try:
+                if client is not None:
+                    await client.aclose()
+            except Exception:
+                pass  # Never let a cleanup exception disclose the upstream request.
+
+
+@router.post("/realtime/chatgpt/calls")
+async def post_chatgpt_realtime_call(request: Request):
+    return await _raw_infer(request, None, _credentials_private, _realtime_events, read=_read_realtime)
