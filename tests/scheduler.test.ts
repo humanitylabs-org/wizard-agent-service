@@ -815,6 +815,68 @@ describe('authenticated schedule routes and ordinary thread delivery', () => {
     expect(archiveLines.includes('[threads] unarchived wizard_origin source=watch:result by=service')).toBe(!archived)
   })
 
+  // Issue 938: a snoozed chat wakes on the agent's visible reply, never on a silent machine turn.
+  it.each([
+    ['deferred work, silent', { when: { once: '2026-10-21T00:00:00Z' } }, 'nothing yet [SILENT]', true],
+    ['deferred work, visible', { when: { once: '2026-10-21T00:00:00Z' } }, plainReport('It is live.'), false],
+    ['recurring, silent', {}, 'nothing changed [SILENT]', true],
+    ['recurring, visible', {}, plainReport('Something changed.'), false],
+    ['recurring, empty', {}, '', true],
+  ] as [string, any, string, boolean][])('a snoozed chat stays snoozed through a silent turn and wakes on a visible reply: %s', async (_name, extraJob, fixtureOutput, stays) => {
+    const f = await fixture({ fixtureOutput })
+    f.sessions.set('wizard_snoozed', { id: 'wizard_snoozed', title: 'Snoozed' })
+    const headers = { 'X-Wizard-Owner-Proof': 'fixture-owner-proof-with-32-characters', 'Content-Type': 'application/json' }
+    const snooze = () => fetch(`${f.origin}/wizard/thread-dispositions`, { method: 'PUT', headers,
+      body: JSON.stringify({ runtime: 'direct', sessionId: 'wizard_snoozed', deferred: true }) })
+    const snoozed = async () => Boolean((await (await fetch(`${f.origin}/wizard/thread-dispositions`, { headers })).json()).state['direct:wizard_snoozed']?.deferred)
+    expect((await snooze()).status).toBe(200)
+    await new Promise(r => setTimeout(r, 5))
+    const created = await (await api(f.origin, '', 'POST', job({ enabled: false, thread: 'wizard_snoozed', ...extraJob }))).json()
+    const receipt = await (await api(f.origin, `/${created.id}/run`, 'POST')).json()
+    await f.server.scheduler.tick(false)
+    expect(f.bodies[0].session_id).toBe('wizard_snoozed')
+    const row = f.server.scheduler.db.prepare('SELECT receipt FROM schedule_occurrences WHERE key=?').get(receipt.key)
+    const runId = JSON.parse(row.receipt).run_id
+    await f.server.scheduler.refreshRuns()
+    await fetch(`${f.origin}/wizard/hermes/v1/runs/${runId}`, { headers })
+    expect(await snoozed()).toBe(stays)
+    if (stays) return
+    // Snoozed again after that reply: reading the old reply never wakes it a second time.
+    await new Promise(r => setTimeout(r, 5))
+    expect((await snooze()).status).toBe(200)
+    await fetch(`${f.origin}/wizard/hermes/v1/runs/${runId}`, { headers })
+    expect(await snoozed()).toBe(true)
+  })
+
+  it('wakes a chat snoozed while the agent worked when its visible reply lands, and keeps the owner send clear (issue 938)', async () => {
+    const f = await fixture({ fixtureStatus: 'running' })
+    f.sessions.set('wizard_snoozed', { id: 'wizard_snoozed', title: 'Snoozed' })
+    const headers = { 'X-Wizard-Owner-Proof': 'fixture-owner-proof-with-32-characters', 'Content-Type': 'application/json' }
+    const snooze = () => fetch(`${f.origin}/wizard/thread-dispositions`, { method: 'PUT', headers,
+      body: JSON.stringify({ runtime: 'direct', sessionId: 'wizard_snoozed', deferred: true }) })
+    const snoozed = async () => Boolean((await (await fetch(`${f.origin}/wizard/thread-dispositions`, { headers })).json()).state['direct:wizard_snoozed']?.deferred)
+    const created = await (await api(f.origin, '', 'POST', job({ enabled: false, thread: 'wizard_snoozed', when: { once: '2026-10-21T00:00:00Z' } }))).json()
+    const receipt = await (await api(f.origin, `/${created.id}/run`, 'POST')).json()
+    await f.server.scheduler.tick(false)
+    const runId = JSON.parse(f.server.scheduler.db.prepare('SELECT receipt FROM schedule_occurrences WHERE key=?').get(receipt.key).receipt).run_id
+    await f.server.scheduler.refreshRuns()
+    // The owner snoozes the chat while the build is still running.
+    await new Promise(r => setTimeout(r, 5))
+    expect((await snooze()).status).toBe(200)
+    await f.server.scheduler.refreshRuns()
+    expect(await snoozed()).toBe(true)
+    for (const run of f.admitted.values()) Object.assign(run, { status: 'completed', output: plainReport('It is live.'), updated_at: Date.now() / 1000 })
+    await f.server.scheduler.refreshRuns()
+    await fetch(`${f.origin}/wizard/hermes/v1/runs/${runId}`, { headers })
+    expect(await snoozed()).toBe(false)
+    // The owner's own send still ends a snooze at once, as before.
+    expect((await snooze()).status).toBe(200)
+    expect(await snoozed()).toBe(true)
+    const sent = await fetch(`${f.origin}/wizard/hermes/v1/runs`, { method: 'POST', headers: { ...headers, 'Idempotency-Key': 'owner-938' }, body: JSON.stringify({ session_id: 'wizard_snoozed', input: 'Thanks.' }) })
+    expect(sent.status).toBe(202)
+    expect(await snoozed()).toBe(false)
+  })
+
   it('keeps an archived watcher quiet when capacity delays its durable queue dispatch', async () => {
     const f = await fixture({ fixtureStatus: 'running', runQueueMaxActive: 1 })
     f.sessions.set('blocker', { id: 'blocker', title: 'Blocker', archived: false })

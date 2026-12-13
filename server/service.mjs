@@ -38,6 +38,7 @@ import { createHeavyIntegration, HEAVY_KIND } from './heavy-integration.mjs'
 import { admissionFailure, upstreamError, validateRecoveryIdentity } from './hermes-compat.mjs'
 import { DismissedFailureStore, ThreadSeenStore } from './thread-seen.mjs'
 import { ThreadDispositionStore } from './thread-dispositions.mjs'
+import { createSnoozeWake } from './snooze-wake.mjs'
 import { sideReference, sideKey, atomicStoreWrite, withStoreLock, migrateJson, migrateJsonLines, qualifyContinuation } from './thread-reference.mjs'
 import { SUPERVISOR_SPELL, FINISH_REPORT_INSTRUCTIONS, finishReportInstructions, OWNED_OPEN_WORK_INSTRUCTIONS, STATUS_INSTRUCTIONS, STATUS_PROTOCOL_INSTRUCTIONS, OWN_STYLE_SOURCE, StatusBackfill, parseStatus, fullStatusAsk, withSmartInbox, SMART_INBOX_SWITCH, asksToBeTold, askMaxFor, withAskMax, createHeavyStatusGuard, replyAppId, projectStatusMarkers } from './thread-status.mjs'
 import { APP_PROVENANCE_INSTRUCTIONS, appProvenanceCatalog, appProvenanceRunNote, hasAppToolCalls, projectSessionAppProvenance } from './thread-app-provenance.mjs'
@@ -4447,6 +4448,8 @@ function buildWizardServer(options, lifetime) {
   })
   const statusBackfill = new StatusBackfill(options.threadStatusBackfillPath ? resolve(String(options.threadStatusBackfillPath)) : '')
   const threadDispositionStore = new ThreadDispositionStore(options.threadDispositionStatePath ? resolve(String(options.threadDispositionStatePath)) : '')
+  // Issue 938: the agent's visible reply ends a snooze; a silent machine turn never does (server/snooze-wake.mjs).
+  const snoozeWake = createSnoozeWake({ store: threadDispositionStore, isSilent: isSilentResult, log: line => console.log(line) })
   const threadTitleStore = new ThreadTitleStore(options.threadTitleStatePath ? resolve(String(options.threadTitleStatePath)) : '')
   const subjectCatalog = new SubjectCatalog(options.subjectsPath ? resolve(String(options.subjectsPath)) : '')
   // The subject each thread was last served with, so the next run can be told to keep it.
@@ -4653,7 +4656,8 @@ function buildWizardServer(options, lifetime) {
   const triagePokedRuns = new Set()
   const TRIAGE_POKED_KEEP = 2000
   let triagePokes = 0
-  const inboxNoteRun = (agent, sessionId, run, runId = '') => {
+  const inboxNoteRun = (agent, sessionId, run, runId = '', finishedAt = 0) => {
+    try { if (snoozeWake(agent || MAIN_AGENT_ID, sessionId, run, runId, finishedAt)) attentionTriage?.poke() } catch { /* a snooze stays as it was */ }
     // Attention triage (issue 771): a finished run re-ranks the list (and may interrupt) right away, not on the next tick.
     if (typeof sessionId === 'string' && sessionId && TERMINAL_RUN_STATUSES.has(String(run?.status ?? ''))) {
       const id = String(runId || run?.run_id || run?.id || '')
@@ -7339,7 +7343,7 @@ function buildWizardServer(options, lifetime) {
   const safeQueuedRunPayload = (record, raw = false) => {
     const value = runQueue.publicPayload(record)
     if (value.status === 'completed' && record.runtime !== 'operator') { spaceFiling.apply('hermes', record.sessionId, parseStatus(value.output)); noteRunItems(record.sessionId, value.output) }
-    if (record.runtime !== 'operator') inboxNoteRun(MAIN_AGENT_ID, record.sessionId, value, record.publicRunId)
+    if (record.runtime !== 'operator') inboxNoteRun(MAIN_AGENT_ID, record.sessionId, value, record.publicRunId, record.terminalAt ?? 0)
     return safeQueueValue(value, record, raw)
   }
   const sendQueuedRun = (response, status, record, headers = {}, raw = false) => sendJson(response, status, safeQueuedRunPayload(record, raw), headers)
@@ -10708,7 +10712,7 @@ function buildWizardServer(options, lifetime) {
               sendJson(response, 412, { error: { code: 'saved_retry_route_changed', message: error.message } })
               return
             }
-            threadDispositionStore.clearSession('direct', requested.session_id)
+            if (principal.kind === 'owner') threadDispositionStore.clearSession('direct', requested.session_id)
             sendQueuedRun(response, 202, retried.record, { 'Idempotency-Replayed': String(retried.replayed) })
             return
           }
@@ -10797,7 +10801,8 @@ function buildWizardServer(options, lifetime) {
           if (firstOwnerTurn && !admitted.replayed) sentTurn(queuedAdmission.sessionId, body.toString('utf8'), queuedAdmission.idempotencyKey, audioPaths.length > 0)
           // A durable queue receipt is not proof that Hermes has materialized this session.
           if (await agents?.catalogContains(MAIN_AGENT_ID, queuedAdmission.sessionId) === true) agents.pin(queuedAdmission.sessionId, MAIN_AGENT_ID, 'runtime_verified')
-          if (!quietWatcherAdmission) threadDispositionStore.clearSession(queuedAdmission.runtime, queuedAdmission.sessionId)
+          // Issue 938: only the owner's own send ends a snooze here; a machine turn's visible answer ends it when it lands.
+          if (principal.kind === 'owner') threadDispositionStore.clearSession(queuedAdmission.runtime, queuedAdmission.sessionId)
           sendQueuedRun(response, 202, admitted.record, { 'Idempotency-Replayed': String(admitted.replayed) })
           return
         }
@@ -11007,7 +11012,7 @@ function buildWizardServer(options, lifetime) {
           if (request.method === 'PATCH' && /^\/api\/sessions\/[^/]+$/.test(upstreamPath) && typeof parseJsonBody(body).archived === 'boolean'
             && !(principal.kind === 'service' && request.headers['x-wizard-watcher-preserve'] === '1')) {
             threadDispositionStore.clearSession(operator ? 'operator' : 'direct', decodeURIComponent(upstreamPath.split('/')[3]))
-          } else if (request.method === 'POST' && upstreamPath === '/v1/runs') {
+          } else if (request.method === 'POST' && upstreamPath === '/v1/runs' && principal.kind === 'owner') {
             threadDispositionStore.clearSession(operator ? 'operator' : 'direct', parseJsonBody(body).session_id)
           }
         }
