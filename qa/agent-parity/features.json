@@ -3215,6 +3215,26 @@
       "policy_exemptions": []
     },
     {
+      "id": "chat-alert-labels",
+      "description": "Alerts look like alerts (wizard-ux issue 2867, switch wizard/alert-labels, off by default): with the switch on, a Chats alert row's sender line is an 'Alert' (or 'Reminder') chip plus its real source (the app's name, Scheduled job, the System kind's name, else Notifications; a group or deck that mixes sources says Notifications) instead of the bell and the agent's name; a chat started from an alert (Have <agent> handle it, reply, handle all) quotes it as 'From alert: <source> · <title>' and its quote card shows 'From alert' as the chip; the Android app labels an alert push's sub-text 'Alert · <source>'. Agent replies and message apps keep their sender. Alerts are Notifications items shown in the main agent's Chats only (a routed agent's window never opens one: notifOf refuses a pinned agent), so host-profile, container and restricted lists are unchanged; the quote card is the one shared renderer for every kind; no Service route is added or read.",
+      "layer": "ux",
+      "how_to_test": "In wizard-ux run node --test tests/alert-labels.test.mjs (the real notif-bell.js WosBell.alertLabel table, chats-inboxrows.js ibNoteRow and chats-notes.js noteRow with the switch off byte-identical to origin/main and on with the chip and source, skin-host-tweaks.js inbox.reply and chats-drafts.js handle-all titles, chats-tracker.js replyCard, android-relay.js hand-over; per kind: the real notifOf opens an alert thread in a main-agent window and refuses it in host-profile, container and restricted windows) and the browser proof wizard-ux/tests/qa-alert-labels.cjs (phone 412x892, Nebula and Light, switch off and on, synthetic box). Android: AppNotifyPolicyTest and FrontPauseScenario (emulator). Synthetic evidence, not live box proof.",
+      "source_refs": [
+        "wizard-ux/web/core/notif-bell.js",
+        "wizard-ux/web/core/chats-inboxrows.js",
+        "wizard-ux/web/core/chats-notes.js",
+        "wizard-ux/web/core/chats-drafts.js",
+        "wizard-ux/web/core/chats-tracker.js",
+        "wizard-ux/web/core/skin-host-tweaks.js"
+      ],
+      "reference_tests": [
+        "wizard-ux/tests/alert-labels.test.mjs",
+        "wizard-ux/tests/qa-alert-labels.cjs"
+      ],
+      "fixture": null,
+      "policy_exemptions": []
+    },
+    {
       "id": "new-chat-quick-links",
       "description": "wizard-ux issue 1965 (on for everyone; switch wizard/new-chat-chips removed): a new, empty chat on the main agent shows quick-link chips right above the message box (Catch me up, What's waiting on me, Plan my day; data list QUICK_LINKS in wizard-ux core/chats-status.js). One tap sends the chip's prompt as the owner's message through the thread's own send path (sendChat), no draft and no confirm; the chips go once the chat has a message and step aside while the box has words. They are drawn only on the main agent's new chat because \"catch me up\" runs the built catch-up only there (catch-me-up); a routed agent's new chat shows none. Every main and routed run carries one note on how to answer \"What's waiting on me?\" and \"Plan my day\" (server/quick-links.mjs), so a typed ask gets the same answer on every kind wizard-ux issue 2082 (switch wizard/tg-list-header, off by default): the main agent's Chats list header also carries a Catch me up button (Inbox, like TG style); one tap opens a new main-agent chat and sends \"catch me up\" through the same sendChat path, so the built catch-up runs; a routed agent's list (host-profile, container, restricted) has no title bar and so no button. wizard-ux issue 2150: each quick link and the header's Catch me up look pressed on the press itself, the tapped chip stays marked as the one sent (aria-busy), and the new thread draws the live Working row under the owner's bubble from the same frame, before the box has its transcript (core/chats-threadpaint.js pendWorkHtml); the same on every kind, since it is shell paint. wizard-ux issue 2629 (on for everyone; the wizard/app-chat-actions switch is removed, James said yes 9 Dec 2026, umbrella #2665): the main agent's new, empty chat opened over an app's window (its chats list's New chat, its orb, the app from its home-screen icon) draws only the quick actions that app declared (WizardApp.chat.setActions, up to 4 { label, prompt }, in order; read through WizAppServices.chatActions), or no row at all when it declared none, never the generic links and never another app's; a tap sends the prompt through the same sendChat path, in that app's chat. A routed agent's new chat (host-profile, container, restricted) still draws nothing, over an app or not; new AI chats keep the generic links.",
       "layer": "ux",
