@@ -27,8 +27,9 @@ export function createSnoozeWake({ store, isSilent, now = Date.now, log = () => 
     const id = String(runId || run.run_id || run.id || '')
     const key = id ? `${agent}\n${sessionId}\n${id}` : ''
     if (key && woken.has(key)) return false
-    // The reply must land after the snooze: an answer the owner already had when he snoozed never wakes it.
-    const at = runTimeMs(finishedAt) || runTimeMs(run.completed_at) || runTimeMs(run.finished_at) || runTimeMs(run.updated_at) || now()
+    // The reply must land after the snooze: an answer the owner already had when he snoozed never wakes it. The run's
+    // own completion time comes first; when the queue saw it finish (finishedAt) or now are only fallbacks.
+    const at = runTimeMs(run.completed_at) || runTimeMs(run.finished_at) || runTimeMs(run.updated_at) || runTimeMs(finishedAt) || now()
     if (at <= snoozedAt) return false
     store.clearSession('direct', sessionId, agent)
     if (key) {

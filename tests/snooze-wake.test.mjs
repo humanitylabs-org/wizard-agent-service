@@ -33,6 +33,8 @@ test('a reply the owner already had when he snoozed never wakes it, nor does the
   const before = setup()
   assert.equal(before.wake('hermes', 'wizard_t', { status: 'completed', output: 'Old answer.', updated_at: snoozedAt / 1000 - 30 }, 'r0'), false)
   assert.equal(before.wake('hermes', 'wizard_t', { status: 'completed', output: 'Old answer.' }, 'r0', snoozedAt / 1000 - 30), false)
+  // The queue may see a run finish after the snooze although Hermes finished it before: Hermes's time wins.
+  assert.equal(before.wake('hermes', 'wizard_t', { status: 'completed', output: 'Old answer.', completed_at: snoozedAt / 1000 - 5 }, 'r2', snoozedAt / 1000 + 5), false)
   assert.equal(before.asleep(), true)
   const { store, wake, asleep } = setup()
   assert.equal(wake('hermes', 'wizard_t', { status: 'completed', output: 'New answer.' }, 'r1'), true)
