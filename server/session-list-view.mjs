@@ -69,7 +69,7 @@ const ALIASES = { started: 'running', accepted: 'queued', pending: 'queued', wai
       appStatus: ['connected', 'signed_out', 'expired'].includes(v.app_status) ? v.app_status : 'unknown' };
   }
   // Why the last run failed (Agent Service run-error.mjs; wizard-ux live.js runErrorOf reads `runError`).
-  const RUN_ERROR_CODES = new Set(['provider_auth', 'provider_billing', 'provider_quota', 'network', 'unknown']);
+  const RUN_ERROR_CODES = new Set(['provider_auth', 'provider_billing', 'provider_quota', 'provider_refusal', 'network', 'unknown']);
   function runErrorRow(v) {
     if (!v || typeof v !== 'object' || !RUN_ERROR_CODES.has(v.code)) return null;
     const one = (x, n) => (typeof x === 'string' ? x : '').replace(/\s+/g, ' ').trim().slice(0, n);

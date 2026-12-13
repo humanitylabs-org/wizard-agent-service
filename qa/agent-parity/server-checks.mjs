@@ -1026,6 +1026,24 @@ export const serverChecks = {
       const e = view ? item?.runError : item?.wizard_last_run_error
       assert.deepEqual({ code: e?.code, provider: e?.provider }, quota, `${s.kind}: out of extra usage is a quota (${view || 'full'})`)
     }
+    // Issue 942: a provider safety-filter refusal (Hermes' content-policy copy) is provider_refusal on every kind's rows.
+    const third = await admit(s, { input: 'Synthetic request the safety filter refuses', model: 'fixture-model' })
+    const refusedCopy = "⚠️ Anthropic's safety filter refused this request, so the model didn't answer.\n\nProvider said: Cyber safeguards flagged this message."
+    Object.assign([...s.runs.values()].at(-1), { status: 'failed', updated_at: Date.now() / 1000 + 2, output: refusedCopy, error: refusedCopy,
+      runtime: { provider: 'anthropic', model: 'fixture-model' } })
+    assert.equal((await (await s.request('/v1/runs/' + third.run_id)).json()).status, 'failed')
+    const refusal = { code: 'provider_refusal', provider: 'anthropic' }
+    for (const view of ['', '?view=list']) {
+      let item
+      for (let n = 0; n < 40; n++) {
+        item = (await (await s.request('/api/sessions' + view)).json()).data.find(x => x.id === 'wizard_parity')
+        const e = view ? item?.runError : item?.wizard_last_run_error
+        if (e?.code === 'provider_refusal') break
+        await new Promise(r => setTimeout(r, 25))
+      }
+      const e = view ? item?.runError : item?.wizard_last_run_error
+      assert.deepEqual({ code: e?.code, provider: e?.provider }, refusal, `${s.kind}: a safety-filter refusal is provider_refusal (${view || 'full'})`)
+    }
   },
   // wizard-ux issue 1488: Dismiss on a failed thread's Needs retry card works for every agent's thread (it was
   // main-only, so a routed agent's card stayed with "Couldn't dismiss"), and the list stops showing that failure.

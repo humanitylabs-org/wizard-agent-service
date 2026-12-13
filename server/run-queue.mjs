@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { normalizeProviderPreflightFailure } from './run-provider-failure.mjs'
 import { healSpellingMismatch } from './locked-run-bridge.mjs'
 import { annotateProviderSignOut } from './provider-reconnect.mjs'
-import { classifyRunError, failureReasonOf, unnamedFailureCopy } from './run-error.mjs'
+import { classifyRunError, failureReasonOf, refusalCopy, unnamedFailureCopy } from './run-error.mjs'
 import { admissionFailure, retryDelaySeconds } from './hermes-compat.mjs'
 import { savedReplyText } from './lost-reply.mjs'
 
@@ -198,6 +198,8 @@ const failureProjection = (record) => {
   const body = parseJson(record.body, null)
   // Why it failed (run-error.mjs): wizard_last_run_error on the thread row.
   const runError = classifyRunError({ ...payload, status: 'failed' }, body)
+  // Issue 942: a safety-filter refusal says so and points at another model (Retry on this one is refused again).
+  if (runError?.code === 'provider_refusal' && !(typeof payload.safe_error === 'string' && payload.safe_error)) safeError = refusalCopy(runError.provider)
   const withReason = (value) => runError ? { ...value, runError } : value
   if (record.providerRecoveryAttempted && annotateProviderSignOut({ ...payload, status: 'failed' }, body).wizard_reconnect) {
     return withReason({ safeError: 'The automatic send could not finish because sign-in still needs attention. Your message is saved. Sign in again, then tap Retry.' })

@@ -7,7 +7,18 @@
 // The field only appears on a failed run with provider evidence; ordinary failures get none.
 import { classifyProviderSignOut, hermesNoCredentialsCopy } from './provider-reconnect.mjs'
 
-export const RUN_ERROR_CODES = Object.freeze(['provider_auth', 'provider_billing', 'provider_quota', 'network', 'unknown'])
+export const RUN_ERROR_CODES = Object.freeze(['provider_auth', 'provider_billing', 'provider_quota', 'provider_refusal', 'network', 'unknown'])
+
+// Issue 942: the provider's safety filter refused the message (Hermes `content_policy_blocked`). Deterministic for the
+// same message on the same model, so Retry there is refused again; another model is the way out. Hermes' own copy
+// (agent/turn_failure_copy.py content_policy_copy, turn_recovery.py) plus the verbatim provider phrases Hermes'
+// agent/error_classifier.py treats as content-policy blocks; never a bare word like "policy" that billing also uses.
+const REFUSAL = [
+  /\bsafety filter refused\b/i, /\bsafeguards flagged\b/i, /\bCyber Verification Program\b/i,
+  /\bflagged for possible cybersecurity risk\b/i, /\btrusted access for cyber\b/i, /\bviolates (?:our|openai's) usage policies\b/i,
+  /\byour request was flagged by\b/i, /\bprompt was flagged by our safety\b/i, /\bresponses cannot be generated due to safety\b/i,
+  /\bcontent_filter\b/, /\bResponsibleAIPolicyViolation\b/i, /\bdata_inspection_failed\b/, /\bcontent_policy_blocked\b/,
+]
 
 // Plan ended, payment needed or credit gone: Retry on the same account cannot work.
 const BILLING = [
@@ -90,7 +101,10 @@ export function classifyRunError(payload, body = null) {
   if (signedOut) return field('provider_auth')
   // Hermes' no-credentials copy (issue 615) names no provider; the route does, when the send carried one.
   if (hermesNoCredentialsCopy(payload)) return field('provider_auth')
+  if (payload.failure_reason === 'content_policy_blocked') return field('provider_refusal')
   if (!text.trim()) return null
+  // Before the status families: a refusal can ride an HTTP 400/403 and its copy names no billing or quota words.
+  if (REFUSAL.some((re) => re.test(text))) return field('provider_refusal')
   const status = httpStatusOf(text)
   if (status === 402 || BILLING.some((re) => re.test(text))) return field('provider_billing')
   if (status === 429 || QUOTA.some((re) => re.test(text))) return field('provider_quota')
@@ -119,6 +133,12 @@ export function failureReasonOf(payload) {
   const raw = String(said || own || '').trim().replace(/^Selected model (?:failed before acknowledgement|was rejected before execution \(\d{3}\)):\s+(?=\S)/u, '')
   if (!raw || MEANINGLESS.test(raw)) return ''
   return messageOf({ error: raw }).replace(/[.\s]+$/u, '')
+}
+// Issue 942: a refusal's line names the filter and the way out (another model), never "tap Retry" first.
+const PROVIDER_NAMES = [[/codex|chatgpt|openai/i, 'ChatGPT'], [/claude|anthropic/i, 'Claude'], [/gemini|google/i, 'Gemini'], [/tinfoil/i, 'Tinfoil'], [/openrouter/i, 'OpenRouter']]
+export function refusalCopy(provider = '') {
+  const name = (PROVIDER_NAMES.find(([re]) => re.test(String(provider || ''))) || [])[1]
+  return `${name ? `${name}’s` : 'The AI provider’s'} safety filter blocked this message, so it never reached your agent. Sending it again on the same model will be refused again: choose another model, or reword it. Your message is saved.`
 }
 export function unnamedFailureCopy(reason) {
   return `${UNNAMED_FAILURE_PREFIX} “${reason}”. Your message is saved: tap Retry, or choose another model.`

@@ -21,6 +21,10 @@ const said = (lead: string, summary: string) => `${lead}\n\nProvider said: ${sum
 const PLAN_ENDED = 'HTTP 402: Your ChatGPT subscription has ended. Renew your plan to keep using Codex.'
 const USAGE_LIMIT = "HTTP 429: You've hit your usage limit. Try again in 3 hours."
 const NETWORK = 'APIConnectionError: Connection error. (ECONNRESET)'
+// Issue 942: Hermes' content-policy copy (agent/turn_failure_copy.py content_policy_copy), synthetic summary.
+const REFUSED = said("⚠️ Anthropic's safety filter refused this request, so the model didn't answer. That message has been left out of this conversation, so you're not stuck — just ask something else and you can keep going. Rewording it, removing any sensitive attachments, or switching models with /model can also help.",
+  'Cyber safeguards flagged this message. If this is legitimate security work, you can apply for the Cyber Verification Program.')
+const claude = { provider: 'anthropic', model: 'claude-opus-4-6' }
 
 describe('classifyRunError', () => {
   it('an ended ChatGPT plan is provider_billing, with the route and the provider words', () => {
@@ -79,6 +83,17 @@ describe('classifyRunError', () => {
     }
     expect(classifyRunError(failed({ error: 'HTTP 401: Incorrect API key provided: abc_def_ghi_jkl_mno.' }))!.message).toBe('HTTP 401: Incorrect API key provided: [redacted]')
   })
+  it('a safety-filter refusal is provider_refusal, with the route and the provider words (issue 942)', () => {
+    const run = failed({ output: REFUSED, error: REFUSED, runtime: claude, usage: { input_tokens: 0, output_tokens: 0, total_tokens: 0 } })
+    expect(classifyRunError(run)).toEqual({ code: 'provider_refusal', provider: 'anthropic', message: expect.stringMatching(/^Cyber safeguards flagged this message/) })
+    // The provider's own words alone, and Hermes' failure_reason stamp, name it too.
+    expect(classifyRunError(failed({ error: 'HTTP 400: Your request was flagged by our safety system.' }))?.code).toBe('provider_refusal')
+    expect(classifyRunError(failed({ error: 'Error code: 400 - {"error":{"code":"content_filter","message":"blocked"}}' }))?.code).toBe('provider_refusal')
+    expect(classifyRunError(failed({ error: 'blocked', failure_reason: 'content_policy_blocked' }))?.code).toBe('provider_refusal')
+    // Not a refusal: billing and quota words keep their own codes; an answer that merely talks about filters is not one.
+    expect(classifyRunError(failed({ error: PLAN_ENDED }))?.code).toBe('provider_billing')
+    expect(classifyRunError(failed({ output: 'Here is how a content filter and safety filter work', error: 'agent run failed' }))).toBeNull()
+  })
   it('runErrorOf drops unknown codes and clips fields', () => {
     expect(runErrorOf({ code: 'evil', provider: 'x' })).toBeNull()
     expect(runErrorOf({ code: 'network', provider: 'p'.repeat(90), message: 3 })).toEqual({ code: 'network', provider: 'p'.repeat(60), message: '' })
@@ -110,6 +125,14 @@ describe('run queue projection and compact rows', () => {
   it('Hermes copy only in final_response still names the reason (same as routed runs)', async () => {
     const q = await failedQueue({ status: 'failed', output: '', final_response: said('ChatGPT hit its limit.', "HTTP 429: You've hit your usage limit.") })
     expect(q.latestProjections(['wizard_s'])[0].runError).toMatchObject({ code: 'provider_quota', message: "HTTP 429: You've hit your usage limit." })
+  })
+  it('a refusal projects provider_refusal and a line that points at another model, not Retry (issue 942)', async () => {
+    const q = await failedQueue({ status: 'failed', output: REFUSED, error: REFUSED, runtime: claude })
+    const row = q.latestProjections(['wizard_s'])[0]
+    expect(row.runError).toMatchObject({ code: 'provider_refusal', provider: 'anthropic' })
+    expect(row.safeError).toMatch(/^Claude’s safety filter blocked this message, so it never reached your agent\./)
+    expect(row.safeError).toMatch(/choose another model/)
+    expect(row.safeError).not.toMatch(/tap Retry/)
   })
   it('an ordinary failure projects no runError', async () => {
     const q = await failedQueue({ status: 'failed', error: 'agent run failed', safe_error: 'Try again later.' })
@@ -186,6 +209,12 @@ describe('Chats list over HTTP', () => {
     const row = await boot({ status: 'failed', error: PLAN_ENDED, runtime: codex })
     expect(await row()).toMatchObject({ status: 'failed', wizard_last_run_error: { code: 'provider_billing', provider: 'openai-codex', message: PLAN_ENDED } })
     expect(await row('&view=list')).toMatchObject({ runError: { code: 'provider_billing', provider: 'openai-codex' } })
+  })
+  it('a safety-filter refusal: provider_refusal on the full and list rows (issue 942)', async () => {
+    const row = await boot({ status: 'failed', output: REFUSED, error: REFUSED, runtime: claude, usage: { input_tokens: 0, output_tokens: 0, total_tokens: 0 } })
+    const full = await row()
+    expect(full).toMatchObject({ status: 'failed', wizard_last_run_error: { code: 'provider_refusal', provider: 'anthropic' } })
+    expect(await row('&view=list')).toMatchObject({ runError: { code: 'provider_refusal', provider: 'anthropic' } })
   })
   it('a network failure says network', async () => {
     const row = await boot({ status: 'failed', error: NETWORK })

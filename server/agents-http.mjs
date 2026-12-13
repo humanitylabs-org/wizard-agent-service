@@ -19,7 +19,7 @@ import { listPayload } from './session-list-view.mjs'
 import { firstPostOfHistory, readHermesFirstPosts, readHermesFirstPostsAsync } from './first-post.mjs'
 import { fullRetryInput, ownerRetryRows, searchMessageText } from './session-detail.mjs'
 import { createListWindows, selectWindow } from './session-list-window.mjs'
-import { classifyRunError, failureReasonOf, unnamedFailureCopy } from './run-error.mjs'
+import { classifyRunError, failureReasonOf, refusalCopy, unnamedFailureCopy } from './run-error.mjs'
 import { markHeldFirstSends } from './held-first-send.mjs'
 import { etagMatches } from './history-memo.mjs'
 const listWindows = new WeakMap()
@@ -101,9 +101,11 @@ const runErrorField = (run, agent) => {
   return value ? { wizard_last_run_error: value } : {}
 }
 // wizard-os issue 1195: a routed agent's failed run says the error it failed with on the Not sent line, as main's does.
-const failureLineField = (run) => {
+const failureLineField = (run, agent) => {
   if (run?.status !== 'failed') return {}
   if (typeof run.safe_error === 'string' && run.safe_error) return { wizard_safe_error: run.safe_error }
+  const named = classifyRunError(run, typeof agent?.model?.provider === 'string' ? { provider: agent.model.provider } : null)
+  if (named?.code === 'provider_refusal') return { wizard_safe_error: refusalCopy(named.provider) }
   const reason = failureReasonOf(run)
   return reason ? { wizard_safe_error: unnamedFailureCopy(reason) } : {}
 }
@@ -211,7 +213,7 @@ export async function projectProfileSessions(ctx, agent, rows, headers, secrets)
           ...(run.runtime?.model ? { model: run.runtime.model, provider: run.runtime.provider || '' } : {}),
           // Why it failed (run-error.mjs), same field as the main agent's rows.
           ...runErrorField(run, agent),
-          ...failureLineField(run),
+          ...failureLineField(run, agent),
           ...(!active && run.output ? { wizard_last_assistant_at: run.updated_at,
             latest_message: { role: 'assistant', content: stripStatus(run.output), timestamp: run.updated_at } } : {}),
         } : row
