@@ -19,6 +19,7 @@ import { createRemoteJWKSet, jwtVerify } from 'jose'
 import { contentDisposition } from './content-disposition.mjs'
 import { createDevices, devicesTool } from './devices.mjs'
 import { ffmpegMedia, sealWav, transcribeTool } from './transcribe.mjs'
+import { createVoiceJobs, postWithoutTransportDeadline, voiceJobCapMs, voiceJobKey } from './voice-jobs.mjs'
 import { applyScreenContext, createScreenContextResolver, screenContextInstructions, SCREEN_NOTE_FIELD, youTubeAudioTranscriber } from './screen-context.mjs'
 import { collapseSpeechRepeats } from './speech-repeats.mjs'
 import { projectOpenAskSession, backgroundHelperStatus, threadBackground, liveWorker, ENDED_WITH_ERROR, replyEpoch } from './open-ask.mjs'
@@ -161,7 +162,8 @@ export const BODY_LIMIT = 12 * 1024 * 1024
 // property on the request object: no header or client input can set it.
 export const TAILNET_INGRESS = Symbol('wizard.tailnetIngress')
 export const WIZARD_FILE_UPLOAD_LIMIT = 64 * 1024 * 1024
-export const WIZARD_VOICE_UPLOAD_LIMIT = 32 * 1024 * 1024
+// A 60-minute orb take is about 45 MB of AAC (issue 935); 96 MB leaves room for two hours.
+export const WIZARD_VOICE_UPLOAD_LIMIT = 96 * 1024 * 1024
 // No per-message file COUNT cap (James, 6 Nov 2026: "don't impose arbitrary limits on the user"). The real limits
 // are per-file upload size (WIZARD_FILE_UPLOAD_LIMIT / WIZARD_VOICE_UPLOAD_LIMIT) and the inline-image byte budget
 // below; images past that budget reach the agent as trusted paths with a vision_analyze note.
@@ -3260,6 +3262,33 @@ function buildWizardServer(options, lifetime) {
   const distDir = resolve(options.distDir ?? resolve(process.cwd(), 'dist'))
   const upstreamOrigin = confinedUpstream(options.upstreamOrigin ?? 'http://127.0.0.1:8642')
   const sttOrigin = confinedUpstream(options.sttOrigin ?? 'http://127.0.0.1:8864')
+  // Voice transcription jobs (issue 935, server/voice-jobs.mjs). How long a request waits on its job before it answers
+  // "still transcribing": an older shell (one request, its own 195 s deadline) waits up to 170 s and gets a 503 it
+  // retries, joining the same job; a shell that follows jobs (Prefer: respond-async) gets the job after 20 s and
+  // long-polls 20 s at a time, so no request comes near a gateway's 120 s idle cut.
+  // Only a real transcript is handed to a later retry; a failure or a no-speech answer is read again.
+  // The transcriber call itself: no 300 s transport cut on a box (postWithoutTransportDeadline); an injected fetch
+  // (tests, embedders) is used as given.
+  const voiceTranscriberPost = options.fetchImpl
+    ? (url, form, signal) => options.fetchImpl(url, { method: 'POST', body: form, redirect: 'error', signal })
+    : postWithoutTransportDeadline
+  const voiceJobs = createVoiceJobs({ keep: (result) => result.status === 200 && !!result.body?.text })
+  const voiceJobHoldMs = { sync: 170_000, async: 20_000, poll: 20_000, ...(options.voiceJobHoldMs || {}) }
+  const voiceAsync = (request) => /\brespond-async\b/i.test(String(request.headers.prefer || ''))
+  async function sendVoiceJob(response, job, holdMs, follows) {
+    const gone = new AbortController()
+    const onClose = () => { if (!response.writableEnded) gone.abort() }
+    response.once('close', onClose)
+    try {
+      const result = await voiceJobs.wait(job, holdMs, gone.signal)
+      if (gone.signal.aborted || response.writableEnded) return
+      if (result) { sendJson(response, result.status, result.body); return }
+      const poll = `/wizard/voice/transcribe/jobs/${job.id}`
+      if (follows) { sendJson(response, 202, { status: 'transcribing', job: job.id, poll, retry_after: 1 }); return }
+      response.setHeader('Retry-After', '2')
+      sendJson(response, 503, { error: 'transcription_running', job: job.id, poll })
+    } finally { response.off('close', onClose) }
+  }
   const helmOrigin = options.helmOrigin ? confinedUpstream(options.helmOrigin) : ''
   const hermesStatePath = options.hermesStatePath ? resolve(String(options.hermesStatePath)) : ''
   const hermesStateHealth = createHermesStateHealth({ dbPath: hermesStatePath, stat: options.hermesStateStat, log: options.hermesStateLog })
@@ -10030,25 +10059,35 @@ function buildWizardServer(options, lifetime) {
           const hints = [PRODUCT_NAME, settings.agent.name, settings.owner.name, ...settings.voice.vocabulary].filter(Boolean)
           if (hints.length) form.append('prompt', `Names: ${[...new Set(hints)].join(', ')}.`.slice(0, 800))
         }
-        const controller = new AbortController()
-        const timer = setTimeout(() => controller.abort(), 180_000)
-        request.once('aborted', () => controller.abort())
-        try {
-          const upstream = await fetchImpl(`${sttOrigin}/v1/audio/transcriptions`, { method: 'POST', body: form, redirect: 'error', signal: controller.signal })
+        // Issue 935: a job keyed by the audio and its reading options, detached from this request. A retry of the
+        // same take joins the running job (or picks up its finished answer); a long take is no longer cut at 180 s.
+        const jobKey = voiceJobKey(data, [contentType, filename, sttInfo.id, sttInfo.segments ? 'segments' : '', form.get('language') || '', form.get('prompt') || ''])
+        const { job } = voiceJobs.start(jobKey, voiceJobCapMs(data.length), async (signal) => {
+          const upstream = await voiceTranscriberPost(`${sttOrigin}/v1/audio/transcriptions`, form, signal)
           const raw = Buffer.from(await upstream.arrayBuffer())
-          if (sttNoSpeech(upstream.status, raw)) { sendJson(response, 200, { text: '', no_speech: true, provider: '', model: '' }); return }
+          if (sttNoSpeech(upstream.status, raw)) return { status: 200, body: { text: '', no_speech: true, provider: '', model: '' } }
           // verbose_json carries per-segment tokens, several times the plain reply; long takes need room.
           if (!upstream.ok || raw.length > (sttInfo.segments ? 4 * 1024 * 1024 : 256 * 1024)) throw new Error('voice transcription failed')
           const value = JSON.parse(raw.toString('utf8'))
           const text = collapseSpeechRepeats(spellProductName(speechText(value)).trim()).slice(0, 64_000)
           // A blank reading is "no speech" too: clients drop the take with a note (never a 4xx/5xx they retry).
-          if (!text) { sendJson(response, 200, { text: '', no_speech: true, provider: '', model: '' }); return }
-          sendJson(response, 200, {
+          if (!text) return { status: 200, body: { text: '', no_speech: true, provider: '', model: '' } }
+          return { status: 200, body: {
             text,
             provider: typeof value.provider === 'string' ? value.provider.slice(0, 80) : '',
             model: typeof value.model === 'string' ? value.model.slice(0, 120) : '',
-          })
-        } finally { clearTimeout(timer) }
+          } }
+        })
+        const follows = voiceAsync(request)
+        await sendVoiceJob(response, job, follows ? voiceJobHoldMs.async : voiceJobHoldMs.sync, follows)
+        return
+      }
+      const voiceJobMatch = url.pathname.match(/^\/wizard\/voice\/transcribe\/jobs\/([0-9a-f]{32})$/)
+      if (voiceJobMatch && request.method === 'GET') {
+        if (requireAccess && !await accessVerified(request, accessVerifier)) { sendJson(response, 403, { error: 'access_required' }); return }
+        const job = voiceJobs.get(voiceJobMatch[1])
+        if (!job) { sendJson(response, 404, { error: 'voice_job_not_found' }); return }
+        await sendVoiceJob(response, job, voiceJobHoldMs.poll, true)
         return
       }
 

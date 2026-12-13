@@ -2355,14 +2355,16 @@
     },
     {
       "id": "transcription",
-      "description": "Transcribe supported audio MIME fixtures and no-speech input",
+      "description": "Transcribe supported audio MIME fixtures and no-speech input; long takes run as a job a retry of the same bytes joins (issue 935)",
       "layer": "server",
-      "how_to_test": "Transcribe supported audio MIME fixtures and no-speech input; verify useful transcript or safe no-speech result with no hallucinated turn.",
+      "how_to_test": "Transcribe supported audio MIME fixtures and no-speech input; verify useful transcript or safe no-speech result with no hallucinated turn. Issue 935: with Prefer: respond-async a quick take still answers 200 with its words, a resend of the same bytes returns the kept transcript (no new reading), an unknown job id is 404. tests/voice-transcribe-jobs.test.ts covers 202 + poll, a dropped client not aborting the transcriber, the older shell's 503 + join, and the job cap.",
       "source_refs": [
-        "server/service.mjs"
+        "server/service.mjs",
+        "server/voice-jobs.mjs"
       ],
       "reference_tests": [
-        "tests/voice-transcribe-types.test.ts"
+        "tests/voice-transcribe-types.test.ts",
+        "tests/voice-transcribe-jobs.test.ts"
       ],
       "fixture": "transcription",
       "policy_exemptions": []
