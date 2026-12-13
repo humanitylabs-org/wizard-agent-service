@@ -7,6 +7,8 @@
 // the same bytes joins the running job or picks up the finished answer at once. Callers wait on a job for a bounded
 // time; a client that can follow a job (Prefer: respond-async) gets its id and polls.
 import { createHash, randomBytes } from 'node:crypto'
+import { request as httpRequest } from 'node:http'
+import { request as httpsRequest } from 'node:https'
 
 const MB = 1024 * 1024
 
@@ -14,6 +16,32 @@ const MB = 1024 * 1024
 // AAC at about 0.75 MB a minute; the voice service measured ~13 s of work per minute of audio), capped at 90 minutes.
 export function voiceJobCapMs(bytes) {
   return Math.min(90 * 60_000, 180_000 + Math.ceil(Math.max(0, bytes) / MB) * 45_000)
+}
+
+// POST to the transcriber with no transport deadline of its own (issue 935). Node's built-in fetch gives up when
+// response headers take more than 300 s (Undici's headersTimeout) whatever the AbortSignal says, and a long take's
+// transcriber answers only when the whole transcript is done; the job's own cap (signal) is the one deadline here.
+// Answers what fetch would for the caller: { ok, status, arrayBuffer() }. Redirects are not followed (a 3xx fails).
+export async function postWithoutTransportDeadline(url, form, signal) {
+  const encoded = new Response(form)
+  const body = Buffer.from(await encoded.arrayBuffer())
+  const target = new URL(url)
+  const send = target.protocol === 'https:' ? httpsRequest : httpRequest
+  return await new Promise((resolve, reject) => {
+    const request = send(target, { method: 'POST', signal, headers: { 'Content-Type': encoded.headers.get('content-type'), 'Content-Length': body.length } }, (response) => {
+      const chunks = []
+      response.on('data', (chunk) => chunks.push(chunk))
+      response.once('error', reject)
+      response.once('end', () => {
+        const status = response.statusCode || 0
+        const raw = Buffer.concat(chunks)
+        resolve({ ok: status >= 200 && status < 300, status, arrayBuffer: async () => raw })
+      })
+    })
+    request.setTimeout(0)
+    request.once('error', reject)
+    request.end(body)
+  })
 }
 
 export function voiceJobKey(data, parts = []) {

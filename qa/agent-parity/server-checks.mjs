@@ -4006,6 +4006,15 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
       const r = await s.raw('/wizard/voice/transcribe', { method: 'POST', headers: { 'Content-Type': mime }, body: Buffer.alloc(2048, 1) })
       assert.equal(r.status, 200); assert.equal((await r.json()).text, s.stt.text)
     }
+    // Issue 935: a shell that follows jobs (Prefer: respond-async) gets a quick take's words in the one answer; a resend
+    // of the same bytes gets the kept transcript; an unknown job is a plain 404.
+    const take = Buffer.alloc(3072, 9)
+    const followed = await s.raw('/wizard/voice/transcribe', { method: 'POST', headers: { 'Content-Type': 'audio/aac', Prefer: 'respond-async' }, body: take })
+    assert.equal(followed.status, 200); assert.equal((await followed.json()).text, s.stt.text)
+    const said = s.stt.text; s.stt.text = 'a different reading'
+    const resent = await s.raw('/wizard/voice/transcribe', { method: 'POST', headers: { 'Content-Type': 'audio/aac' }, body: take })
+    assert.equal((await resent.json()).text, said, 'the same take joins its kept transcript, not a new reading')
+    assert.equal((await s.raw(`/wizard/voice/transcribe/jobs/${'0'.repeat(32)}`)).status, 404)
     s.stt.text = ''
     const silent = await s.raw('/wizard/voice/transcribe', { method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body: Buffer.alloc(2048) })
     assert.deepEqual((({ text, no_speech }) => ({ text, no_speech }))(await silent.json()), { text: '', no_speech: true })

@@ -3,7 +3,8 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createWizardServer, WIZARD_VOICE_UPLOAD_LIMIT } from '../server/service.mjs'
-import { createVoiceJobs, voiceJobCapMs } from '../server/voice-jobs.mjs'
+import { createVoiceJobs, postWithoutTransportDeadline, voiceJobCapMs } from '../server/voice-jobs.mjs'
+import { createServer } from 'node:http'
 
 // Issue 935: an 18-minute orb take took ~4 minutes to transcribe; /wizard/voice/transcribe aborted at 180 s, a client
 // that hung up aborted the transcriber too, and each retry started the whole transcript again from zero.
@@ -125,5 +126,35 @@ describe('long voice takes run as a job (issue 935)', () => {
       expect(seen!.aborted).toBe(true)
       expect(await job.promise).toMatchObject({ status: 502 })
     } finally { vi.useRealTimers() }
+  })
+
+  it('the box transport posts the multipart take with no deadline of its own and stops on the job signal', async () => {
+    let seen = { type: '', body: '' }
+    let hold = false
+    const stt = createServer(async (req, res) => {
+      const parts: Buffer[] = []
+      for await (const part of req) parts.push(part as Buffer)
+      seen = { type: String(req.headers['content-type']), body: Buffer.concat(parts).toString('latin1') }
+      if (hold) return // never answers: only the caller's signal ends it
+      setTimeout(() => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ text: 'over plain http' })) }, 300)
+    })
+    await new Promise<void>((resolve) => stt.listen(0, '127.0.0.1', resolve))
+    const { port } = stt.address() as { port: number }
+    try {
+      const form = new FormData()
+      form.append('file', new Blob([new Uint8Array(16).fill(65)], { type: 'audio/aac' }), 'voice.aac')
+      form.append('language', 'en')
+      const answer = await postWithoutTransportDeadline(`http://127.0.0.1:${port}/v1/audio/transcriptions`, form, new AbortController().signal)
+      expect(answer.ok).toBe(true)
+      expect(JSON.parse(Buffer.from(await answer.arrayBuffer()).toString('utf8'))).toEqual({ text: 'over plain http' })
+      expect(seen.type).toMatch(/^multipart\/form-data; boundary=/)
+      expect(seen.body).toContain('filename="voice.aac"')
+      expect(seen.body).toContain('AAAAAAAAAAAAAAAA')
+      hold = true
+      const stop = new AbortController()
+      const pending = postWithoutTransportDeadline(`http://127.0.0.1:${port}/v1/audio/transcriptions`, form, stop.signal)
+      setTimeout(() => stop.abort(), 100)
+      await expect(pending).rejects.toThrow()
+    } finally { stt.closeAllConnections(); stt.close() }
   })
 })

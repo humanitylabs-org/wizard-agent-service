@@ -19,7 +19,7 @@ import { createRemoteJWKSet, jwtVerify } from 'jose'
 import { contentDisposition } from './content-disposition.mjs'
 import { createDevices, devicesTool } from './devices.mjs'
 import { ffmpegMedia, sealWav, transcribeTool } from './transcribe.mjs'
-import { createVoiceJobs, voiceJobCapMs, voiceJobKey } from './voice-jobs.mjs'
+import { createVoiceJobs, postWithoutTransportDeadline, voiceJobCapMs, voiceJobKey } from './voice-jobs.mjs'
 import { applyScreenContext, createScreenContextResolver, screenContextInstructions, SCREEN_NOTE_FIELD, youTubeAudioTranscriber } from './screen-context.mjs'
 import { collapseSpeechRepeats } from './speech-repeats.mjs'
 import { projectOpenAskSession, backgroundHelperStatus, threadBackground, liveWorker, ENDED_WITH_ERROR, replyEpoch } from './open-ask.mjs'
@@ -3267,6 +3267,11 @@ function buildWizardServer(options, lifetime) {
   // retries, joining the same job; a shell that follows jobs (Prefer: respond-async) gets the job after 20 s and
   // long-polls 20 s at a time, so no request comes near a gateway's 120 s idle cut.
   // Only a real transcript is handed to a later retry; a failure or a no-speech answer is read again.
+  // The transcriber call itself: no 300 s transport cut on a box (postWithoutTransportDeadline); an injected fetch
+  // (tests, embedders) is used as given.
+  const voiceTranscriberPost = options.fetchImpl
+    ? (url, form, signal) => options.fetchImpl(url, { method: 'POST', body: form, redirect: 'error', signal })
+    : postWithoutTransportDeadline
   const voiceJobs = createVoiceJobs({ keep: (result) => result.status === 200 && !!result.body?.text })
   const voiceJobHoldMs = { sync: 170_000, async: 20_000, poll: 20_000, ...(options.voiceJobHoldMs || {}) }
   const voiceAsync = (request) => /\brespond-async\b/i.test(String(request.headers.prefer || ''))
@@ -10058,7 +10063,7 @@ function buildWizardServer(options, lifetime) {
         // same take joins the running job (or picks up its finished answer); a long take is no longer cut at 180 s.
         const jobKey = voiceJobKey(data, [contentType, filename, sttInfo.id, sttInfo.segments ? 'segments' : '', form.get('language') || '', form.get('prompt') || ''])
         const { job } = voiceJobs.start(jobKey, voiceJobCapMs(data.length), async (signal) => {
-          const upstream = await fetchImpl(`${sttOrigin}/v1/audio/transcriptions`, { method: 'POST', body: form, redirect: 'error', signal })
+          const upstream = await voiceTranscriberPost(`${sttOrigin}/v1/audio/transcriptions`, form, signal)
           const raw = Buffer.from(await upstream.arrayBuffer())
           if (sttNoSpeech(upstream.status, raw)) return { status: 200, body: { text: '', no_speech: true, provider: '', model: '' } }
           // verbose_json carries per-segment tokens, several times the plain reply; long takes need room.
