@@ -1,7 +1,7 @@
 // Tinfoil only through a shipped attesting client (wizard-os issue 1623).
 //
 // The fast private model (result reader, alert triage, auto tags, private routing, the orb router) used to call
-// whatever `fast_router` endpoint was set, and counted bare `inference.tinfoil.sh` or any loopback port as private.
+// whatever `fast_router` endpoint was set, and counted Tinfoil's bare inference host or any loopback port as private.
 // Neither checks Tinfoil's enclave on the box: plain TLS to Tinfoil proves nothing about the enclave, and a loopback
 // port is only attested when someone hand-installed a proxy there. The one attesting path every box ships is the
 // Tinfoil app (wizard-tinfoil, official Tinfoil SDK: it verifies the enclave before every request, with no fallback),

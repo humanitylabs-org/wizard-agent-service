@@ -3397,7 +3397,7 @@ function buildWizardServer(options, lifetime) {
   // Found at start, so the first private call after a restart already has it (then refreshed every minute in use).
   if (!options.tinfoilAppRoute) tinfoilApp.refresh().catch(() => undefined)
   // The fast router as configured (settings fast_router, else WIZARD_ROUTER_URL), except that a Tinfoil call that is not
-  // an attesting client (bare inference.tinfoil.sh, a loopback tinfoil-proxy port) goes to the Tinfoil app instead,
+  // an attesting client (Tinfoil's bare inference host, a loopback tinfoil-proxy port) goes to the Tinfoil app instead,
   // or nowhere when it is not connected: never unverified.
   const fastRouterNow = (settings = null) => {
     let fast = null

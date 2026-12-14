@@ -227,7 +227,7 @@ export function classifyEvent(event, rules, now = Date.now()) {
 // before sending. That is the Tinfoil app's /api/infer route (tinfoil-route.mjs, built by the Service, never from
 // settings) or an agent's own on-box tinfoil-proxy sidecar (`agent-<id>-tinfoil`, pinned image), or the Tinfoil app's own
 // box-network gateway (`wizard-tinfoil`). Bare
-// inference.tinfoil.sh (plain TLS, no enclave check) and loopback ports (attested only if someone hand-installed a
+// Tinfoil host (plain TLS, no enclave check) and loopback ports (attested only if someone hand-installed a
 // proxy there) no longer count. Checked on the endpoint itself, never on a configurable account label.
 const ON_BOX_TINFOIL = /^(?:agent-[a-z0-9][a-z0-9-]{0,80}-tinfoil|wizard-tinfoil)$/u
 
