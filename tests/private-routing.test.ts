@@ -28,7 +28,7 @@ const OPTIONS = { provider: 'anthropic', model: 'claude-opus-5-5', providers: [
 ] }
 const PERSONAL = /Messenger|spend|Sam/u
 
-async function box({ lookOff = false, privateDefault = true, routerHost = 'loopback' as 'loopback' | 'public' | 'none' } = {}) {
+async function box({ lookOff = false, privateDefault = true, routerHost = 'loopback' as 'loopback' | 'public' | 'none', tinfoilApp = routerHost === 'loopback', ownerProof = '' } = {}) {
   const json = (res: any, v: unknown, s = 200) => { res.writeHead(s, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(v)) }
   const main = createServer((req, res) => {
     req.resume()
@@ -87,24 +87,25 @@ async function box({ lookOff = false, privateDefault = true, routerHost = 'loopb
     upstreamOrigin: `http://127.0.0.1:${mainAddress.port}`, hermesKey: 'fixture-key', requireAccess: false, agentBridge: false,
     appsJsonPath: join(dir, 'apps.json'), settingsPath: join(dir, 'settings.json'), wizardOsHome: dir, fetchImpl,
     // The box's Tinfoil app (its attested /api/infer) is the private router; a public or no router: no Tinfoil app.
-    tinfoilAppRoute: { refresh: async () => {}, current: () => routerHost === 'loopback'
+    tinfoilAppRoute: { refresh: async () => {}, current: () => tinfoilApp
       ? { url: `http://127.0.0.1:${routerAddress.port}/api/infer`, model: 'fixture-router', key: '', account: 'tinfoil', via: 'tinfoil-app', grant: 'fixture-grant' } : null },
     agentRuntime: { apply: async () => ({ ok: true }), start: async () => ({ ok: true }), stop: async () => ({ ok: true }) },
     schedulerStatePath: join(dir, 'schedules.sqlite'), schedulerIntervalMs: 3_600_000, followThrough: false, agentBasePort: 47990, runQueue: false,
     agentInboxStatePath: join(dir, 'state', 'agent-inbox.json'),
-    pagesRoot: join(dir, 'Pages'), pagesGitDir: join(dir, 'pages-history.git'), pagesWatch: false,
+    pagesRoot: join(dir, 'Pages'), pagesGitDir: join(dir, 'pages-history.git'), pagesWatch: false, ...(ownerProof ? { ownerProof } : {}),
   }) as Server & { scheduler?: any }
   servers.push(svc)
   schedulers.push(svc.scheduler)
   const address = await listen(svc) as import('node:net').AddressInfo
   const base = `http://127.0.0.1:${address.port}`
-  const call = async (method: string, path: string, body?: unknown) => {
-    const r = await fetch(base + path, { method, headers: body === undefined ? {} : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) })
+  const call = async (method: string, path: string, body?: unknown, asOwner = true) => {
+    const proof = ownerProof && asOwner ? { 'X-Wizard-Owner-Proof': ownerProof } : {}
+    const r = await fetch(base + path, { method, headers: { ...proof, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) }, body: body === undefined ? undefined : JSON.stringify(body) })
     return { status: r.status, json: await r.json().catch(() => null) as any }
   }
   if (privateDefault) expect((await call('POST', '/wizard/v1/private-mode/on', { apps: ['messenger'] })).status).toBe(200)
   expect((await call('POST', '/wizard/v1/agents', { label: 'Philosopher', preset: 'standard', model: { provider: 'anthropic', model: 'claude-fable-5' } })).status).toBe(201)
-  const route = async (text: string, extra = {}) => (await call('POST', '/wizard/v1/route', { text, apps: [], ...extra })).json
+  const route = async (text: string, extra = {}, asOwner = true) => (await call('POST', '/wizard/v1/route', { text, apps: [], ...extra }, asOwner)).json
   return { call, route, calls, prompts, setReply: (r: Record<string, unknown>) => { reply = r } }
 }
 
@@ -218,6 +219,13 @@ describe('private routing over HTTP (issue 629)', () => {
     expect((await b.call('POST', `/wizard/v1/sent/${r.sent_id}/correct`, { agent: 'nobody' })).status).toBe(400)
     await b.route('Something else entirely')
     expect(b.prompts.at(-1)).toContain('- "Fix the Chats scroll bug" -> "personal": false')
+  })
+
+  it('a private default agent: a caller outside private routing reaches only the Tinfoil app, never a public router (wizard-os issue 1623)', async () => {
+    const b = await box({ routerHost: 'public', tinfoilApp: true, ownerProof: 'fixture-owner-proof-with-32-characters' })
+    const r = await b.route('Fix the Chats scroll bug', {}, false)
+    expect(r.model).toBe('fixture-router')
+    expect([b.calls.public, b.calls.private]).toEqual([0, 1])
   })
 
   it('no switch: an old Look file that says off changes nothing', async () => {

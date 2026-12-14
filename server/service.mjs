@@ -9942,11 +9942,13 @@ function buildWizardServer(options, lifetime) {
         try {
           // The owner's own Open / Send to inbox taps (wizard-ux issue 1570) are few-shot examples, and they are his
           // private words: only a private router (checked by endpoint host) ever sees them.
-          const examples = dump && fast && privateRouter(fast) ? agentInbox.routeExamples(8) : []
+          // A private default agent: his words reach only the private router checked above (wizard-os issue 1623).
+          const routeVia = privateDefault ? privateFast : fast
+          const examples = dump && routeVia && privateRouter(routeVia) ? agentInbox.routeExamples(8) : []
           // Issue 607: an earlier correction of exactly these words routes them the way the owner wanted.
           const correction = dump ? agentInbox.correctionFor(said) : null
           // A background task must be decided before the shell gives up waiting (it opens a visible thread at 6 s).
-          const routed = await routeUtterance({ input, settings, router: fast, fetchImpl, dump, examples, correction, ...(dump ? { timeoutMs: 5_000 } : {}), catchUp: startsCatchUp })
+          const routed = await routeUtterance({ input, settings, router: routeVia, fetchImpl, dump, examples, correction, ...(dump ? { timeoutMs: 5_000 } : {}), catchUp: startsCatchUp })
           if (routed.cmd?.route === 'dump') {
             try { routed.cmd = { ...routed.cmd, ...captureDump(input.text, routed.cmd, { urgent: routed.why?.urgent === true, tags: routed.why?.tags || [] }) } }
             catch (error) {
