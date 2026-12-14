@@ -1556,15 +1556,17 @@ export const serverChecks = {
     await s.restart()
     assert.equal((await record(made.id)).state, 'archived', 'durable across a restart')
   },
-  // Issue 630: the result reader (on for everyone, switch wizard/result-reader removed). Through this kind's Service
-  // routes: an old Look file still saying the switch is off changes nothing; a fake PRIVATE router on 127.0.0.1 reads each finished run once (polls share the read) and its decision files
+  // Issue 630: the result reader (behind the owner's cloud switch wizard/cloud-result-reader since issue 949). Through
+  // this kind's Service routes: with the switch on but no flip stamp nothing is sent; once flipped, a fake PRIVATE router on 127.0.0.1 reads each finished run once (polls share the read) and its decision files
   // the record (classified_by reader, both readings kept, a disagreement counted, the ask capped at 140, the owner's
   // corrections in the prompt); an unreadable reply falls back to the status line; a router that is not private (the
   // same fake on 127.0.0.2) is never called and records file as today.
   'result-reader': async s => {
     const { createServer } = await import('node:http')
     const json = (method, body) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-    const look = on => { const dir = join(s.root, 'Pages', 'wizard-look'); mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'look.json'), JSON.stringify({ version: 1, skin: null, tweaks: { 'wizard/result-reader': { on, at: Date.now() } } })) }
+    // Issue 949: the reader sends the run to the fast router, so it runs only on the owner's own flip of its cloud switch
+    // (on with a flip stamp); a default or adopted state (at 0) or no Look file reads as off.
+    const look = (on, at = Date.now()) => { const dir = join(s.root, 'Pages', 'wizard-look'); mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'look.json'), JSON.stringify({ version: 1, skin: null, tweaks: { 'wizard/cloud-result-reader': { on, at } } })) }
     let calls = 0, bad = false, last = null
     const fake = createServer((req, res) => {
       let body = ''
@@ -1609,8 +1611,11 @@ export const serverChecks = {
         return got
       }
       const choose = 'Two synthetic venues for Saturday. The first holds 40, the second 60. Which one should I book? Reply A or B.'
-      // No switch: an old Look file that still says off changes nothing.
-      look(false)
+      // Issue 949: no owner flip (switched on by a default, at 0): nothing leaves the box, filed from the status line.
+      look(true, 0)
+      const unread = await file(`A synthetic report finished.${line({ state: 'done', ask: 'Synthetic report done' })}`)
+      assert.deepEqual([calls, unread.classified_by ?? null, unread.kind], [0, null, 'result'], 'without the owner\'s flip the router is never called')
+      look(true)
       const asks = await file(choose)
       assert.deepEqual([asks.kind, asks.state, asks.classified_by, asks.status_line, asks.options.a], ['needs_you', 'new', 'reader', null, 'Book the first venue'], 'a reply asking the owner to choose lands as needs_you')
       assert.ok(asks.ask.length <= 140 && asks.ask.startsWith('Two synthetic venues'), 'its ask is the reader\'s, within the cap')
@@ -1804,6 +1809,9 @@ export const serverChecks = {
       const current = existsSync(settingsPath) ? JSON.parse(readFileSync(settingsPath, 'utf8')) : {}
       mkdirSync(dirname(settingsPath), { recursive: true })
       writeFileSync(settingsPath, JSON.stringify({ ...current, fast_router: { endpoint: `http://127.0.0.1:${fake.address().port}/v1/chat/completions`, model: 'fixture-private' } }))
+      // Issue 949: the reader runs only on the owner's own flip of its cloud switch.
+      mkdirSync(join(s.root, 'Pages', 'wizard-look'), { recursive: true })
+      writeFileSync(join(s.root, 'Pages', 'wizard-look', 'look.json'), JSON.stringify({ version: 1, skin: null, tweaks: { 'wizard/cloud-result-reader': { on: true, at: Date.now() } } }))
       assert.equal((await vote({ turn: '901', vote: 'needed', shown_in: 'sent' })).status, 200)
       for (let i = 0; i < 10; i++) { await new Promise(r => setTimeout(r, 2)); assert.equal((await vote({ turn: `nn-${i}`, vote: 'not_needed', shown_in: 'inbox' })).status, 200) }
       assert.equal((await s.raw('/wizard/v1/agent-inbox', json('POST', { agent: s.id, thread_id: 'wizard_parity', title: 'Synthetic task 746', ask: 'Synthetic worker ask 746' }))).status, 201)
@@ -1844,6 +1852,15 @@ export const serverChecks = {
       for (let i = 0; i < 4; i++) quiet.push(await event(mail()))
       assert.ok(quiet.every(q => q.record.kind === 'fyi' && q.record.state === 'new'), 'non-urgent events wait for the sweep')
       assert.equal(asked, 0, 'no model call for clear cases')
+      // Issue 949: the model is off the box, so a borderline event reaches it only once the owner turned the cloud
+      // switch on himself (a flip stamp); no Look file or a default (at 0) leaves it for the sweep, with no call.
+      const lookDir = join(s.root, 'Pages', 'wizard-look')
+      const look = at => { mkdirSync(lookDir, { recursive: true }); writeFileSync(join(lookDir, 'look.json'), JSON.stringify({ version: 1, skin: null, tweaks: { 'wizard/cloud-alert-triage': { on: true, at } } })) }
+      const off = await event(mail({ ask: 'Synthetic invoice due today', severity: 'high' }))
+      look(0)
+      const unflipped = await event(mail({ ask: 'Synthetic invoice due today', severity: 'high' }))
+      assert.deepEqual([off.record.kind, off.decision.rule, unflipped.record.kind, unflipped.decision.rule, asked], ['fyi', 'cloud_switch_off', 'fyi', 'cloud_switch_off', 0], 'switch off: the event waits for the sweep and nothing is sent')
+      look(Date.now())
       const border = await event(mail({ ask: 'Synthetic invoice due today', severity: 'high' }))
       assert.deepEqual([border.record.kind, border.decision.stage, border.decision.rule], ['alert', 'model', 'model'], 'a borderline event is decided by the private model')
       assert.equal(asked, 1)

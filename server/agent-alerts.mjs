@@ -274,12 +274,18 @@ export async function decideWithModel(event, rules, { router, fetchImpl = fetch,
 /** The alert gate: stages, the volume guard, delivery and the two feedback taps, over one inbox store and rules file. */
 /** @param {any} options */
 export function createAlertGate(options = {}) {
-  const { inbox, rules, router = () => null, notify = null, fetchImpl = fetch, now = Date.now, timezone = () => 'UTC', log = message => console.log(message) } = options
+  // `cloudOn()`: the owner turned the cloud switch wizard/cloud-alert-triage on himself (issue 949, DECISIONS #118).
+  const { inbox, rules, router = () => null, cloudOn = () => false, notify = null, fetchImpl = fetch, now = Date.now, timezone = () => 'UTC', log = message => console.log(message) } = options
   const alertDay = at => dayOf(at, timezone() || 'UTC')
 
   const decide = async (event, current, at) => {
     const first = classifyEvent(event, current, at)
     if (first.decision !== 'model') return first
+    // Issue 949: the model is off this box (Tinfoil counts too), so stage 3 runs only once the owner turned its cloud
+    // switch on; off, the event waits for the sweep and nothing leaves the box.
+    let on = false
+    try { on = cloudOn() === true } catch { on = false }
+    if (!on) return { stage: 'model', decision: 'sweep', rule: 'cloud_switch_off' }
     const r = router()
     // Stage 3 is the PRIVATE model for every event, general ones too: no private router, the event waits for the sweep.
     if (!r || !privateRouter(r)) return { stage: 'model', decision: 'sweep', rule: 'no_private_model' }
