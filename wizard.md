@@ -25,6 +25,23 @@ health: /wizard/health
 mcp:
   path: /wizard/mcp
   port: 8787
+# Direct calls to model providers (wizard-os spec/WIZARD_MD.md rule 18, DECISIONS #118). The service sends a chat only
+# to the model of the agent the owner chose and signed in to (main agent, private agent, restricted agent egress);
+# its usage and account reads send only the owner's own sign-in. The agent inbox's private model (agent-alerts.mjs)
+# runs only with the owner's wizard/agent-inbox switch on.
+cloud_hosts:
+  api.anthropic.com:
+    sends: your chats and their context, only to the Claude account you signed in for an agent
+    owner_route: true
+  api.openai.com:
+    sends: your chats and their context, only to the ChatGPT account you signed in for an agent
+    owner_route: true
+  inference.tinfoil.sh:
+    sends: your private agent's chats, and inbox events once you turn the agent inbox on
+    owner_route: true
+  openrouter.ai:
+    sends: a restricted agent's chats, only when you choose OpenRouter as its provider
+    owner_route: true
 ---
 
 # Wizard Agent Service

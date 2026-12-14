@@ -203,6 +203,30 @@ describe('the tagger', () => {
     expect(n.log.some(l => l.includes('no private model to ask'))).toBe(true)
   })
 
+  it('asks the router again right before a queued check sends: a cloud switch turned off meanwhile sends nothing (issue 949)', async () => {
+    const calls: any[] = []
+    let release: () => void = () => undefined
+    const held = new Promise<void>(r => { release = r })
+    const fetchImpl = async (url: string, init: any) => {
+      calls.push(url)
+      if (calls.length === 1) await held
+      const ids = JSON.parse(JSON.parse(init.body).messages[1].content).channels.map((c: any) => c.id)
+      return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ channels: ids.map((x: string) => ({ id: x, confidence: 0.1 })) }) } }] }), { status: 200 })
+    }
+    const gate = { on: true }
+    const t = setup({ fetchImpl })
+    const tagger = createAutoTagger({ store: () => t.store, on: () => true, router: () => gate.on ? { url: 'http://127.0.0.1:9/v1/chat/completions', model: 'm' } : null, fetchImpl, log: () => undefined })
+    t.store.learnCover(t.content.id, 'storyboard')
+    tagger.apply('hermes', id(43), { subject: 'Planning', title: 'Storyboard ideas for May' })
+    tagger.apply('hermes', id(44), { subject: 'Planning', title: 'Storyboard for June' })
+    await new Promise(r => setTimeout(r, 10))
+    expect(calls).toHaveLength(1)
+    gate.on = false
+    release()
+    await tagger.settled()
+    expect(calls).toHaveLength(1)
+  })
+
   it('lists what the nightly pass could not decide once in the main agent\u2019s run note', () => {
     const t = setup()
     t.store.setCovers(t.content.id, CONTENT_COVERS)

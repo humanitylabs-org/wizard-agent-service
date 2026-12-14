@@ -62,6 +62,7 @@ import { readWithChannels, putWithChannels, patchWithChannels, spacesForMigratio
 import { createSpaceFiling } from './thread-spaces.mjs'
 import { createAutoTagger, readRecentChats } from './auto-tags.mjs'
 import { createChannelsSwitch, channelOn, channelPart } from './channels-switch.mjs'
+import { ALERT_TRIAGE_CLOUD, AUTO_TAGS_CLOUD, RESULT_READER_CLOUD, TYPED_GUESS_CLOUD, createCloudSwitches, gatedRouter } from './cloud-switches.mjs'
 import { replyButtonsNote, tapFreeWords } from './reply-buttons.mjs'
 import { createReplyActions, replyActionsNote } from './reply-actions.mjs'
 import { quickLinksNote } from './quick-links.mjs'
@@ -3495,6 +3496,10 @@ function buildWizardServer(options, lifetime) {
   // Smart inbox (issue 667): the owner's `wizard/smart-inbox` switch (the shell's Inbox rule, wizard-ux issue 1883), read
   // from the Look file; WIZARD_SMART_INBOX '1' forces it on, '0' off. Off: the contract, the Sent log and the agent
   // inbox behave exactly as before.
+  // Cloud switches (issue 949, DECISIONS no. 118, cloud-switches.mjs): every background feature that would send personal
+  // data to the fast router (Tinfoil or any model off this box) asks its own switch first; only the owner's own flip
+  // in his Look file turns one on. Off: no model call, the feature works as it does with no router.
+  const cloudOn = createCloudSwitches({ readLook: () => pages?.read('wizard-look', 'look.json')?.text, ttlMs: options.cloudSwitchesTtlMs ?? 3000 })
   const smartInboxSwitchOn = createChannelsSwitch({ id: SMART_INBOX_SWITCH, readLook: () => pages?.read('wizard-look', 'look.json')?.text, ttlMs: options.smartInboxTtlMs ?? 3000 })
   const smartInboxOn = () => channelPart(options.smartInbox, smartInboxSwitchOn)
   const osInstructions = (sessionId) => {
@@ -3829,8 +3834,9 @@ function buildWizardServer(options, lifetime) {
       catch { row = preparedRead(db, 'SELECT COUNT(*) AS n, MAX(id) AS newest FROM messages WHERE session_id = ?').get(thread) }
       return row ? `${row.n}:${row.newest ?? ''}:${row.live ?? ''}` : ''
     },
-    // Only a PRIVATE fast router ever sees a chat (the Alert rules rule, issue 552); none: ambiguous chats wait.
-    router: () => privateFastNow(),
+    // Only a PRIVATE fast router ever sees a chat (the Alert rules rule, issue 552), and only once the owner turned
+    // wizard/cloud-auto-tags on himself (issue 949); otherwise ambiguous chats wait.
+    router: gatedRouter(cloudOn, AUTO_TAGS_CLOUD, () => privateFastNow()),
     fetchImpl: options.autoTagsFetch ?? fetch, defer: true,
   })
   // The nightly pass and the one-time 30-day backfill (issue 702), main agent only (its state.db is the Service's to
@@ -4625,6 +4631,8 @@ function buildWizardServer(options, lifetime) {
   const alertGate = createAlertGate({
     inbox: agentInbox, rules: alertRules, now: options.agentInboxNow ?? Date.now, timezone: () => dailyTimeZone(),
     router: () => privateFastNow(),
+    // Issue 949: the model stage runs only once the owner turned wizard/cloud-alert-triage on; off: borderline sweeps.
+    cloudOn: () => cloudOn(ALERT_TRIAGE_CLOUD),
     fetchImpl: options.alertFetch ?? fetch,
     // Issue 631: a private agent's alert is sent content-free.
     notify: quietPushes(options.alertNotifier ?? {
@@ -4633,8 +4641,8 @@ function buildWizardServer(options, lifetime) {
     }, 'alerts'),
   })
   const inboxQueue = agent => (agent || MAIN_AGENT_ID) === MAIN_AGENT_ID ? runQueue : routedQueues?.loaded().find(queue => queue.agentId === agent)
-  // Result reader (issue 630, result-reader.mjs; on for everyone with the agent inbox, switch wizard/result-reader
-  // removed): with a PRIVATE fast router set, a fixed private model reads each finished worker run and decides how it
+  // Result reader (issue 630, result-reader.mjs; with the agent inbox, behind the owner's cloud switch
+  // wizard/cloud-result-reader since issue 949): with a PRIVATE fast router set and that switch on, a fixed private model reads each finished worker run and decides how it
   // is filed; the status line is a hint. No private router: every run is filed from its status line as before.
   // The owner's corrections, newest first: Not urgent / Should have alerted (issue 552) and Open / Send to inbox (1570).
   // Attention votes (issue 746): Didn't need me / Should've notified me join them; the newest 3 needed votes always stay.
@@ -4644,7 +4652,8 @@ function buildWizardServer(options, lifetime) {
     return readerExamplesFrom({ alertExamples: rules?.examples, routeExamples: agentInbox.routeExamples(8), votes: agentInbox.attentionVotes() })
   }
   const resultReader = createResultReader({
-    router: () => privateFastNow(),
+    // Issue 949: only once the owner turned wizard/cloud-result-reader on; off: filed from the status line as before.
+    router: gatedRouter(cloudOn, RESULT_READER_CLOUD, () => privateFastNow()),
     examples: readerExamples, fetchImpl: options.resultReaderFetch ?? fetch, timeoutMs: options.resultReaderTimeoutMs,
   })
   const inboxContinues = (id, sessionId, runId) => heavyStatus(id, sessionId, { state: 'done', ask: 'probe' })?.state !== 'done'
@@ -4953,7 +4962,8 @@ function buildWizardServer(options, lifetime) {
   const guessTyped = async (text, { timeoutMs = 15_000, timezone = '' } = {}) => {
     const { settings } = readSettings(settingsPath)
     const fast = fastRouterNow(settings)
-    const usable = privateFastNow(settings)
+    // Issue 949: his typed words reach the model only once he turned wizard/cloud-typed-guess on himself.
+    const usable = cloudOn(TYPED_GUESS_CLOUD) ? privateFastNow(settings) : null
     const words = replyRules(text)
     try {
       const routed = await routeUtterance({ input: { text, ...(timezone ? { timezone } : {}) }, settings, router: usable, fetchImpl, dump: true,
@@ -4962,7 +4972,7 @@ function buildWizardServer(options, lifetime) {
         cmd: routed.cmd?.route === 'dump' ? routed.cmd : null, why: routed.why, model: routed.model || '' }
     } catch (error) {
       // No private router (or it failed): the owner's words alone, else nothing to say.
-      const why = error?.status === 404 ? (fast ? 'no_private_router' : 'router_not_configured') : 'router_error'
+      const why = error?.status === 404 ? (!fast ? 'router_not_configured' : privateRouter(fast) ? 'cloud_switch_off' : 'no_private_router') : 'router_error'
       const dump = words.intent === 'dump'
       return {
         fields: words.intent
