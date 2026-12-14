@@ -3394,6 +3394,8 @@ function buildWizardServer(options, lifetime) {
   const tinfoilGrants = createGatewayGrants({ osHome: bridgeOsHome })
   const tinfoilApp = options.tinfoilAppRoute ?? createTinfoilAppRoute({ appsJsonPath, grant: appId => tinfoilGrants.key(appId),
     fetchImpl: rawFetchImpl, address: options.aiConnectionAddress || (options.appsMcpAddress === 'internal' ? 'internal' : 'local') })
+  // Found at start, so the first private call after a restart already has it (then refreshed every minute in use).
+  if (!options.tinfoilAppRoute) tinfoilApp.refresh().catch(() => undefined)
   // The fast router as configured (settings fast_router, else WIZARD_ROUTER_URL), except that a Tinfoil call that is not
   // an attesting client (bare inference.tinfoil.sh, a loopback tinfoil-proxy port) goes to the Tinfoil app instead,
   // or nowhere when it is not connected: never unverified.
