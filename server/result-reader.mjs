@@ -1,5 +1,5 @@
-// Result reader (issue 630; on for everyone with the agent inbox, its switch `wizard/result-reader` was removed at
-// show-and-tell). A fixed, stateless reader decides how a finished background run reaches the owner, instead of the agent's
+// Result reader (issue 630). It sends the end of each finished run to the fast router, so it runs only once the owner
+// turned the cloud switch `wizard/cloud-result-reader` on himself (issue 949, DECISIONS no. 118, cloud-switches.mjs). A fixed, stateless reader decides how a finished background run reaches the owner, instead of the agent's
 // own WIZARD_STATUS_V1 line (after a long run the agent often forgets its reply rules: the line is missing, too long,
 // or marks the wrong state). It is not an agent: no memory, no tools, one call to the box's PRIVATE fast router
 // (privateRouter: Tinfoil by host, or a model on this box) at temperature 0, with a fixed prompt and bounded facts.
