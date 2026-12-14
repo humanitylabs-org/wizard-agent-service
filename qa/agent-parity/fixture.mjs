@@ -90,10 +90,39 @@ export async function scene(kind, serverOptions = {}) {
   writeFileSync(join(root, 'subjects.json'), JSON.stringify({ subjects: ['Parity QA'] }))
   writeFileSync(join(root, 'apps.json'), JSON.stringify({ apps: [{ id:'parity-qa',name:'Synthetic Parity App',view:'/parity/',agent_binding:true }] }))
   let sequence = 0
+  // The parity Tinfoil app (wizard-os issue 1623): the fast private model is reached only through the Tinfoil app's
+  // box-only /api/infer (ai-connection/2 SSE, gateway grant). It is served by the Hermes fixture below (one more path,
+  // never recorded in `seen`); its model is the check's fake chat-completions server named by a loopback (127.0.0.1)
+  // fast_router in settings. Any other host is not this box's Tinfoil model, so there is no route.
+  const tinfoilGrant = `parity-tinfoil-${crypto.randomUUID()}`
+  const TINFOIL_INFER = '/parity-tinfoil/api/infer'
+  /** The Tinfoil app's model: the loopback fast_router in settings, read at call time, or null. */
+  const tinfoilModel = () => {
+    let fast = null
+    try { fast = JSON.parse(readFileSync(join(osHome, 'settings.json'), 'utf8')).fast_router } catch { fast = null }
+    let url = null
+    try { url = new URL(fast?.endpoint) } catch { url = null }
+    return url && url.hostname === '127.0.0.1' && fast.model ? { endpoint: url.href, model: fast.model } : null
+  }
+  const tinfoilInfer = async (req, res, raw) => {
+    const target = tinfoilModel()
+    if (!target || req.headers['x-wizard-grant'] !== tinfoilGrant) { res.writeHead(403).end(); return }
+    try {
+      const body = JSON.parse(raw)
+      const upstream = await fetch(target.endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: body.model, temperature: 0, max_tokens: body.max_tokens,
+          messages: [...(body.system ? [{ role: 'system', content: body.system }] : []), ...body.messages] }) })
+      if (!upstream.ok) { res.writeHead(upstream.status).end(); return }
+      const text = String((await upstream.json())?.choices?.[0]?.message?.content ?? '')
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      res.end(`event: delta\ndata: ${JSON.stringify({ type: 'delta', text })}\n\nevent: done\ndata: ${JSON.stringify({ type: 'done', model: body.model, text })}\n\n`)
+    } catch { res.writeHead(502).end() }
+  }
   const handler = async (req, res) => {
     const url = new URL(req.url, 'http://fixture')
     const path = url.pathname.replace(/^\/p\/parity-profile/, '')
     let raw = ''; for await (const chunk of req) raw += chunk
+    if (url.pathname === TINFOIL_INFER && req.method === 'POST') return tinfoilInfer(req, res, raw)
     const body = raw && !path.startsWith('/v1/audio/') ? JSON.parse(raw) : null
     seen.push({ path: url.pathname, method: req.method, body, headers: req.headers, localPort: req.socket.localPort ?? null })
     const json = (status, value, headers = {}) => { res.writeHead(status, { 'Content-Type': 'application/json', ...headers }); res.end(JSON.stringify(value)) }
@@ -229,40 +258,9 @@ export async function scene(kind, serverOptions = {}) {
   }
   const upstream = createServer(handler), socket = createServer(handler)
   const upstreamOrigin = `http://127.0.0.1:${(await listen(upstream)).port}`
-  // The parity Tinfoil app (wizard-os issue 1623): the fast private model is reached only through the Tinfoil app's
-  // box-only /api/infer (ai-connection/2 SSE, gateway grant). Its model here is the check's fake chat-completions server
-  // named by a loopback (127.0.0.1) fast_router in settings; any other host is not this box's Tinfoil model, so no route.
-  const tinfoilGrant = `parity-tinfoil-${crypto.randomUUID()}`
-  /** The Tinfoil app's model: the loopback fast_router in settings, read at call time, or null. */
-  const tinfoilModel = () => {
-    let fast = null
-    try { fast = JSON.parse(readFileSync(join(osHome, 'settings.json'), 'utf8')).fast_router } catch { fast = null }
-    let url = null
-    try { url = new URL(fast?.endpoint) } catch { url = null }
-    return url && url.hostname === '127.0.0.1' && fast.model ? { endpoint: url.href, model: fast.model } : null
-  }
-  const tinfoilApp = createServer((req, res) => {
-    let raw = ''
-    req.on('data', c => { raw += c })
-    req.on('end', async () => {
-      const target = tinfoilModel()
-      if (req.url !== '/api/infer' || !target || req.headers['x-wizard-grant'] !== tinfoilGrant) { res.writeHead(403).end(); return }
-      try {
-        const body = JSON.parse(raw)
-        const upstream = await fetch(target.endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ model: body.model, temperature: 0, max_tokens: body.max_tokens,
-            messages: [...(body.system ? [{ role: 'system', content: body.system }] : []), ...body.messages] }) })
-        if (!upstream.ok) { res.writeHead(upstream.status).end(); return }
-        const text = String((await upstream.json())?.choices?.[0]?.message?.content ?? '')
-        res.writeHead(200, { 'Content-Type': 'text/event-stream' })
-        res.end(`event: delta\ndata: ${JSON.stringify({ type: 'delta', text })}\n\nevent: done\ndata: ${JSON.stringify({ type: 'done', model: body.model, text })}\n\n`)
-      } catch { res.writeHead(502).end() }
-    })
-  })
-  const tinfoilPort = (await listen(tinfoilApp)).port
   const tinfoilAppRoute = { refresh: async () => {}, current: () => {
     const target = tinfoilModel()
-    return target ? { url: `http://127.0.0.1:${tinfoilPort}/api/infer`, model: target.model, key: '', account: 'tinfoil', via: 'tinfoil-app', grant: tinfoilGrant } : null
+    return target ? { url: `${upstreamOrigin}${TINFOIL_INFER}`, model: target.model, key: '', account: 'tinfoil', via: 'tinfoil-app', grant: tinfoilGrant } : null
   } }
   // An unrestricted container has a different TCP origin from main. Reusing
   // main's origin would accidentally invoke the main model-lock bridge.
@@ -375,5 +373,5 @@ export async function scene(kind, serverOptions = {}) {
     raw: (path, init = {}) => fetch(`${base}${path}`, { ...init, headers: { ...owner, Connection: 'close', ...init.headers } }),
     upload: (bytes, filename, mime) => fetch(`${base}/wizard/files/upload`, { method: 'POST', headers: { ...owner, 'Content-Type': 'application/octet-stream', 'X-Wizard-Mime': mime, 'X-Wizard-Filename': filename }, body: bytes }),
     restart: async () => { await closeServer(wizard); await start() },
-    close: async () => { await closeServer(wizard); await closeServer(upstream); await closeServer(tinfoilApp); if (containerUpstream) await closeServer(containerUpstream); if (socket.listening) await closeServer(socket); searchDb?.close(); titleDb.close(); rmSync(root, { recursive: true, force: true }) } }
+    close: async () => { await closeServer(wizard); await closeServer(upstream); if (containerUpstream) await closeServer(containerUpstream); if (socket.listening) await closeServer(socket); searchDb?.close(); titleDb.close(); rmSync(root, { recursive: true, force: true }) } }
 }
