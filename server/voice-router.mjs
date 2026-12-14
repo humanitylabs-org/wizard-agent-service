@@ -9,6 +9,7 @@
 // a short direct question. The model decides in the same call it already makes; dumpIntent() then settles the clear
 // cases from the words alone, so a model slip can never hide a question or keep a plain task visible.
 import { validTimeZone } from './wizard-os-settings.mjs'
+import { routerFetch } from './tinfoil-route.mjs'
 
 const ROUTER_SYSTEM = `You are the command router inside WizardOS, a voice-first shell.
 Classify ONE spoken utterance and reply with ONLY one compact JSON object, no prose.
@@ -237,7 +238,7 @@ export async function routeUtterance({ input, settings, router, fetchImpl = fetc
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   let content = ''
   try {
-    const upstream = await fetchImpl(router.url, {
+    const upstream = await routerFetch(router, fetchImpl)(router.url, {
       method: 'POST', signal: controller.signal, redirect: 'error',
       headers: { 'Content-Type': 'application/json', ...(router.key ? { Authorization: `Bearer ${router.key}` } : {}) },
       body: JSON.stringify({

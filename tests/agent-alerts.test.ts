@@ -10,7 +10,8 @@ import { cardMarkdown } from '../server/agent-sweep.mjs'
 
 const T0 = Date.parse('2026-11-18T09:00:00Z')
 const clock = (start = T0) => { const c = { at: start, now: () => c.at++ }; return c }
-const router = { url: 'http://127.0.0.1:9/v1/chat/completions', model: 'fixture-private', account: 'tinfoil' }
+// An agent's on-box tinfoil-proxy sidecar: a shipped attesting client (wizard-os issue 1623).
+const router = { url: 'http://agent-fixture-tinfoil:3301/v1/chat/completions', model: 'fixture-private', account: 'tinfoil' }
 const modelSaying = (urgent: boolean, calls: any[] = []) => async (_url: string, init: any) => {
   calls.push(JSON.parse(init.body))
   return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ urgent, reason: urgent ? 'Named person waiting today' : 'Routine update' }) } }] }), { status: 200 })
@@ -122,12 +123,25 @@ describe('alert rules: stages', () => {
   it('privateRouter trusts the endpoint host, never the account label', () => {
     expect(privateRouter({ url: 'https://api.openai.example/v1', account: 'tinfoil' })).toBe(false)
     expect(privateRouter({ url: 'https://api.openai.example/v1', private: true })).toBe(false)
-    expect(privateRouter({ url: 'https://inference.tinfoil.sh/v1/chat/completions' })).toBe(true)
-    expect(privateRouter({ url: 'http://inference.tinfoil.sh/v1/chat/completions' })).toBe(false)
     expect(privateRouter({ url: 'https://inference.tinfoil.sh.evil.example/v1' })).toBe(false)
     expect(privateRouter({ url: 'http://agent-hermes-tinfoil:3301/v1/chat/completions' })).toBe(true)
-    expect(privateRouter({ url: 'http://localhost:8080/v1/chat/completions' })).toBe(true)
+    expect(privateRouter({ url: 'http://wizard-tinfoil:18804/v1/chat/completions' })).toBe(true)
     expect(privateRouter({ url: 'not a url' })).toBe(false)
+  })
+
+  it('privateRouter counts only shipped attesting clients: never bare Tinfoil or a loopback port (wizard-os issue 1623)', () => {
+    // Plain TLS to Tinfoil does not check the enclave; a loopback port is attested only if someone hand-installed a proxy.
+    expect(privateRouter({ url: 'https://inference.tinfoil.sh/v1/chat/completions' })).toBe(false)
+    expect(privateRouter({ url: 'http://inference.tinfoil.sh/v1/chat/completions' })).toBe(false)
+    expect(privateRouter({ url: 'http://127.0.0.1:3301/v1/chat/completions', account: 'tinfoil' })).toBe(false)
+    expect(privateRouter({ url: 'http://localhost:8080/v1/chat/completions' })).toBe(false)
+    expect(privateRouter({ url: 'http://evil-tinfoil:3301/v1/chat/completions' })).toBe(false)
+    // The Tinfoil app's /api/infer route, built by the Service with the gateway grant (never from settings).
+    const app = { url: 'http://127.0.0.1:18804/api/infer', model: 'm', via: 'tinfoil-app', grant: 'g' }
+    expect(privateRouter(app)).toBe(true)
+    expect(privateRouter({ ...app, grant: '' })).toBe(false)
+    expect(privateRouter({ ...app, url: 'http://127.0.0.1:18804/v1/chat/completions' })).toBe(false)
+    expect(privateRouter({ url: app.url, model: 'm' })).toBe(false)
   })
 
   it('a private-derived example never appears in any request to a router that is not private', async () => {

@@ -2,7 +2,7 @@
 // show-and-tell). A fixed, stateless reader decides how a finished background run reaches the owner, instead of the agent's
 // own WIZARD_STATUS_V1 line (after a long run the agent often forgets its reply rules: the line is missing, too long,
 // or marks the wrong state). It is not an agent: no memory, no tools, one call to the box's PRIVATE fast router
-// (privateRouter: Tinfoil by host, or a model on this box) at temperature 0, with a fixed prompt and bounded facts.
+// (privateRouter: the Tinfoil app's attested /api/infer or an agent's tinfoil-proxy sidecar, wizard-os issue 1623), with a fixed prompt and bounded facts.
 //
 // Reads: run facts (agent, duration, ok / failed / killed, error text, owed background work), the status line as a
 // hint, and the last block of the final reply (at most READER_REPLY_CHARS). Never the whole thread.
@@ -12,6 +12,7 @@
 
 import { privateRouter } from './agent-alerts.mjs'
 import { normalizeStatus, parseStatusObject, stripStatus } from './thread-status.mjs'
+import { routerFetch } from './tinfoil-route.mjs'
 
 export const READER_KINDS = new Set(['needs_you', 'result', 'fyi'])
 export const READER_REPLY_CHARS = 4000
@@ -137,7 +138,7 @@ export async function readResult(facts, { router, examples = [], fetchImpl = fet
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   let content = ''
   try {
-    const upstream = await fetchImpl(router.url, {
+    const upstream = await routerFetch(router, fetchImpl)(router.url, {
       method: 'POST', signal: controller.signal, redirect: 'error',
       headers: { 'Content-Type': 'application/json', ...(router.key ? { Authorization: `Bearer ${router.key}` } : {}) },
       body: JSON.stringify({ model: router.model, temperature: 0, max_tokens: 300, messages: [

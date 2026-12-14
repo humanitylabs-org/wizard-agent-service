@@ -18,6 +18,7 @@
 import { existsSync, readFileSync, mkdirSync, statSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { createHash } from 'node:crypto'
+import { routerFetch, TINFOIL_APP_VIA } from './tinfoil-route.mjs'
 import { atomicStoreWrite } from './thread-reference.mjs'
 import { dayOf } from './daily-channel.mjs'
 
@@ -222,20 +223,22 @@ export function classifyEvent(event, rules, now = Date.now()) {
   return borderline ? { stage: 'model', decision: 'model', rule: 'borderline' } : { stage: 'rule', decision: 'sweep', rule: 'no_rule' }
 }
 
-// Hosts the owner's private data may go to, checked on the endpoint itself (never on a configurable account label):
-// Tinfoil's attested inference host, an agent's on-box Tinfoil attestation proxy, or a model on this box.
-const TINFOIL_HOSTS = new Set(['inference.tinfoil.sh'])
-const ON_BOX_TINFOIL = /^(?:agent-)?[a-z0-9][a-z0-9-]{0,80}-tinfoil$/u
-const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
+// Where the owner's private data may go (wizard-os issue 1623): only a shipped client that verifies Tinfoil's enclave
+// before sending. That is the Tinfoil app's /api/infer route (tinfoil-route.mjs, built by the Service, never from
+// settings) or an agent's own on-box tinfoil-proxy sidecar (`agent-<id>-tinfoil`, pinned image), or the Tinfoil app's own
+// box-network gateway (`wizard-tinfoil`). Bare
+// Tinfoil host (plain TLS, no enclave check) and loopback ports (attested only if someone hand-installed a
+// proxy there) no longer count. Checked on the endpoint itself, never on a configurable account label.
+const ON_BOX_TINFOIL = /^(?:agent-[a-z0-9][a-z0-9-]{0,80}-tinfoil|wizard-tinfoil)$/u
 
-/** A router the owner's private data may go to: Tinfoil (by host), or a model on this box. */
+/** A router the owner's private data may go to: the Tinfoil app's attested route, or an agent's tinfoil-proxy sidecar. */
 export function privateRouter(router) {
   if (!router?.url) return false
   try {
     const url = new URL(router.url)
-    const host = url.hostname.toLowerCase()
-    if (LOOPBACK.has(host) || ON_BOX_TINFOIL.test(host)) return url.protocol === 'http:' || url.protocol === 'https:'
-    return url.protocol === 'https:' && TINFOIL_HOSTS.has(host)
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return false
+    if (router.via === TINFOIL_APP_VIA) return url.pathname.endsWith('/api/infer') && typeof router.grant === 'string' && router.grant !== ''
+    return url.protocol === 'http:' && ON_BOX_TINFOIL.test(url.hostname.toLowerCase())
   } catch { return false }
 }
 
@@ -257,7 +260,7 @@ export async function decideWithModel(event, rules, { router, fetchImpl = fetch,
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   let content = ''
   try {
-    const upstream = await fetchImpl(router.url, {
+    const upstream = await routerFetch(router, fetchImpl)(router.url, {
       method: 'POST', signal: controller.signal, redirect: 'error',
       headers: { 'Content-Type': 'application/json', ...(router.key ? { Authorization: `Bearer ${router.key}` } : {}) },
       body: JSON.stringify({ model: router.model, temperature: 0, max_tokens: 120, messages: [{ role: 'system', content: examples ? `${RUBRIC}\n\n${examples}` : RUBRIC }, { role: 'user', content: JSON.stringify(facts) }] }),

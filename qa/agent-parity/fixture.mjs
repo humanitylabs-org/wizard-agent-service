@@ -90,10 +90,39 @@ export async function scene(kind, serverOptions = {}) {
   writeFileSync(join(root, 'subjects.json'), JSON.stringify({ subjects: ['Parity QA'] }))
   writeFileSync(join(root, 'apps.json'), JSON.stringify({ apps: [{ id:'parity-qa',name:'Synthetic Parity App',view:'/parity/',agent_binding:true }] }))
   let sequence = 0
+  // The parity Tinfoil app (wizard-os issue 1623): the fast private model is reached only through the Tinfoil app's
+  // box-only /api/infer (ai-connection/2 SSE, gateway grant). It is served by the Hermes fixture below (one more path,
+  // never recorded in `seen`); its model is the check's fake chat-completions server named by a loopback (127.0.0.1)
+  // fast_router in settings. Any other host is not this box's Tinfoil model, so there is no route.
+  const tinfoilGrant = `parity-tinfoil-${crypto.randomUUID()}`
+  const TINFOIL_INFER = '/parity-tinfoil/api/infer'
+  /** The Tinfoil app's model: the loopback fast_router in settings, read at call time, or null. */
+  const tinfoilModel = () => {
+    let fast = null
+    try { fast = JSON.parse(readFileSync(join(osHome, 'settings.json'), 'utf8')).fast_router } catch { fast = null }
+    let url = null
+    try { url = new URL(fast?.endpoint) } catch { url = null }
+    return url && url.hostname === '127.0.0.1' && fast.model ? { endpoint: url.href, model: fast.model } : null
+  }
+  const tinfoilInfer = async (req, res, raw) => {
+    const target = tinfoilModel()
+    if (!target || req.headers['x-wizard-grant'] !== tinfoilGrant) { res.writeHead(403).end(); return }
+    try {
+      const body = JSON.parse(raw)
+      const upstream = await fetch(target.endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: body.model, temperature: 0, max_tokens: body.max_tokens,
+          messages: [...(body.system ? [{ role: 'system', content: body.system }] : []), ...body.messages] }) })
+      if (!upstream.ok) { res.writeHead(upstream.status).end(); return }
+      const text = String((await upstream.json())?.choices?.[0]?.message?.content ?? '')
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      res.end(`event: delta\ndata: ${JSON.stringify({ type: 'delta', text })}\n\nevent: done\ndata: ${JSON.stringify({ type: 'done', model: body.model, text })}\n\n`)
+    } catch { res.writeHead(502).end() }
+  }
   const handler = async (req, res) => {
     const url = new URL(req.url, 'http://fixture')
     const path = url.pathname.replace(/^\/p\/parity-profile/, '')
     let raw = ''; for await (const chunk of req) raw += chunk
+    if (url.pathname === TINFOIL_INFER && req.method === 'POST') return tinfoilInfer(req, res, raw)
     const body = raw && !path.startsWith('/v1/audio/') ? JSON.parse(raw) : null
     seen.push({ path: url.pathname, method: req.method, body, headers: req.headers, localPort: req.socket.localPort ?? null })
     const json = (status, value, headers = {}) => { res.writeHead(status, { 'Content-Type': 'application/json', ...headers }); res.end(JSON.stringify(value)) }
@@ -229,6 +258,10 @@ export async function scene(kind, serverOptions = {}) {
   }
   const upstream = createServer(handler), socket = createServer(handler)
   const upstreamOrigin = `http://127.0.0.1:${(await listen(upstream)).port}`
+  const tinfoilAppRoute = { refresh: async () => {}, current: () => {
+    const target = tinfoilModel()
+    return target ? { url: `${upstreamOrigin}${TINFOIL_INFER}`, model: target.model, key: '', account: 'tinfoil', via: 'tinfoil-app', grant: tinfoilGrant } : null
+  } }
   // An unrestricted container has a different TCP origin from main. Reusing
   // main's origin would accidentally invoke the main model-lock bridge.
   const containerUpstream = kind === 'container' ? createServer(handler) : null
@@ -247,7 +280,7 @@ export async function scene(kind, serverOptions = {}) {
     }
   }
   if (supervisorParity) installSupervisorAssets(agentHome)
-  const options = { ...(supervisorParity ? { agentBridge: true, bridgeWriteSkills: false, mcpToken: mainMcpToken, agentGatewayUrl: 'http://gateway/wizard/mcp', supervisorStatePath: join(root, 'supervisor.sqlite3'), supervisorIntervalMs: 3_600_000, heavyToken } : {}), appsJsonPath:join(root,'apps.json'), upstreamOrigin, sttOrigin: upstreamOrigin, hermesHome, hermesStatePath: kind === 'main' ? join(root, 'hermes-state.db') : '', agentArtifactDir: join(root, 'artifacts'), agentArtifactRoots: [agentHome], threadSeenStatePath: join(root, 'seen.json'), threadTitleStatePath: join(root, 'titles.json'), subjectsPath: join(root, 'subjects.json'), hermesKey: 'parity-main-secret', ownerProof: owner['X-Wizard-Owner-Proof'], requireAccess: false, wizardOsHome: osHome, settingsPath: join(osHome, 'settings.json'), agentBridge: followUpParity || supervisorParity, joinedDelegation: 'off', followThrough: false, requireJoinedDelegationCapability: false,
+  const options = { ...(supervisorParity ? { agentBridge: true, bridgeWriteSkills: false, mcpToken: mainMcpToken, agentGatewayUrl: 'http://gateway/wizard/mcp', supervisorStatePath: join(root, 'supervisor.sqlite3'), supervisorIntervalMs: 3_600_000, heavyToken } : {}), appsJsonPath:join(root,'apps.json'), tinfoilAppRoute, upstreamOrigin, sttOrigin: upstreamOrigin, hermesHome, hermesStatePath: kind === 'main' ? join(root, 'hermes-state.db') : '', agentArtifactDir: join(root, 'artifacts'), agentArtifactRoots: [agentHome], threadSeenStatePath: join(root, 'seen.json'), threadTitleStatePath: join(root, 'titles.json'), subjectsPath: join(root, 'subjects.json'), hermesKey: 'parity-main-secret', ownerProof: owner['X-Wizard-Owner-Proof'], requireAccess: false, wizardOsHome: osHome, settingsPath: join(osHome, 'settings.json'), agentBridge: followUpParity || supervisorParity, joinedDelegation: 'off', followThrough: false, requireJoinedDelegationCapability: false,
     runQueueStatePath: join(root, 'queue.sqlite3'), archivedSessionReader: () => [], pendingFirstSendReader: () => [], runQueuePollIntervalMs: 0, activeSessionReader: async () => [], dispatchHealthReader: () => true,
     providerSignInReady: async () => signin.ready,
     mediaRoot: join(root, 'files'), mediaAgentRoot: '/fixture-owner-files', mediaIndexPath: join(root, 'media.json'), uploadStatePath: join(root, 'uploads.sqlite3'), uploadReserveBytes: 0,

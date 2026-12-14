@@ -44,8 +44,11 @@ After a long run the worker often forgets its reply rules, so its status line go
 wrong state. A fixed reader decides how each finished run on a linked record is filed (its switch
 `wizard/result-reader` was removed at show-and-tell; an old Look file entry is ignored). Code: `server/result-reader.mjs`.
 
-- **Model:** only the box's private fast router (`privateRouter`: Tinfoil by host, an on-box `*-tinfoil` proxy or
-  loopback), temperature 0, a fixed prompt, no memory, no tools. No private router set: never called, logged once,
+- **Model:** only the box's private fast router (`privateRouter`: a shipped client that verifies Tinfoil's enclave,
+  wizard-os issue 1623: the Tinfoil app's `/api/infer` with the gateway grant (`server/tinfoil-route.mjs`), or an
+  agent's `agent-<id>-tinfoil` proxy sidecar; bare `inference.tinfoil.sh` and loopback ports no longer count. A
+  `fast_router` that is a Tinfoil call but not one of these is replaced by the Tinfoil app's route, or by none),
+  a fixed prompt, no memory, no tools. No private router (no Tinfoil app connected): never called, logged once,
   every run filed exactly as before. It covers every agent (main, standard, private) because the model is private.
 - **Reads (bounded):** agent and its kind, duration, ok / failed / killed, error text, owed background work, the
   status line as a hint, the last 4,000 characters of the final reply, and the owner's latest 8 corrections (Not
