@@ -274,7 +274,7 @@ export async function decideWithModel(event, rules, { router, fetchImpl = fetch,
 /** The alert gate: stages, the volume guard, delivery and the two feedback taps, over one inbox store and rules file. */
 /** @param {any} options */
 export function createAlertGate(options = {}) {
-  // `cloudOn()`: the owner turned the cloud switch wizard/cloud-alert-triage on himself (issue 949, DECISIONS #118).
+  // `cloudOn()`: the owner turned the cloud switch wizard/cloud-alert-triage on himself (issue 949, DECISIONS no. 118).
   const { inbox, rules, router = () => null, cloudOn = () => false, notify = null, fetchImpl = fetch, now = Date.now, timezone = () => 'UTC', log = message => console.log(message) } = options
   const alertDay = at => dayOf(at, timezone() || 'UTC')
 

@@ -1,4 +1,4 @@
-// Cloud switches (issue 949, DECISIONS #118, wizard-os docs/APP_SWITCHES.md "Cloud switches"): a Service feature
+// Cloud switches (issue 949, DECISIONS no. 118, wizard-os docs/APP_SWITCHES.md "Cloud switches"): a Service feature
 // that sends the owner's personal data to a model outside this box (the fast router: Tinfoil today, any provider
 // tomorrow) runs only once the owner himself turned its switch on. Off by default on every box, existing ones too.
 //

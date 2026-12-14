@@ -3475,7 +3475,7 @@ function buildWizardServer(options, lifetime) {
   // Smart inbox (issue 667): the owner's `wizard/smart-inbox` switch (the shell's Inbox rule, wizard-ux issue 1883), read
   // from the Look file; WIZARD_SMART_INBOX '1' forces it on, '0' off. Off: the contract, the Sent log and the agent
   // inbox behave exactly as before.
-  // Cloud switches (issue 949, DECISIONS #118, cloud-switches.mjs): every background feature that would send personal
+  // Cloud switches (issue 949, DECISIONS no. 118, cloud-switches.mjs): every background feature that would send personal
   // data to the fast router (Tinfoil or any model off this box) asks its own switch first; only the owner's own flip
   // in his Look file turns one on. Off: no model call, the feature works as it does with no router.
   const cloudOn = createCloudSwitches({ readLook: () => pages?.read('wizard-look', 'look.json')?.text, ttlMs: options.cloudSwitchesTtlMs ?? 3000 })

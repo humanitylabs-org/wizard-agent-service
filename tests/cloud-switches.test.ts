@@ -1,4 +1,4 @@
-// Issue 949 (DECISIONS #118): the result reader, alert triage, automatic tags and the typed guess send personal data to
+// Issue 949 (DECISIONS no. 118): the result reader, alert triage, automatic tags and the typed guess send personal data to
 // the fast router (Tinfoil today) only once the owner himself turned their cloud switch on. Off: no request at all.
 import { afterEach, describe, expect, it } from 'vitest'
 import { createServer } from 'node:http'
