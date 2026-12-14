@@ -1041,6 +1041,22 @@
       "policy_exemptions": []
     },
     {
+      "id": "chat-unread-inbox-count",
+      "description": "wizard-ux issue 2895 (switch wizard/unread-inbox-count, off by default): with the switch on, the number beside Inbox and the AI Chats badge are the distinct unread Inbox chats (Chats' own unread rule; never a read, pinned-but-read, Needs you-only, snoozed or archived row), plus unread Chats alerts as before; a chat title is bold only while it is unread, so a read chat that still needs the owner keeps its orange dot without the bold. Shell only: no Agent Service change; every agent kind's rows use the same unread and needs facts.",
+      "layer": "ux",
+      "how_to_test": "In wizard-ux run node --test tests/unread-inbox-count.test.mjs (the real core/chats-ready.js and core/chats-inboxrows.js: switch off identical HTML and today's count, on the unread-chat count and bold class, read/Mark unread/snooze, and main versus host-profile, container and restricted rows), and QA_SWITCH=1 node tests/qa-inbox-unread-count.cjs (phone and desktop browser on a synthetic box).",
+      "source_refs": [
+        "wizard-ux/web/core/chats-ready.js",
+        "wizard-ux/web/core/chats-inboxrows.js",
+        "wizard-ux/web/tweaks/wizard/unread-inbox-count/tweak.css"
+      ],
+      "reference_tests": [
+        "wizard-ux/tests/unread-inbox-count.test.mjs"
+      ],
+      "fixture": null,
+      "policy_exemptions": []
+    },
+    {
       "id": "chat-attention-triage",
       "description": "wizard-ux issue 2195 (switch wizard/attention-triage, off by default and independent of wizard/smart-inbox; the box half is attention-triage above, issue 771): with the switch on, the main agent's Chats Inbox is one ranked list in the order of GET /wizard/v1/attention: the top 3 rows with their place and the box's why, one \"N more waiting\" row that opens the rest in rank order, then a Quiet feed row with GET /wizard/v1/attention/feed (one line each, newest first, tap opens the chat, no dot or badge). Rows the box doesn't rank (a waiting task, an alert, a thread it hasn't seen yet) follow the ranked ones in today's order; a thread in the feed is not also waiting; an archive or snooze leaves the drawn list at once. The shell reads the list (?seen=1 while Inbox is drawn) on every change of the threads, when the app comes to the front and every minute, and POSTs /wizard/v1/attention/presence with the chat open in front and typing / talking moments. The attention vote chip shows with this switch too (Moved to the feed / Moved to your top 3). Routed agents' lists (host-profile, container, restricted) are not ranked (the box ranks the main agent's threads): they draw as today. Off, or the box answers 404: no request and today's Inbox.",
       "layer": "ux",
