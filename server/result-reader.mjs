@@ -2,7 +2,7 @@
 // show-and-tell). A fixed, stateless reader decides how a finished background run reaches the owner, instead of the agent's
 // own WIZARD_STATUS_V1 line (after a long run the agent often forgets its reply rules: the line is missing, too long,
 // or marks the wrong state). It is not an agent: no memory, no tools, one call to the box's PRIVATE fast router
-// (privateRouter: Tinfoil by host, or a model on this box) at temperature 0, with a fixed prompt and bounded facts.
+// (privateRouter: the Tinfoil app's attested /api/infer or an agent's tinfoil-proxy sidecar, wizard-os issue 1623), with a fixed prompt and bounded facts.
 //
 // Reads: run facts (agent, duration, ok / failed / killed, error text, owed background work), the status line as a
 // hint, and the last block of the final reply (at most READER_REPLY_CHARS). Never the whole thread.
