@@ -89,7 +89,9 @@ const validators = {
   unpinnedChats: v => Array.isArray(v) && v.length <= 300 && v.every(s => typeof s === 'string' && /^[A-Za-z0-9._:-]{1,180}$/.test(s)) && new Set(v).size === v.length,
 }
 const isPlainObject = v => !!v && typeof v === 'object' && !Array.isArray(v)
-const ONBOARDING_STEPS = ['welcome', 'importer', 'phone', 'messenger', 'finish', 'done']
+const ONBOARDING_STEPS = ['welcome', 'importer', 'phone', 'messenger', 'feedback', 'finish', 'done']
+// The steps with an outcome (done/skipped). feedback: the shell's switch wizard/onboarding-feedback (wizard-ux#2920).
+const ONBOARDING_STEP_IDS = ['importer', 'phone', 'messenger', 'feedback']
 const ONBOARDING_LINE = /^[a-z0-9][a-z0-9:._-]{0,47}(?![\s\S])/u
 function validChatOnboarding(v) {
   if (!isPlainObject(v) || Object.keys(v).some(k => !['chat', 'startedAt', 'host', 'at', 'paused', 'steps', 'log', 'tips', 'nudgeAt', 'nudged', 'doneAt'].includes(k))) return false
@@ -100,7 +102,7 @@ function validChatOnboarding(v) {
   if (Object.hasOwn(v, 'tips') && !['yes', 'no'].includes(v.tips)) return false
   if (Object.hasOwn(v, 'host') && !['mac', 'linux'].includes(v.host)) return false
   for (const k of ['nudgeAt', 'doneAt']) if (Object.hasOwn(v, k) && !iso(v[k])) return false
-  if (Object.hasOwn(v, 'steps') && !(isPlainObject(v.steps) && Object.entries(v.steps).every(([k, s]) => ['importer', 'phone', 'messenger'].includes(k) && ['done', 'skipped'].includes(s)))) return false
+  if (Object.hasOwn(v, 'steps') && !(isPlainObject(v.steps) && Object.entries(v.steps).every(([k, s]) => ONBOARDING_STEP_IDS.includes(k) && ['done', 'skipped'].includes(s)))) return false
   if (Object.hasOwn(v, 'log') && !(Array.isArray(v.log) && v.log.length <= 80 && v.log.every(x => typeof x === 'string' && ONBOARDING_LINE.test(x)))) return false
   return true
 }
@@ -169,8 +171,7 @@ export function mergeChatOnboarding(stored, next) {
   out.log = lines.map((l, i) => [l, i]).sort((a, b) => LINE_TIME(a[0]) - LINE_TIME(b[0]) || a[1] - b[1]).map(([l]) => l).slice(-80)
   if (stored.nudged === true) out.nudged = true
   if (stored.doneAt && !out.doneAt) out.doneAt = stored.doneAt
-  const STEP_IDS = ['importer', 'phone', 'messenger']
-  if (STEP_IDS.includes(out.at) && steps[out.at] && STEP_IDS.includes(stored.at) && !steps[stored.at]) out.at = stored.at
+  if (ONBOARDING_STEP_IDS.includes(out.at) && steps[out.at] && ONBOARDING_STEP_IDS.includes(stored.at) && !steps[stored.at]) out.at = stored.at
   return out
 }
 

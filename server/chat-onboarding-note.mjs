@@ -7,8 +7,11 @@
 // are done or left for later, and that the owner can tap "Continue setup" (or say "finish setup") to go on.
 // Only in the onboarding chat, and only while the flow is unfinished. Context only: the agent never drives the flow.
 
-const STEP_NAMES = Object.freeze({ importer: 'Importer (bring chats from ChatGPT/Claude)', phone: 'Phone (put the Wizard on your phone with the companion app)', messenger: 'Messages (connect WhatsApp, Telegram, Slack... in one inbox)' })
-const STEPS = Object.keys(STEP_NAMES)
+const STEP_NAMES = Object.freeze({ importer: 'Importer (bring chats from ChatGPT/Claude)', phone: 'Phone (put the Wizard on your phone with the companion app)', messenger: 'Messages (connect WhatsApp, Telegram, Slack... in one inbox)', feedback: 'Feedback (tell the team what is broken or what you want)' })
+// Feedback is a fourth step only on boxes whose shell has it switched on (wizard-ux#2920, wizard/onboarding-feedback):
+// the note names it once the flow has shown it (its line in the log, its outcome, or it is the current step).
+const hasFeedback = o => o.at === 'feedback' || !!o.steps?.feedback || (Array.isArray(o.log) && o.log.some((e) => typeof e === 'string' && /^(bot:feedback|me:feedback\.)/.test(e)))
+const stepsOf = o => Object.keys(STEP_NAMES).filter((k) => k !== 'feedback' || hasFeedback(o))
 
 const leftLater = (o, k) => Array.isArray(o.log) && o.log.some((e) => typeof e === 'string' && e.startsWith(`me:${k}.later`))
 
@@ -19,6 +22,7 @@ export function chatOnboardingNote(onboarding, sessionId) {
   if (o.at === 'done' || !Array.isArray(o.log) || !o.log.length) return ''
   const steps = o.steps && typeof o.steps === 'object' ? o.steps : {}
   const status = (k) => steps[k] === 'done' ? 'done' : steps[k] === 'skipped' ? 'skipped' : o.at === k && !o.paused ? 'current' : leftLater(o, k) ? 'left for later' : 'not started'
+  const STEPS = stepsOf(o)
   const list = STEPS.map((k, i) => `${i + 1}. ${STEP_NAMES[k]}: ${status(k)}`).join('; ')
   const where = o.paused ? 'paused (the owner chose to chat first)' : o.at === 'welcome' ? 'at the welcome' : o.at === 'finish' ? 'at the last question (daily tips for five days: yes or no)' : `on step ${STEPS.indexOf(o.at) + 1}`
   return [

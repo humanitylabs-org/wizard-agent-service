@@ -914,6 +914,18 @@ export const serverChecks = {
     await s.request('/api/sessions', post({ id: elsewhere }))
     await admit(s, { session_id: elsewhere, input: 'Synthetic other chat' })
     assert.ok(!sent(s).instructions.includes('Onboarding: this chat'), `${s.kind}: other chats get no onboarding note`)
+    // The Feedback step (wizard-ux#2920, the shell's switch wizard/onboarding-feedback): stored and read back, two
+    // devices from one read never lose a finished Feedback, and the onboarding chat's run note names it as step 4.
+    const fbChat = `${chat}_fb`
+    await s.request('/api/sessions', post({ id: fbChat }))
+    const atFeedback = { chat: fbChat, startedAt: '2026-12-11T02:00:00Z', host: 'mac', at: 'feedback', paused: false, steps: {}, log: ['bot:welcome:a', 'me:welcome.start:b', 'bot:messenger:c', 'me:messenger.next:d', 'bot:feedback:d'] }
+    assert.equal((await (await put({ chatOnboarding: atFeedback })).json()).chatOnboarding.at, 'feedback', `${s.kind}: the Feedback step is stored`)
+    assert.equal((await read()).chatOnboarding.at, 'feedback', `${s.kind}: and read back`)
+    assert.equal((await put({ chatOnboarding: { ...atFeedback, at: 'finish', steps: { feedback: 'done' }, log: [...atFeedback.log, 'bot:finish:e'] } })).status, 200)
+    const stale = await (await put({ chatOnboarding: atFeedback })).json()
+    assert.equal(stale.chatOnboarding.steps.feedback, 'done', `${s.kind}: a stale device's write keeps the finished Feedback`)
+    await admit(s, { session_id: fbChat, input: 'Synthetic question at the Feedback step' })
+    assert.ok(sent(s).instructions.includes('4. Feedback (tell the team what is broken or what you want): done'), `${s.kind}: the run note names Feedback as step 4`)
   },
   'head-row-owner-write-parity': async s => {
     if (s.kind === 'main') {

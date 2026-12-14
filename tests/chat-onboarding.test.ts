@@ -98,5 +98,35 @@ describe('chat onboarding run note', () => {
     expect(chatOnboardingNote(st, 'wizard_other')).toBe('')
     expect(chatOnboardingNote({ ...st, at: 'done' }, STATE.chat)).toBe('')
     expect(chatOnboardingNote(undefined, STATE.chat)).toBe('')
+    expect(note).not.toContain('Feedback')
+  })
+  it('names the Feedback step (wizard-ux#2920) once the flow has shown it', async () => {
+    const { chatOnboardingNote } = await import('../server/chat-onboarding-note.mjs')
+    const st = { ...STATE, log: ['bot:welcome:a', 'me:welcome.start:b', 'bot:importer:b', 'bot:phone:c', 'bot:messenger:d', 'me:messenger.next:e', 'bot:feedback:e'], at: 'feedback', steps: { messenger: 'done' } }
+    const note = chatOnboardingNote(st, STATE.chat)
+    expect(note).toContain('Setup is on step 4.')
+    expect(note).toContain('4. Feedback (tell the team what is broken or what you want): current')
+    expect(chatOnboardingNote({ ...st, at: 'finish', steps: { feedback: 'done' } }, STATE.chat)).toContain('4. Feedback (tell the team what is broken or what you want): done')
+  })
+})
+
+describe('chat onboarding Feedback step (wizard-ux#2920)', () => {
+  it('accepts at feedback and a feedback outcome, still refuses unknown steps', () => {
+    const st = { ...STATE, at: 'feedback', steps: { importer: 'done', feedback: 'done' }, log: ['bot:feedback:a', 'me:feedback.next:b'] }
+    expect(validateUiPreferences({ chatOnboarding: st })).toEqual({ chatOnboarding: st })
+    expect(validateUiPreferences({ chatOnboarding: { ...STATE, steps: { feedback: 'skipped' } } })).toBeTruthy()
+    expect(() => validateUiPreferences({ chatOnboarding: { ...STATE, steps: { feedback: 'maybe' } } })).toThrow('invalid_preferences')
+    expect(() => validateUiPreferences({ chatOnboarding: { ...STATE, at: 'feedbackx' } })).toThrow('invalid_preferences')
+  })
+  it('merges two devices: a device still waiting on Feedback that the other finished keeps the stored step', async () => {
+    const { mergeChatOnboarding } = await import('../server/ui-preferences.mjs')
+    const stored = { ...STATE, at: 'finish', steps: { feedback: 'done' }, log: ['bot:feedback:a', 'bot:finish:c'] }
+    const stale = { ...STATE, at: 'feedback', steps: {}, log: ['bot:feedback:a'] }
+    const out = mergeChatOnboarding(stored, stale)
+    expect(out.steps.feedback).toBe('done')
+    const back = mergeChatOnboarding({ ...STATE, at: 'feedback', steps: {}, log: [] }, { ...STATE, at: 'feedback', steps: { feedback: 'done' }, log: [] })
+    expect(back.steps.feedback).toBe('done')
+    const moved = mergeChatOnboarding({ ...STATE, at: 'messenger', steps: {}, log: [] }, { ...STATE, at: 'feedback', steps: { feedback: 'done' }, log: [] })
+    expect(moved.at).toBe('messenger')
   })
 })
