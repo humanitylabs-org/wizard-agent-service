@@ -40,7 +40,7 @@ const featureScenes = {
   'chat-after-reset-list': kind => scene(kind, { canonicalSessionListing: true, canonicalSessionCacheMs: 0 }),
   'chats-channels': kind => scene(kind, { channelStore: true, channelDaily: false, channelFirstPosts: false, canonicalSessionListing: true, canonicalSessionCacheMs: 0, fixtureSearchIndex: true }),
   'chats-read-marks': kind => scene(kind, { channelStore: true, channelReadSync: true }),
-  'chats-auto-tags': kind => scene(kind, ({ root }) => ({ pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false, channelDaily: false, canonicalSessionListing: true, canonicalSessionCacheMs: 0, autoTagsPassMs: 0 })),
+  'chats-auto-tags': kind => scene(kind, ({ root }) => ({ pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false, channelDaily: false, canonicalSessionListing: true, canonicalSessionCacheMs: 0, autoTagsPassMs: 0, cloudSwitchesTtlMs: 0 })),
   'chats-tags': kind => scene(kind, ({ root }) => ({ pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false, channelDaily: false, canonicalSessionListing: true, canonicalSessionCacheMs: 0, fixtureSearchIndex: true, agentInboxStatePath: join(root, 'agent-inbox.json') })),
   'agent-inbox': kind => scene(kind, ({ root }) => ({ agentInboxStatePath: join(root, 'agent-inbox.json') })),
   // Issue 928: the agent's thread search finds a chat the owner sent to the inbox (Hermes hidden, not in its listing).
@@ -117,7 +117,7 @@ const featureScenes = {
   'private-routing-edges': kind => scene(kind, ({ root }) => ({ agentInboxStatePath: join(root, 'agent-inbox.json'), channelStore: true, channelDaily: true, dailyTimezone: 'UTC',
     schedulerStatePath: join(root, 'schedules.sqlite3'), schedulerTimezone: 'UTC', schedulerEnabled: false, fixtureUniqueTitles: true,
     alertNotifier: { available: () => true, send: async note => { privateEdgeNotes.push(note) } } })),
-  'sent-log': kind => scene(kind, ({ root }) => ({ agentInboxStatePath: join(root, 'agent-inbox.json'), agentInboxNow: () => sentClock.at ?? Date.now() })),
+  'sent-log': kind => scene(kind, ({ root }) => ({ agentInboxStatePath: join(root, 'agent-inbox.json'), agentInboxNow: () => sentClock.at ?? Date.now(), pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false, cloudSwitchesTtlMs: 0 })),
   'agent-alerts': kind => scene(kind, ({ root }) => ({ agentInboxStatePath: join(root, 'agent-inbox.json'), channelStore: true, channelDaily: true, dailyTimezone: 'UTC', schedulerStatePath: join(root, 'schedules.sqlite3'), schedulerTimezone: 'UTC', schedulerEnabled: false, pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false, cloudSwitchesTtlMs: 0 })),
   'agent-sweep': kind => scene(kind, ({ root }) => ({ agentInboxStatePath: join(root, 'agent-inbox.json'), channelStore: true, channelDaily: true, dailyTimezone: 'UTC', schedulerStatePath: join(root, 'schedules.sqlite3'), schedulerTimezone: 'UTC', schedulerEnabled: false })),
   'app-wake-events': kind => scene(kind, { fixtureUniqueTitles: true, appWakeMergeMs: 2000, agentBridge: true, bridgeWriteSkills: false, mcpToken: 'parity-main-gateway', agentGatewayUrl: 'http://gateway/wizard/mcp', bridgeWatchMs: 0 }),
