@@ -233,15 +233,23 @@ export async function scene(kind, serverOptions = {}) {
   // box-only /api/infer (ai-connection/2 SSE, gateway grant). Its model here is the check's fake chat-completions server
   // named by a loopback (127.0.0.1) fast_router in settings; any other host is not this box's Tinfoil model, so no route.
   const tinfoilGrant = `parity-tinfoil-${crypto.randomUUID()}`
+  /** The Tinfoil app's model: the loopback fast_router in settings, read at call time, or null. */
+  const tinfoilModel = () => {
+    let fast = null
+    try { fast = JSON.parse(readFileSync(join(osHome, 'settings.json'), 'utf8')).fast_router } catch { fast = null }
+    let url = null
+    try { url = new URL(fast?.endpoint) } catch { url = null }
+    return url && url.hostname === '127.0.0.1' && fast.model ? { endpoint: url.href, model: fast.model } : null
+  }
   const tinfoilApp = createServer((req, res) => {
     let raw = ''
     req.on('data', c => { raw += c })
     req.on('end', async () => {
-      const port = /^\/model\/(\d+)\/api\/infer$/u.exec(req.url || '')?.[1]
-      if (!port || req.headers['x-wizard-grant'] !== tinfoilGrant) { res.writeHead(403).end(); return }
+      const target = tinfoilModel()
+      if (req.url !== '/api/infer' || !target || req.headers['x-wizard-grant'] !== tinfoilGrant) { res.writeHead(403).end(); return }
       try {
         const body = JSON.parse(raw)
-        const upstream = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        const upstream = await fetch(target.endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ model: body.model, temperature: 0, max_tokens: body.max_tokens,
             messages: [...(body.system ? [{ role: 'system', content: body.system }] : []), ...body.messages] }) })
         if (!upstream.ok) { res.writeHead(upstream.status).end(); return }
@@ -253,12 +261,8 @@ export async function scene(kind, serverOptions = {}) {
   })
   const tinfoilPort = (await listen(tinfoilApp)).port
   const tinfoilAppRoute = { refresh: async () => {}, current: () => {
-    let fast = null
-    try { fast = JSON.parse(readFileSync(join(osHome, 'settings.json'), 'utf8')).fast_router } catch { fast = null }
-    let url = null
-    try { url = new URL(fast?.endpoint) } catch { url = null }
-    if (!url || url.hostname !== '127.0.0.1' || !fast.model) return null
-    return { url: `http://127.0.0.1:${tinfoilPort}/model/${url.port}/api/infer`, model: fast.model, key: '', account: 'tinfoil', via: 'tinfoil-app', grant: tinfoilGrant }
+    const target = tinfoilModel()
+    return target ? { url: `http://127.0.0.1:${tinfoilPort}/api/infer`, model: target.model, key: '', account: 'tinfoil', via: 'tinfoil-app', grant: tinfoilGrant } : null
   } }
   // An unrestricted container has a different TCP origin from main. Reusing
   // main's origin would accidentally invoke the main model-lock bridge.
