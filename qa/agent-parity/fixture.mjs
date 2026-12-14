@@ -229,6 +229,37 @@ export async function scene(kind, serverOptions = {}) {
   }
   const upstream = createServer(handler), socket = createServer(handler)
   const upstreamOrigin = `http://127.0.0.1:${(await listen(upstream)).port}`
+  // The parity Tinfoil app (wizard-os issue 1623): the fast private model is reached only through the Tinfoil app's
+  // box-only /api/infer (ai-connection/2 SSE, gateway grant). Its model here is the check's fake chat-completions server
+  // named by a loopback (127.0.0.1) fast_router in settings; any other host is not this box's Tinfoil model, so no route.
+  const tinfoilGrant = `parity-tinfoil-${crypto.randomUUID()}`
+  const tinfoilApp = createServer((req, res) => {
+    let raw = ''
+    req.on('data', c => { raw += c })
+    req.on('end', async () => {
+      const port = /^\/model\/(\d+)\/api\/infer$/u.exec(req.url || '')?.[1]
+      if (!port || req.headers['x-wizard-grant'] !== tinfoilGrant) { res.writeHead(403).end(); return }
+      try {
+        const body = JSON.parse(raw)
+        const upstream = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model: body.model, temperature: 0, max_tokens: body.max_tokens,
+            messages: [...(body.system ? [{ role: 'system', content: body.system }] : []), ...body.messages] }) })
+        if (!upstream.ok) { res.writeHead(upstream.status).end(); return }
+        const text = String((await upstream.json())?.choices?.[0]?.message?.content ?? '')
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+        res.end(`event: delta\ndata: ${JSON.stringify({ type: 'delta', text })}\n\nevent: done\ndata: ${JSON.stringify({ type: 'done', model: body.model, text })}\n\n`)
+      } catch { res.writeHead(502).end() }
+    })
+  })
+  const tinfoilPort = (await listen(tinfoilApp)).port
+  const tinfoilAppRoute = { refresh: async () => {}, current: () => {
+    let fast = null
+    try { fast = JSON.parse(readFileSync(join(osHome, 'settings.json'), 'utf8')).fast_router } catch { fast = null }
+    let url = null
+    try { url = new URL(fast?.endpoint) } catch { url = null }
+    if (!url || url.hostname !== '127.0.0.1' || !fast.model) return null
+    return { url: `http://127.0.0.1:${tinfoilPort}/model/${url.port}/api/infer`, model: fast.model, key: '', account: 'tinfoil', via: 'tinfoil-app', grant: tinfoilGrant }
+  } }
   // An unrestricted container has a different TCP origin from main. Reusing
   // main's origin would accidentally invoke the main model-lock bridge.
   const containerUpstream = kind === 'container' ? createServer(handler) : null
@@ -247,7 +278,7 @@ export async function scene(kind, serverOptions = {}) {
     }
   }
   if (supervisorParity) installSupervisorAssets(agentHome)
-  const options = { ...(supervisorParity ? { agentBridge: true, bridgeWriteSkills: false, mcpToken: mainMcpToken, agentGatewayUrl: 'http://gateway/wizard/mcp', supervisorStatePath: join(root, 'supervisor.sqlite3'), supervisorIntervalMs: 3_600_000, heavyToken } : {}), appsJsonPath:join(root,'apps.json'), upstreamOrigin, sttOrigin: upstreamOrigin, hermesHome, hermesStatePath: kind === 'main' ? join(root, 'hermes-state.db') : '', agentArtifactDir: join(root, 'artifacts'), agentArtifactRoots: [agentHome], threadSeenStatePath: join(root, 'seen.json'), threadTitleStatePath: join(root, 'titles.json'), subjectsPath: join(root, 'subjects.json'), hermesKey: 'parity-main-secret', ownerProof: owner['X-Wizard-Owner-Proof'], requireAccess: false, wizardOsHome: osHome, settingsPath: join(osHome, 'settings.json'), agentBridge: followUpParity || supervisorParity, joinedDelegation: 'off', followThrough: false, requireJoinedDelegationCapability: false,
+  const options = { ...(supervisorParity ? { agentBridge: true, bridgeWriteSkills: false, mcpToken: mainMcpToken, agentGatewayUrl: 'http://gateway/wizard/mcp', supervisorStatePath: join(root, 'supervisor.sqlite3'), supervisorIntervalMs: 3_600_000, heavyToken } : {}), appsJsonPath:join(root,'apps.json'), tinfoilAppRoute, upstreamOrigin, sttOrigin: upstreamOrigin, hermesHome, hermesStatePath: kind === 'main' ? join(root, 'hermes-state.db') : '', agentArtifactDir: join(root, 'artifacts'), agentArtifactRoots: [agentHome], threadSeenStatePath: join(root, 'seen.json'), threadTitleStatePath: join(root, 'titles.json'), subjectsPath: join(root, 'subjects.json'), hermesKey: 'parity-main-secret', ownerProof: owner['X-Wizard-Owner-Proof'], requireAccess: false, wizardOsHome: osHome, settingsPath: join(osHome, 'settings.json'), agentBridge: followUpParity || supervisorParity, joinedDelegation: 'off', followThrough: false, requireJoinedDelegationCapability: false,
     runQueueStatePath: join(root, 'queue.sqlite3'), archivedSessionReader: () => [], pendingFirstSendReader: () => [], runQueuePollIntervalMs: 0, activeSessionReader: async () => [], dispatchHealthReader: () => true,
     providerSignInReady: async () => signin.ready,
     mediaRoot: join(root, 'files'), mediaAgentRoot: '/fixture-owner-files', mediaIndexPath: join(root, 'media.json'), uploadStatePath: join(root, 'uploads.sqlite3'), uploadReserveBytes: 0,
@@ -340,5 +371,5 @@ export async function scene(kind, serverOptions = {}) {
     raw: (path, init = {}) => fetch(`${base}${path}`, { ...init, headers: { ...owner, Connection: 'close', ...init.headers } }),
     upload: (bytes, filename, mime) => fetch(`${base}/wizard/files/upload`, { method: 'POST', headers: { ...owner, 'Content-Type': 'application/octet-stream', 'X-Wizard-Mime': mime, 'X-Wizard-Filename': filename }, body: bytes }),
     restart: async () => { await closeServer(wizard); await start() },
-    close: async () => { await closeServer(wizard); await closeServer(upstream); if (containerUpstream) await closeServer(containerUpstream); if (socket.listening) await closeServer(socket); searchDb?.close(); titleDb.close(); rmSync(root, { recursive: true, force: true }) } }
+    close: async () => { await closeServer(wizard); await closeServer(upstream); await closeServer(tinfoilApp); if (containerUpstream) await closeServer(containerUpstream); if (socket.listening) await closeServer(socket); searchDb?.close(); titleDb.close(); rmSync(root, { recursive: true, force: true }) } }
 }

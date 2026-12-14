@@ -14,6 +14,7 @@ import { CHAT_KINDS } from './channel-store.mjs'
 import { parseStatus } from './thread-status.mjs'
 import { DatabaseSync } from 'node:sqlite'
 import { existsSync } from 'node:fs'
+import { routerFetch } from './tinfoil-route.mjs'
 
 export const REPORT_KINDS = ['question', 'lookup', 'evaluation', 'digest', 'report']
 export const REMINDER_KINDS = ['reminder', 'todo']
@@ -171,7 +172,7 @@ export async function decideTagsWithModel(chat, candidates, { router, fetchImpl 
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   let content = ''
   try {
-    const upstream = await fetchImpl(router.url, {
+    const upstream = await routerFetch(router, fetchImpl)(router.url, {
       method: 'POST', signal: controller.signal, redirect: 'error',
       headers: { 'Content-Type': 'application/json', ...(router.key ? { Authorization: ['Bearer', router.key].join(' ') } : {}) },
       body: JSON.stringify({ model: router.model, temperature: 0, max_tokens: 160, messages: [{ role: 'system', content: system }, { role: 'user', content: JSON.stringify(facts) }] }),

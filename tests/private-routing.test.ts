@@ -51,8 +51,15 @@ async function box({ lookOff = false, privateDefault = true, routerHost = 'loopb
     req.on('end', () => {
       calls.private += 1
       const body = JSON.parse(b)
-      prompts.push(body.messages[0].content)
-      json(res, { choices: [{ message: { content: JSON.stringify({ ...reply, personal: PERSONAL.test(body.messages[1].content) }) } }] })
+      // The private router is the Tinfoil app's /api/infer (wizard-os issue 1623): its instruction is `system`, or the
+      // leading user turns when it is longer than the app's system cap; the owner's words are the last turn.
+      const infer = String(req.url).endsWith('/api/infer')
+      const said = infer ? body.messages.at(-1).content : body.messages[1].content
+      prompts.push(infer ? body.system ?? body.messages.slice(0, -1).map((m: any) => m.content).join('') : body.messages[0].content)
+      const content = JSON.stringify({ ...reply, personal: PERSONAL.test(said) })
+      if (!infer) { json(res, { choices: [{ message: { content } }] }); return }
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      res.end(`event: done\ndata: ${JSON.stringify({ type: 'done', model: body.model, text: content })}\n\n`)
     })
   })
   servers.push(router)
@@ -79,6 +86,9 @@ async function box({ lookOff = false, privateDefault = true, routerHost = 'loopb
   const svc = createWizardServer({
     upstreamOrigin: `http://127.0.0.1:${mainAddress.port}`, hermesKey: 'fixture-key', requireAccess: false, agentBridge: false,
     appsJsonPath: join(dir, 'apps.json'), settingsPath: join(dir, 'settings.json'), wizardOsHome: dir, fetchImpl,
+    // The box's Tinfoil app (its attested /api/infer) is the private router; a public or no router: no Tinfoil app.
+    tinfoilAppRoute: { refresh: async () => {}, current: () => routerHost === 'loopback'
+      ? { url: `http://127.0.0.1:${routerAddress.port}/api/infer`, model: 'fixture-router', key: '', account: 'tinfoil', via: 'tinfoil-app', grant: 'fixture-grant' } : null },
     agentRuntime: { apply: async () => ({ ok: true }), start: async () => ({ ok: true }), stop: async () => ({ ok: true }) },
     schedulerStatePath: join(dir, 'schedules.sqlite'), schedulerIntervalMs: 3_600_000, followThrough: false, agentBasePort: 47990, runQueue: false,
     agentInboxStatePath: join(dir, 'state', 'agent-inbox.json'),

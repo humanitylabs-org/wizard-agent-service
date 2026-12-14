@@ -78,6 +78,7 @@ import { SentLog } from './sent-log.mjs'
 import { isSweepPhrase, isScheduledSweep, withCardRow, WAITING_CAP, DONE_CAP } from './agent-sweep.mjs'
 import { createCatchUp, startsCatchUp } from './catch-up.mjs'
 import { AlertRulesFile, createAlertGate, privateRouter } from './agent-alerts.mjs'
+import { createTinfoilAppRoute, tinfoilCall } from './tinfoil-route.mjs'
 import { createWorkspaceStore } from './workspaces.mjs'
 import { createChangeFeed, fileSignature, parseChangesQuery, sqliteSignature } from './changes.mjs'
 import { replyRules, routeUtterance, dumpTitle, deadlineFrom } from './voice-router.mjs'
@@ -3388,6 +3389,24 @@ function buildWizardServer(options, lifetime) {
   // kernel in its system prompt (settings agent.adapter = 'hermes-plugin'), only the apps that changed since the
   // thread started.
   const bridgeOsHome = options.wizardOsHome ? resolve(String(options.wizardOsHome)) : (appsJsonPath ? dirname(appsJsonPath) : '')
+  // wizard-os issue 1623: Tinfoil only through a shipped attesting client. The Tinfoil app's /api/infer (official SDK,
+  // enclave checked before every request) reached with the gateway's grant key, as AI Look up does (tinfoil-route.mjs).
+  const tinfoilGrants = createGatewayGrants({ osHome: bridgeOsHome })
+  const tinfoilApp = options.tinfoilAppRoute ?? createTinfoilAppRoute({ appsJsonPath, grant: appId => tinfoilGrants.key(appId),
+    fetchImpl: rawFetchImpl, address: options.aiConnectionAddress || (options.appsMcpAddress === 'internal' ? 'internal' : 'local') })
+  // The fast router as configured (settings fast_router, else WIZARD_ROUTER_URL), except that a Tinfoil call that is not
+  // an attesting client (bare inference.tinfoil.sh, a loopback tinfoil-proxy port) goes to the Tinfoil app instead,
+  // or nowhere when it is not connected: never unverified.
+  const fastRouterNow = (settings = null) => {
+    let fast = null
+    try { fast = resolveFastRouter(settings ?? readSettings(settingsPath).settings, router) } catch { fast = null }
+    return fast && tinfoilCall(fast) && !privateRouter(fast) ? tinfoilApp.current() : fast
+  }
+  /** The fast PRIVATE model: the configured router when it is an attesting client, else the Tinfoil app's, else null. */
+  const privateFastNow = (settings = null) => {
+    const fast = fastRouterNow(settings)
+    return fast && privateRouter(fast) ? fast : tinfoilApp.current()
+  }
   let workspaceStore = null
   // The agent registry (below) decides which apps each agent may use on the gateway (#58).
   let gatewayAgents = null
@@ -3809,7 +3828,7 @@ function buildWizardServer(options, lifetime) {
       return row ? `${row.n}:${row.newest ?? ''}:${row.live ?? ''}` : ''
     },
     // Only a PRIVATE fast router ever sees a chat (the Alert rules rule, issue 552); none: ambiguous chats wait.
-    router: () => { try { const fast = resolveFastRouter(readSettings(settingsPath).settings, router); return fast && privateRouter(fast) ? fast : null } catch { return null } },
+    router: () => privateFastNow(),
     fetchImpl: options.autoTagsFetch ?? fetch, defer: true,
   })
   // The nightly pass and the one-time 30-day backfill (issue 702), main agent only (its state.db is the Service's to
@@ -4603,7 +4622,7 @@ function buildWizardServer(options, lifetime) {
   let alertNotifier
   const alertGate = createAlertGate({
     inbox: agentInbox, rules: alertRules, now: options.agentInboxNow ?? Date.now, timezone: () => dailyTimeZone(),
-    router: () => { try { return resolveFastRouter(readSettings(settingsPath).settings, router) } catch { return null } },
+    router: () => privateFastNow(),
     fetchImpl: options.alertFetch ?? fetch,
     // Issue 631: a private agent's alert is sent content-free.
     notify: quietPushes(options.alertNotifier ?? {
@@ -4623,7 +4642,7 @@ function buildWizardServer(options, lifetime) {
     return readerExamplesFrom({ alertExamples: rules?.examples, routeExamples: agentInbox.routeExamples(8), votes: agentInbox.attentionVotes() })
   }
   const resultReader = createResultReader({
-    router: () => { try { return resolveFastRouter(readSettings(settingsPath).settings, router) } catch { return null } },
+    router: () => privateFastNow(),
     examples: readerExamples, fetchImpl: options.resultReaderFetch ?? fetch, timeoutMs: options.resultReaderTimeoutMs,
   })
   const inboxContinues = (id, sessionId, runId) => heavyStatus(id, sessionId, { state: 'done', ask: 'probe' })?.state !== 'done'
@@ -4931,9 +4950,8 @@ function buildWizardServer(options, lifetime) {
   // log measures is exactly what would act. `cmd` is the dump to start when the guess is a background task.
   const guessTyped = async (text, { timeoutMs = 15_000, timezone = '' } = {}) => {
     const { settings } = readSettings(settingsPath)
-    let fast = null
-    try { fast = resolveFastRouter(settings, router) } catch { fast = null }
-    const usable = fast && privateRouter(fast) ? fast : null
+    const fast = fastRouterNow(settings)
+    const usable = privateFastNow(settings)
     const words = replyRules(text)
     try {
       const routed = await routeUtterance({ input: { text, ...(timezone ? { timezone } : {}) }, settings, router: usable, fetchImpl, dump: true,
@@ -9449,7 +9467,7 @@ function buildWizardServer(options, lifetime) {
         sendJson(response, 200, bootstrapPayload({
           settings: publicSettings, settingsSource: source,
           capabilities: {
-            voice: await sttAvailable(), router: Boolean(resolveFastRouter(settings, router)), files: Boolean(inboxToken || mediaFiles),
+            voice: await sttAvailable(), router: Boolean(fastRouterNow(settings)), files: Boolean(inboxToken || mediaFiles),
             resumable_uploads: Boolean(uploads), upload_destinations: Boolean(uploads && userFiles),
             approvals: true, steer: true, joined_delegation: joinedDelegation !== 'off' && contract.join, markdown: contract.markdown,
             // Archive now holds for everyone (wizard-ux#2063): a run finishing with a visible reply no longer
@@ -9814,7 +9832,8 @@ function buildWizardServer(options, lifetime) {
       }
       if ((url.pathname === '/wizard/v1/route' || (uxApi && url.pathname === `${uxPrefix}api/route`)) && request.method === 'POST') {
         if (requireAccess && !await accessVerified(request, accessVerifier)) { sendJson(response, 403, { error: 'access_required' }); return }
-        const fast = resolveFastRouter(readSettings(settingsPath).settings, router)
+        const fast = fastRouterNow()
+        const privateFast = privateFastNow()
         // Sent log (issue 607): with the agent inbox switch on, every owner capture gets its row first, also when no
         // router is configured. Switch off: exactly today's route.
         const sentOn = agentInboxOn() && ownerLike(principalOf(request)) && !skinOriginRefused(request)
@@ -9880,11 +9899,11 @@ function buildWizardServer(options, lifetime) {
           if (!said) { sendJson(response, 400, { error: 'invalid_request', ...sentId }); return }
           const named = nameRule(said, privateRoute.names)
           const thread = privateRoutingThread(input)
-          const modelOk = Boolean(fast) && privateRouter(fast)
+          const modelOk = Boolean(privateFast)
           let routed = null, error = ''
           if (!named && modelOk) {
             try {
-              routed = await routeUtterance({ input, settings, router: fast, fetchImpl, dump: false,
+              routed = await routeUtterance({ input, settings, router: privateFast, fetchImpl, dump: false,
                 privateLabel: privateLabelBlock({ apps: privateRoute.privateApps, examples: agentInbox.agentExamples(8) }) })
             } catch (failure) { error = failure?.name === 'AbortError' ? 'router_timeout' : 'router_error' }
           }
@@ -9900,7 +9919,7 @@ function buildWizardServer(options, lifetime) {
           sendJson(response, 200, { cmd, ms: routed?.ms ?? 0, model: routed?.model || '', ...sentId })
           return
         }
-        if (privateDefault && !(fast && privateRouter(fast))) {
+        if (privateDefault && !privateFast) {
           // Issue 626: a private default agent and no private router: his words go to no model here. The take opens a
           // visible new chat, which starts on the default (private) agent.
           if (!said) { sendJson(response, 400, { error: 'invalid_request', ...sentId }); return }

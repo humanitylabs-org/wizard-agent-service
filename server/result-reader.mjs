@@ -12,6 +12,7 @@
 
 import { privateRouter } from './agent-alerts.mjs'
 import { normalizeStatus, parseStatusObject, stripStatus } from './thread-status.mjs'
+import { routerFetch } from './tinfoil-route.mjs'
 
 export const READER_KINDS = new Set(['needs_you', 'result', 'fyi'])
 export const READER_REPLY_CHARS = 4000
@@ -137,7 +138,7 @@ export async function readResult(facts, { router, examples = [], fetchImpl = fet
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   let content = ''
   try {
-    const upstream = await fetchImpl(router.url, {
+    const upstream = await routerFetch(router, fetchImpl)(router.url, {
       method: 'POST', signal: controller.signal, redirect: 'error',
       headers: { 'Content-Type': 'application/json', ...(router.key ? { Authorization: `Bearer ${router.key}` } : {}) },
       body: JSON.stringify({ model: router.model, temperature: 0, max_tokens: 300, messages: [

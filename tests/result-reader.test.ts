@@ -10,7 +10,7 @@ import { createResultReader, examplesBlock, parseReaderReply, readerFacts, reade
 
 const T0 = Date.parse('2026-11-26T09:00:00Z')
 const clock = () => { const c = { at: T0, now: () => c.at++ }; return c }
-const privateR = { url: 'http://127.0.0.1:9/v1/chat/completions', model: 'fixture-private' }
+const privateR = { url: 'http://agent-fixture-tinfoil:3301/v1/chat/completions', model: 'fixture-private' }
 const line = (v: any) => `\n[WIZARD_STATUS_V1]${JSON.stringify(v)}[/WIZARD_STATUS_V1]`
 const saying = (reply: any, calls: any[] = []) => async (_url: string, init: any) => {
   calls.push(JSON.parse(init.body))
@@ -28,7 +28,8 @@ const choose = 'Two synthetic venues found. Which one should I book? Reply A or 
 describe('result reader: the model call', () => {
   it('asks only a private router, at temperature 0, with bounded facts', async () => {
     expect(readerRouter(privateR)).toBe(privateR)
-    expect(readerRouter({ url: 'https://inference.tinfoil.sh/v1/chat/completions', model: 'm' })).toBeTruthy()
+    expect(readerRouter({ url: 'https://inference.tinfoil.sh/v1/chat/completions', model: 'm' })).toBeNull()
+    expect(readerRouter({ url: 'http://127.0.0.1:18804/api/infer', model: 'm', via: 'tinfoil-app', grant: 'g' } as any)).toBeTruthy()
     expect(readerRouter({ url: 'https://api.openai.example/v1/chat/completions', model: 'm', account: 'tinfoil' } as any)).toBeNull()
     expect(readerRouter({ url: 'http://127.0.0.2:9/v1', model: 'm' })).toBeNull()
     const calls: any[] = []
