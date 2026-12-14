@@ -13,7 +13,8 @@ WORK=$(mkdir -p "${1:?work dir}" && cd "$1" && pwd)
 WAM=$(cd "${2:?wam source dir}" && pwd)
 KEY=${MODEL_KEY_FILE:?MODEL_KEY_FILE}
 MODEL=${MODEL:-deepseek-v4-1-flash}
-BASE_URL=${BASE_URL:-https://inference.tinfoil.sh/v1}
+# An attesting client only (wizard-os issue 1623): a tinfoil-proxy, e.g. http://127.0.0.1:3301/v1; plain HTTPS to Tinfoil checks no enclave.
+BASE_URL=${BASE_URL:?BASE_URL: an attested Tinfoil endpoint, e.g. a tinfoil-proxy at http://127.0.0.1:3301/v1}
 TRIALS=${TRIALS:-3}
 # Hermes v2026.9.24, the upstream release pinned in wizard-os releases (hermes.image.digest).
 HERMES_IMAGE=${HERMES_IMAGE:-docker.io/nousresearch/hermes-agent@sha256:fca358f12efd65bfaaca05884166f15c0e2788375ca30d77061ac1ebc96452b7}
