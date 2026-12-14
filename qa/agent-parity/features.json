@@ -3891,6 +3891,23 @@
       "policy_exemptions": []
     },
     {
+      "id": "reply-card-top",
+      "description": "Reply link card at the top (humanitylabs-org/wizard-ux issue 2927, shell switch wizard/reply-card-top, off by default; desktop only): with the switch on, the card for a link in a reply sits just under its chat's header at the chat's right edge, and hover or keyboard focus shows the preview right under the card, as wide as it, with the phone menus' pointer up to it; with too little room above the composer, or a chat too narrow, no preview loads or shows and the card with its Open stays. The card, its place, Open and dismiss are the same for the main agent's thread and every routed agent's thread. Off changes nothing.",
+      "layer": "ux",
+      "how_to_test": "In wizard-ux run node --test tests/link-peek.test.mjs: the real web/core/bound-view.js create() and peekCard in vm for the main agent's thread and routed threads of host-profile, container and restricted agents (synthetic records), switch off and on: each thread hands itself to the card, on places it from that thread (12 px under the transcript top, 16 px in from its right edge) with the preview allowed, off sets nothing, and Open opens the link for that thread's agent; short and narrow chats skip the preview and load nothing. Browser: node tests/qa-reply-card-top.cjs (main agent, Classic and AI apps, light and dark skins, short and narrow windows, phone) and node tests/qa-link-peek.cjs for the switch off. Synthetic fixtures only; no browser or live evidence is claimed for routed threads.",
+      "source_refs": [
+        "wizard-ux/web/core/bound-view.js",
+        "wizard-ux/web/core/link-peek.css"
+      ],
+      "reference_tests": [
+        "wizard-ux/tests/link-peek.test.mjs",
+        "wizard-ux/tests/qa-reply-card-top.cjs",
+        "wizard-ux/tests/qa-link-peek.cjs"
+      ],
+      "fixture": null,
+      "policy_exemptions": []
+    },
+    {
       "id": "lost-reply-shown",
       "description": "Completed reply missing from the thread history (issue 882, on for everyone): when a main-chat run ends completed with non-empty saved output but Hermes' history for the thread holds no assistant row at or after the run's start (the transcript went to another profile's state.db), the list row and detail read say status failed with wizard_safe_error 'The reply was produced but not saved…' and wizard_transcript_missing {run_id, output_chars}, the view=wizard history shows the owner's request and the saved output as the reply, and the Service logs one [transcript-missing] line per run. The queue row stays completed, so nothing re-runs it; Retry and Dismiss stay the owner's. Main only: routed agents read their own runtime's history through their own queue, unchanged.",
       "layer": "server",
