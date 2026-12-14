@@ -19,7 +19,7 @@ const setup = ({ urgent = false, calls = [] as any[], notified = [] as any[], ru
   const c = clock()
   const inbox = new AgentInboxStore('', { now: c.now, log: () => undefined })
   const rules = new AlertRulesFile(rulesPath)
-  const gate = createAlertGate({ cloudOn: () => true, inbox, rules, now: c.now, timezone: () => 'UTC', log: () => undefined,
+  const gate = createAlertGate({ inbox, rules, now: c.now, timezone: () => 'UTC', log: () => undefined,
     router: () => withRouter ? router : null, fetchImpl: modelSaying(urgent, calls) as any,
     notify: { available: () => true, send: async (n: any) => { notified.push(n) } } })
   return { c, inbox, rules, gate, calls, notified }
@@ -98,7 +98,7 @@ describe('alert rules: stages', () => {
     const calls: any[] = []
     const c = clock()
     const inbox = new AgentInboxStore('', { now: c.now, log: () => undefined })
-    const gate = createAlertGate({ cloudOn: () => true, inbox, rules: new AlertRulesFile(''), now: c.now, log: () => undefined,
+    const gate = createAlertGate({ inbox, rules: new AlertRulesFile(''), now: c.now, log: () => undefined,
       router: () => ({ url: 'https://api.example.test/v1/chat/completions', model: 'cloud', account: 'chatgpt' }), fetchImpl: modelSaying(true, calls) as any })
     const r = await gate.consider(mail({ ask: 'Synthetic invoice overdue', severity: 'urgent' }))
     expect(r.record.kind).toBe('fyi')
@@ -111,7 +111,7 @@ describe('alert rules: stages', () => {
     const calls: any[] = []
     const c = clock()
     const inbox = new AgentInboxStore('', { now: c.now, log: () => undefined })
-    const gate = createAlertGate({ cloudOn: () => true, inbox, rules: new AlertRulesFile(''), now: c.now, log: () => undefined,
+    const gate = createAlertGate({ inbox, rules: new AlertRulesFile(''), now: c.now, log: () => undefined,
       router: () => ({ url: 'https://api.openai.example/v1/chat/completions', model: 'cloud', account: 'tinfoil' }), fetchImpl: modelSaying(true, calls) as any })
     const r = await gate.consider(mail({ ask: 'Synthetic invoice overdue', severity: 'urgent', privacy_class: 'general' }))
     expect(r.record.kind).toBe('fyi')
@@ -136,7 +136,7 @@ describe('alert rules: stages', () => {
     const inbox = new AgentInboxStore('', { now: c.now, log: () => undefined })
     const rules = new AlertRulesFile('')
     let current: any = router
-    const gate = createAlertGate({ cloudOn: () => true, inbox, rules, now: c.now, log: () => undefined, router: () => current, fetchImpl: modelSaying(false, calls) as any,
+    const gate = createAlertGate({ inbox, rules, now: c.now, log: () => undefined, router: () => current, fetchImpl: modelSaying(false, calls) as any,
       notify: { available: () => true, send: async () => undefined } })
     rules.edit({ senders: ['dr.smith@clinic.example'] })
     const alert = (await gate.consider(mail({ sender: 'Dr Smith <dr.smith@clinic.example>', title: 'Biopsy results ready' }))).record
@@ -170,7 +170,7 @@ describe('alert rules: stages', () => {
   it('a model failure leaves the event in the sweep', async () => {
     const c = clock()
     const inbox = new AgentInboxStore('', { now: c.now, log: () => undefined })
-    const gate = createAlertGate({ cloudOn: () => true, inbox, rules: new AlertRulesFile(''), now: c.now, log: () => undefined, router: () => router,
+    const gate = createAlertGate({ inbox, rules: new AlertRulesFile(''), now: c.now, log: () => undefined, router: () => router,
       fetchImpl: (async () => new Response('nope', { status: 500 })) as any })
     const r = await gate.consider(mail({ ask: 'Synthetic payment question', severity: 'high' }))
     expect(r.record.kind).toBe('fyi')
@@ -245,7 +245,7 @@ describe('alert rules: cap under concurrency', () => {
     const inbox = new AgentInboxStore('', { now: c.now, log: () => undefined })
     const notified: any[] = []
     let release: () => void = () => undefined
-    const gate = createAlertGate({ cloudOn: () => true, inbox, rules: new AlertRulesFile(''), now: c.now, timezone: () => 'UTC', log: () => undefined, router: () => router,
+    const gate = createAlertGate({ inbox, rules: new AlertRulesFile(''), now: c.now, timezone: () => 'UTC', log: () => undefined, router: () => router,
       fetchImpl: (async (url: string, init: any) => { await new Promise<void>(r => { const prev = release; release = () => { prev(); r() } }); return modelSaying(true)(url, init) }) as any,
       notify: { available: () => true, send: async (x: any) => { notified.push(x) } } })
     const pending = Array.from({ length: 5 }, (_, i) => gate.consider(mail({ ask: `Synthetic urgent ${i}`, severity: 'urgent' })))

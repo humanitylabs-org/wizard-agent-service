@@ -133,7 +133,7 @@ describe('result reader: filing', () => {
   it('urgent goes to the alert stage, which keeps its rules and cap', async () => {
     const { inbox } = store()
     const calls: any[] = []
-    const gate = createAlertGate({ cloudOn: () => true, inbox, rules: new AlertRulesFile(''), now: () => T0, timezone: () => 'UTC', log: () => undefined,
+    const gate = createAlertGate({ inbox, rules: new AlertRulesFile(''), now: () => T0, timezone: () => 'UTC', log: () => undefined,
       router: () => privateR, fetchImpl: (async (_u: string, init: any) => { calls.push(JSON.parse(init.body)); return new Response(JSON.stringify({ choices: [{ message: { content: '{"urgent": true, "reason": "Person waiting today"}' } }] })) }) as any,
       notify: { available: () => true, send: async () => undefined } })
     const got = inbox.noteRun('hermes', 'wizard_t1', { id: 'r1', status: 'completed', output: 'x' }, { reader: { result: { kind: 'needs_you', urgent: true, failed: false, ask: 'Sam waits for your yes today' } } })!

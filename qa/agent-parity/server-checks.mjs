@@ -1556,17 +1556,15 @@ export const serverChecks = {
     await s.restart()
     assert.equal((await record(made.id)).state, 'archived', 'durable across a restart')
   },
-  // Issue 630: the result reader (behind the owner's cloud switch wizard/cloud-result-reader since issue 949). Through
-  // this kind's Service routes: with the switch on but no flip stamp nothing is sent; once flipped, a fake PRIVATE router on 127.0.0.1 reads each finished run once (polls share the read) and its decision files
+  // Issue 630: the result reader (on for everyone, switch wizard/result-reader removed). Through this kind's Service
+  // routes: an old Look file still saying the switch is off changes nothing; a fake PRIVATE router on 127.0.0.1 reads each finished run once (polls share the read) and its decision files
   // the record (classified_by reader, both readings kept, a disagreement counted, the ask capped at 140, the owner's
   // corrections in the prompt); an unreadable reply falls back to the status line; a router that is not private (the
   // same fake on 127.0.0.2) is never called and records file as today.
   'result-reader': async s => {
     const { createServer } = await import('node:http')
     const json = (method, body) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-    // Issue 949: the reader sends the run to the fast router, so it runs only on the owner's own flip of its cloud switch
-    // (on with a flip stamp); a default or adopted state (at 0) or no Look file reads as off.
-    const look = (on, at = Date.now()) => { const dir = join(s.root, 'Pages', 'wizard-look'); mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'look.json'), JSON.stringify({ version: 1, skin: null, tweaks: { 'wizard/cloud-result-reader': { on, at } } })) }
+    const look = on => { const dir = join(s.root, 'Pages', 'wizard-look'); mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'look.json'), JSON.stringify({ version: 1, skin: null, tweaks: { 'wizard/result-reader': { on, at: Date.now() } } })) }
     let calls = 0, bad = false, last = null
     const fake = createServer((req, res) => {
       let body = ''
@@ -1611,11 +1609,8 @@ export const serverChecks = {
         return got
       }
       const choose = 'Two synthetic venues for Saturday. The first holds 40, the second 60. Which one should I book? Reply A or B.'
-      // Issue 949: no owner flip (switched on by a default, at 0): nothing leaves the box, filed from the status line.
-      look(true, 0)
-      const unread = await file(`A synthetic report finished.${line({ state: 'done', ask: 'Synthetic report done' })}`)
-      assert.deepEqual([calls, unread.classified_by ?? null, unread.kind], [0, null, 'result'], 'without the owner\'s flip the router is never called')
-      look(true)
+      // No switch: an old Look file that still says off changes nothing.
+      look(false)
       const asks = await file(choose)
       assert.deepEqual([asks.kind, asks.state, asks.classified_by, asks.status_line, asks.options.a], ['needs_you', 'new', 'reader', null, 'Book the first venue'], 'a reply asking the owner to choose lands as needs_you')
       assert.ok(asks.ask.length <= 140 && asks.ask.startsWith('Two synthetic venues'), 'its ask is the reader\'s, within the cap')
@@ -1809,9 +1804,6 @@ export const serverChecks = {
       const current = existsSync(settingsPath) ? JSON.parse(readFileSync(settingsPath, 'utf8')) : {}
       mkdirSync(dirname(settingsPath), { recursive: true })
       writeFileSync(settingsPath, JSON.stringify({ ...current, fast_router: { endpoint: `http://127.0.0.1:${fake.address().port}/v1/chat/completions`, model: 'fixture-private' } }))
-      // Issue 949: the reader runs only on the owner's own flip of its cloud switch.
-      mkdirSync(join(s.root, 'Pages', 'wizard-look'), { recursive: true })
-      writeFileSync(join(s.root, 'Pages', 'wizard-look', 'look.json'), JSON.stringify({ version: 1, skin: null, tweaks: { 'wizard/cloud-result-reader': { on: true, at: Date.now() } } }))
       assert.equal((await vote({ turn: '901', vote: 'needed', shown_in: 'sent' })).status, 200)
       for (let i = 0; i < 10; i++) { await new Promise(r => setTimeout(r, 2)); assert.equal((await vote({ turn: `nn-${i}`, vote: 'not_needed', shown_in: 'inbox' })).status, 200) }
       assert.equal((await s.raw('/wizard/v1/agent-inbox', json('POST', { agent: s.id, thread_id: 'wizard_parity', title: 'Synthetic task 746', ask: 'Synthetic worker ask 746' }))).status, 201)
@@ -1852,15 +1844,6 @@ export const serverChecks = {
       for (let i = 0; i < 4; i++) quiet.push(await event(mail()))
       assert.ok(quiet.every(q => q.record.kind === 'fyi' && q.record.state === 'new'), 'non-urgent events wait for the sweep')
       assert.equal(asked, 0, 'no model call for clear cases')
-      // Issue 949: the model is off the box, so a borderline event reaches it only once the owner turned the cloud
-      // switch on himself (a flip stamp); no Look file or a default (at 0) leaves it for the sweep, with no call.
-      const lookDir = join(s.root, 'Pages', 'wizard-look')
-      const look = at => { mkdirSync(lookDir, { recursive: true }); writeFileSync(join(lookDir, 'look.json'), JSON.stringify({ version: 1, skin: null, tweaks: { 'wizard/cloud-alert-triage': { on: true, at } } })) }
-      const off = await event(mail({ ask: 'Synthetic invoice due today', severity: 'high' }))
-      look(0)
-      const unflipped = await event(mail({ ask: 'Synthetic invoice due today', severity: 'high' }))
-      assert.deepEqual([off.record.kind, off.decision.rule, unflipped.record.kind, unflipped.decision.rule, asked], ['fyi', 'cloud_switch_off', 'fyi', 'cloud_switch_off', 0], 'switch off: the event waits for the sweep and nothing is sent')
-      look(Date.now())
       const border = await event(mail({ ask: 'Synthetic invoice due today', severity: 'high' }))
       assert.deepEqual([border.record.kind, border.decision.stage, border.decision.rule], ['alert', 'model', 'model'], 'a borderline event is decided by the private model')
       assert.equal(asked, 1)
@@ -2108,9 +2091,7 @@ export const serverChecks = {
   'sent-log': async s => {
     const { createServer } = await import('node:http')
     let reply = { route: 'agent', summary: 'x' }
-    const heard = []
-    const fake = createServer((req, res) => { let body = ''; req.on('data', c => { body += c }); req.on('end', () => {
-      try { heard.push(String(JSON.parse(body).messages?.at(-1)?.content ?? '')) } catch { /* not JSON */ }
+    const fake = createServer((req, res) => { req.resume(); req.on('end', () => {
       if (reply === 'throw') { res.statusCode = 500; res.end('{}'); return }
       res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(reply) } }] }))
     }) })
@@ -2264,9 +2245,6 @@ export const serverChecks = {
       assert.equal((await s.request('/v1/runs', post({ session_id: 'wizard_sent_typed', input: 'Research a new phone for me' }))).status, 202)
       const typed = await settle(async () => (await rows()).find(x => x.thread_id === 'wizard_sent_typed' && x.would_route), 'the typed row is classified')
       assert.deepEqual([typed.source, typed.route, typed.would_route, typed.would_decided_by], ['typed', 'agent', 'dump', 'owner_words'])
-      // Issue 949: the typed guess sends his typed words to the fast router only once he turned wizard/cloud-typed-guess
-      // on himself (no Look file here: off); the owner's words still decide.
-      assert.ok(!heard.some(t => t.includes('Research a new phone for me')), `${s.kind}: switch off, the typed message never reached the router`)
       assert.equal((await rows()).filter(x => x.thread_id === 'wizard_sent_orb').length, 1, 'the orb take is one row, not a typed one too')
       // A second turn in the same thread is a reply row (wizard-ux issue 1808): route thread, never a second typed row.
       assert.equal((await s.request('/v1/runs', post({ session_id: 'wizard_sent_typed', input: 'And a case' }))).status, 202)
@@ -2297,15 +2275,6 @@ export const serverChecks = {
       assert.equal(stalled.state, 'failed', 'a task stuck past 6 h shows failed')
       const record = (await (await s.raw(`/wizard/v1/agent-inbox/${urgent.cmd.record_id}`)).json()).record
       assert.deepEqual([record.state, record.kind, record.failed], ['new', 'needs_you', true], 'and lands in Inbox')
-      // Issue 949: once the owner flipped wizard/cloud-typed-guess on (a flip stamp), a typed first message is guessed by
-      // the router too.
-      mkdirSync(join(s.root, 'Pages', 'wizard-look'), { recursive: true })
-      writeFileSync(join(s.root, 'Pages', 'wizard-look', 'look.json'), JSON.stringify({ version: 1, skin: null, tweaks: { 'wizard/cloud-typed-guess': { on: true, at: Date.now() } } }))
-      withRouter()
-      reply = { route: 'dump', title: 'Synthetic thoughts', confidence: 0.8 }
-      assert.ok([200, 201].includes((await s.request('/api/sessions', post({ id: 'wizard_sent_typed_cloud', source: 'wizard-mobile' }))).status))
-      assert.equal((await s.request('/v1/runs', post({ session_id: 'wizard_sent_typed_cloud', input: 'Synthetic phone thoughts' }))).status, 202)
-      await settle(async () => heard.some(t => t.includes('Synthetic phone thoughts')), `${s.kind}: switch flipped, the typed message is guessed by the router`)
     } finally { sentClock.at = null; await new Promise(r => fake.close(r)) }
   },
   // Wizard-ux issue 1570: Open (a hidden worker thread moves into the chat list) and Send to inbox (a visible thread
@@ -2838,7 +2807,6 @@ export const serverChecks = {
     assert.deepEqual([back?.channel, back?.tags?.[0]], [wizardos.id, wizardos.id], `${s.kind}: rows keep carrying tags, primary first`)
   },
   // Issue 702: automatic chat tags (on for everyone; switch wizard/auto-tags removed) through each runtime's real Service route.
-  // Its model step for weak chats sends chat text off the box, so it waits for the owner's cloud switch (issue 949).
   'chats-auto-tags': async s => {
     const json = (method, body) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
     const look = on => { const dir = join(s.root, 'Pages', 'wizard-look'); mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'look.json'), JSON.stringify({ version: 1, skin: null, tweaks: { 'wizard/auto-tags': { on, at: Date.now() } } })) }
@@ -2918,32 +2886,6 @@ export const serverChecks = {
     const late = 'wizard_1795700000004_aaaaaaaaaaaa'
     await chat(late, 'Synthetic clips batch', 'More synthetic clips', { subject: 'Content' })
     assert.ok((await settle(late, t => t.includes(content.id))).includes(content.id), `${s.kind}: an old off value changes nothing`)
-    // Issue 949: a chat whose only evidence is weak goes to the fast router only once the owner turned
-    // wizard/cloud-auto-tags on himself (a flip stamp); until then nothing is sent and it waits for the agent.
-    const heard = []
-    const fake = createServer((req, res) => { let body = ''; req.on('data', c => { body += c }); req.on('end', () => {
-      heard.push(body); res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ choices: [{ message: { content: '{"channels":[]}' } }] }))
-    }) })
-    await new Promise(r => fake.listen(0, '127.0.0.1', r))
-    try {
-      const settingsPath = join(s.root, 'os', 'settings.json')
-      const current = existsSync(settingsPath) ? JSON.parse(readFileSync(settingsPath, 'utf8')) : {}
-      mkdirSync(dirname(settingsPath), { recursive: true })
-      writeFileSync(settingsPath, JSON.stringify({ ...current, fast_router: { endpoint: `http://127.0.0.1:${fake.address().port}/v1/chat/completions`, model: 'fixture-private' } }))
-      const lesson = 'wizard_1795700000010_aaaaaaaaaaaa'
-      await chat(lesson, 'Synthetic storyboard', 'Synthetic storyboard please', { subject: 'Planning' })
-      assert.equal((await s.raw('/wizard/v1/channels/tags', json('PUT', { sessionId: lesson, agent: s.id, add: content.id }))).status, 200)
-      const weak = async (id, first) => { await chat(id, first, first, { subject: 'Planning' }); await settle(id, () => false) }
-      await weak('wizard_1795700000011_aaaaaaaaaaaa', 'Some synthetic storyboard thoughts for June')
-      assert.equal(heard.length, 0, `${s.kind}: switch off, no chat reaches the router`)
-      const cloudLook = (at) => { const dir = join(s.root, 'Pages', 'wizard-look'); mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'look.json'), JSON.stringify({ version: 1, skin: null, tweaks: { 'wizard/cloud-auto-tags': { on: true, at } } })) }
-      cloudLook(0)
-      await weak('wizard_1795700000012_aaaaaaaaaaaa', 'More synthetic storyboard thoughts for July')
-      assert.equal(heard.length, 0, `${s.kind}: on with no flip stamp, still nothing sent`)
-      cloudLook(Date.now())
-      await weak('wizard_1795700000013_aaaaaaaaaaaa', 'Other synthetic storyboard thoughts for August')
-      assert.equal(heard.length, 1, `${s.kind}: flipped on by the owner, the weak chat is asked about`)
-    } finally { await new Promise(r => fake.close(r)) }
   },
   'chats-channels-switch': async s => {
     const json = (method, body) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })

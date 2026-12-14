@@ -296,11 +296,9 @@ export function createAutoTagger({ store = () => null, on = () => false, schedul
     modelTried.add(k); bound(modelTried, MEMO_MAX); modelCalls.push(t)
     modelBusy = modelBusy.then(async () => {
       const channels = store()
-      // Issue 949: asked again right before sending, so a cloud switch turned off while this waited sends nothing.
-      const current = router()
-      if (!channels || !on() || !current) return
+      if (!channels || !on()) return
       try {
-        const picks = await decideTagsWithModel(chat, candidates, { router: current, fetchImpl })
+        const picks = await decideTagsWithModel(chat, candidates, { router: r, fetchImpl })
         // Issue 803: one tag at most, the surest pick, and only while the chat still has none.
         for (const p of [...picks].sort((a, b) => b.confidence - a.confidence)) {
           const c = candidates.find(x => x.id === p.id)
