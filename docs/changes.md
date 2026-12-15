@@ -39,7 +39,7 @@ restart gate's in-memory hold.
 | `workspaces` | `workspaces.json` |
 | `agents` | every `agents/<id>/agent.json`, `.main-agent.json`, `.agent-grants.json`, `app-bindings.json` |
 | `channels` | `channels.sqlite` |
-| `restart` | a graceful restart hold (`restart-gate.mjs`): its phase, active and held counts, Restart now and request time; `-` with no hold |
+| `restart` | a graceful restart hold (`restart-gate.mjs`): its phase, active and held counts, Restart now and request time; `-` with no hold. A restart notice (docs/restart-notice.md) moves it too |
 
 A part may move without a visible change (a SQLite checkpoint, an unchanged rewrite); the client then re-reads that
 part once and finds nothing new.
