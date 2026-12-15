@@ -178,9 +178,26 @@ async function routedFirstPosts(ctx, agent, listed, secrets, headers) {
   }
   pumpFirstPosts(ctx, state)
 }
-export async function projectProfileSessions(ctx, agent, rows, headers, secrets) {
+// A routed thread's newest run, from the cache of finished runs or read from the agent (terminal runs are cached).
+async function readProfileRun(ctx, agent, sessionId, ref, headers, secrets) {
   if (!profileRunCache.has(ctx)) profileRunCache.set(ctx, new Map())
-  const cache = profileRunCache.get(ctx), result = new Array(rows.length)
+  const cache = profileRunCache.get(ctx), key = `${agent.id}:${ref.run_id}`
+  let run = cache.get(key) || null
+  if (run) return run
+  const response = await (ctx.fetchAgent || ctx.registry.fetchAgent)(agent, `/v1/runs/${encodeURIComponent(ref.run_id)}`, { headers, redirect: 'manual', signal: AbortSignal.timeout(1500) })
+  const raw = Buffer.from(await response.arrayBuffer())
+  if (response.ok && !secrets.some(secret => raw.includes(Buffer.from(secret)))) {
+    const candidate = JSON.parse(raw.toString('utf8'))
+    if (candidate.session_id === sessionId && (candidate.run_id || candidate.id) === ref.run_id) run = candidate
+  }
+  if (run && ['completed', 'failed', 'cancelled', 'interrupted', 'expired'].includes(run.status)) {
+    cache.set(key, run)
+    if (cache.size > 512) cache.delete(cache.keys().next().value)
+  }
+  return run
+}
+export async function projectProfileSessions(ctx, agent, rows, headers, secrets) {
+  const result = new Array(rows.length)
   // One batched evidence read for the whole list (state.db, helper and supervisor waits, heavy
   // ledger snapshot) instead of opening the agent's databases three times per row.
   let openAsk = null
@@ -194,19 +211,7 @@ export async function projectProfileSessions(ctx, agent, rows, headers, secrets)
       result[index] = row
       try {
         const ref = ctx.registry.latestThreadRun?.(agent.id, row.id)
-        let run = ref ? cache.get(`${agent.id}:${ref.run_id}`) : null
-        if (ref && !run) {
-          const response = await (ctx.fetchAgent || ctx.registry.fetchAgent)(agent, `/v1/runs/${encodeURIComponent(ref.run_id)}`, { headers, redirect: 'manual', signal: AbortSignal.timeout(1500) })
-          const raw = Buffer.from(await response.arrayBuffer())
-          if (response.ok && !secrets.some(secret => raw.includes(Buffer.from(secret)))) {
-            const candidate = JSON.parse(raw.toString('utf8'))
-            if (candidate.session_id === row.id && (candidate.run_id || candidate.id) === ref.run_id) run = candidate
-          }
-          if (run && ['completed', 'failed', 'cancelled', 'interrupted', 'expired'].includes(run.status)) {
-            cache.set(`${agent.id}:${ref.run_id}`, run)
-            if (cache.size > 512) cache.delete(cache.keys().next().value)
-          }
-        }
+        const run = ref ? await readProfileRun(ctx, agent, row.id, ref, headers, secrets) : null
         const active = run && ['started','accepted','queued','running','stopping','waiting_for_approval'].includes(run.status)
         let projected = run ? { ...row, status: run.status, wizard_run_id: ref.run_id,
           wizard_last_run_id: ref.run_id, wizard_last_run_status: run.status,
@@ -1129,10 +1134,12 @@ export async function proxyToAgent(ctx, { agent, method, upstreamPath, searchPar
       });
       // Issue 964: the open thread's detail read replaces the row's reason line in the shell (live.js copies safeError
       // from it), so a failed run's line rides the detail too, as on main (from the run the list already read).
-      const ref = ctx.registry?.latestThreadRun?.(agent.id, sessionIdFromPath(upstreamPath))
-      const lastRun = ref ? profileRunCache.get(ctx)?.get(`${agent.id}:${ref.run_id}`) : null
-      if (lastRun?.status === 'failed' && !row.wizard_safe_error && !ctx.failureDismissed?.(agent.id, sessionIdFromPath(upstreamPath), ref.run_id))
-        Object.assign(row, failureLineField(lastRun, agent))
+      const threadId = sessionIdFromPath(upstreamPath), ref = ctx.registry?.latestThreadRun?.(agent.id, threadId)
+      if (ref && !row.wizard_safe_error) {
+        // A cold cache (thread opened before the list was projected, or evicted) reads the run from the agent.
+        const lastRun = await readProfileRun(ctx, agent, threadId, ref, headers, secrets).catch(() => null)
+        if (lastRun?.status === 'failed' && !ctx.failureDismissed?.(agent.id, threadId, ref.run_id)) Object.assign(row, failureLineField(lastRun, agent))
+      }
       result=Buffer.from(JSON.stringify(payload));
       if (ctx.projectAgentHistory) result=await ctx.projectAgentHistory(result,agent,sessionIdFromPath(upstreamPath));
     }

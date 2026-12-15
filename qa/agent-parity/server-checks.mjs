@@ -1238,6 +1238,9 @@ export const serverChecks = {
     delete upstream.error
     const failed = await (await s.request('/v1/runs/' + first.run_id)).json()
     assert.equal(failed.status, 'failed', `${s.kind}: the run failed`)
+    // Opened before any list read (a cold run cache on routed agents): the open thread already says what happened.
+    const early = await (await s.request('/api/sessions/wizard_parity?view=detail')).json()
+    assert.match(String((early.session || early).wizard_safe_error || ''), /^The AI model ended this turn without an answer/u, `${s.kind}: the open thread says it before any list read`)
     for (let i = 0; i < 40; i++) {
       const listing = await (await s.request('/api/sessions')).json()
       const row = (listing.data || listing.sessions || []).find(r => r.id === 'wizard_parity')
