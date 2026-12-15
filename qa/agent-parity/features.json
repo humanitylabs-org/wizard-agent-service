@@ -4117,20 +4117,20 @@
       "policy_exemptions": []
     },
     {
-        "id": "claude-login-follows-app",
-        "description": "Every agent on the box's Claude sign-in uses the one login the Claude app renews (issue 969): after `wam alongside` binds the app's engine to the host's Claude folder (and after --off puts it back on its volume), no agent keeps an orphaned copy of the single-use refresh token that expires unseen while the app reads connected.",
-        "layer": "runtime",
-        "how_to_test": "Main and host-profile: the host Hermes and its profiles read the owner's Claude folder directly and `wam alongside` binds the Claude app's engine to that same folder (wizard-app-manager wam/claude_login.py), so there is no second copy. Container: ops/agent-runtime/test_agent_runtime.py ClaudeLoginFollowsEngineTest renders the Runtipi owner override against a bind engine, a volume engine and an unreadable engine, carries agents installed before the switch over once (restarting a running one, retrying a restart that failed after the override was saved), and never gives a private or non-Claude agent the login. Restricted: the claude-init seeder projects the same running engine's /claude (claude_source.py; test_claude_app_login.py and the per-kind test in ClaudeLoginFollowsEngineTest). Synthetic fixture evidence plus a real-Docker compose run with a stand-in engine, not live box proof.",
-        "source_refs": [
-            "ops/agent-runtime/agent_runtime.py",
-            "ops/agent-runtime/restricted-agent/claude_source.py"
-        ],
-        "reference_tests": [
-            "ops/agent-runtime/test_agent_runtime.py",
-            "ops/agent-runtime/test_claude_app_login.py"
-        ],
-        "fixture": null,
-        "policy_exemptions": []
+      "id": "claude-login-follows-app",
+      "description": "Every agent on the box's Claude sign-in uses the one login the Claude app renews (issue 969): after `wam alongside` binds the app's engine to the host's Claude folder (and after --off puts it back on its volume), no agent keeps an orphaned copy of the single-use refresh token that expires unseen while the app reads connected.",
+      "layer": "runtime",
+      "how_to_test": "Main and host-profile: the host Hermes and its profiles read the owner's Claude folder directly and `wam alongside` binds the Claude app's engine to that same folder (wizard-app-manager wam/claude_login.py), so there is no second copy. Container: ops/agent-runtime/test_agent_runtime.py ClaudeLoginFollowsEngineTest renders the Runtipi owner override against a bind engine, a volume engine and an unreadable engine, carries agents installed before the switch over once (restarting a running one, retrying a restart that failed after the override was saved), and never gives a private or non-Claude agent the login. Restricted: the claude-init seeder projects the same running engine's /claude (claude_source.py; test_claude_app_login.py and the per-kind test in ClaudeLoginFollowsEngineTest). Synthetic fixture evidence plus a real-Docker compose run with a stand-in engine, not live box proof.",
+      "source_refs": [
+        "ops/agent-runtime/agent_runtime.py",
+        "ops/agent-runtime/restricted-agent/claude_source.py"
+      ],
+      "reference_tests": [
+        "ops/agent-runtime/test_agent_runtime.py",
+        "ops/agent-runtime/test_claude_app_login.py"
+      ],
+      "fixture": null,
+      "policy_exemptions": []
     }
   ]
 }
