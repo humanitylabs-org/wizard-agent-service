@@ -4408,6 +4408,19 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     const data = JSON.parse((await call({ format: 'json' })).content[0].text)
     assert.equal(data.schema, 'wizard.capabilities/1'); assert.equal(data.guard, true)
     assert.ok(data.capabilities.find(r => r.job === 'transcription').equivalents.includes('faster-whisper'), 'the guard reads known duplicates')
+    // Issue 958: this kind's own guard copy (main: wizard-os plugin; managed agents: wizard-supervisor-tools), fed the
+    // registry this agent just read through its own gateway, judges only what installs on this box.
+    const guardDir = join(dirname(pluginRoot), s.kind === 'main' ? 'wizard-os' : 'wizard-supervisor-tools')
+    const verdicts = commands => JSON.parse(execFileSync('python3', ['-c', `import sys, json; sys.path.insert(0, ${JSON.stringify(guardDir)}); import capability_guard as g; reg = json.loads(sys.stdin.read()); g.registry = lambda fresh=False: reg; print(json.dumps([g.pre_tool_call('terminal', {'command': c}) for c in json.loads(sys.argv[1])]))`, JSON.stringify(commands)], { input: JSON.stringify(data) }).toString())
+    assert.deepEqual(verdicts([
+      `ssh client-host 'sudo install -m 644 /tmp/x.py /opt/crm/x.py; psql -c "INSERT INTO notes(body) VALUES (1)"'`,
+      "ssh client-host 'bash -s' <<'EOF'\npython3 - <<'PY'\nrows = db.execute('SELECT id '\n  'from notes')\nPY\nEOF",
+      'cat > /tmp/q.sql <<EOF\nselect body\nfrom notes;\nEOF',
+      "ssh client-host 'cd /srv; pip install faster-whisper'",
+    ]), [null, null, null, null], 'remote payloads, heredocs and SQL naming an app job are never refused')
+    const local = verdicts(['pip install faster-whisper', "ssh client-host 'bash -s' <<EOF\n$(pip install faster-whisper)\nEOF"])
+    assert.ok(local.every(v => v?.action === 'block' && v.message.includes('faster-whisper')), 'a real local install is still refused')
+    assert.ok(local[0].message.includes('PATCH /wizard/v1/capabilities') && !local[0].message.includes('they can turn this check off for you'), 'the refusal says how the owner turns it off')
     const on = await kernel()
     assert.ok(on.includes('Built in: transcription') && on.includes('wizard_capabilities') && !on.includes('never install speech models'), 'one generated index line, the old speech line gone')
     assert.ok(on.split('\nJobs on this box:')[0].length <= 1300, 'the kernel stays within its budget')

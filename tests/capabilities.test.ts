@@ -132,7 +132,7 @@ describe('install guard (hermes-plugin capability_guard.py, issue 463)', () => {
       ['terminal', { command: 'npm i node-cron' }],
     ])
     for (const v of blocked) expect(v?.action).toBe('block')
-    expect(blocked[0].message).toBe('WizardOS: not run. This box already does transcription with Wizard Voice Service: use `mcp__wizard__wizard_transcribe` (details: `mcp__wizard__wizard_capabilities` with job "transcription"). Installing faster-whisper would make a second copy outside the box\'s privacy and update controls. If the owner wants their own copy anyway, they can turn this check off for you.')
+    expect(blocked[0].message).toBe('WizardOS: not run. This box already does transcription with Wizard Voice Service: use `mcp__wizard__wizard_transcribe` (details: `mcp__wizard__wizard_capabilities` with job "transcription"). Installing faster-whisper would make a second copy outside the box\'s privacy and update controls. If the owner wants their own copy anyway, tell them this check stopped it: there is no switch for it in Settings; the owner turns it off for one agent with PATCH /wizard/v1/capabilities {"agent": "<agent id>", "guard": false} on the Agent Service.')
     expect(blocked[6].message).toContain('mcp__wizard__wizard_schedule')
     const allowed = guard([
       ['terminal', { command: 'pip install pandas' }],
@@ -144,6 +144,59 @@ describe('install guard (hermes-plugin capability_guard.py, issue 463)', () => {
       ['write_file', { path: 'whisper.txt', content: 'pip install whisper' }],
     ])
     expect(allowed).toEqual([null, null, null, null, null, null, null])
+  })
+
+  it('judges only what installs on this box: ssh payloads, heredocs for other programs, quotes and SQL run (issue 958)', () => {
+    const contacts = JSON.stringify([...JSON.parse(records), { job: 'contacts', tool: 'contacts__*', status: 'ready', provider: { kind: 'app', id: 'contacts', name: 'Contacts' }, words: ['contacts', 'contacts', 'people', 'emails'], equivalents: [] }])
+    const run = (calls: Array<[string, Record<string, string>]>) => JSON.parse(py(`reg = {"guard": True, "capabilities": json.loads(sys.stdin.read())}; g.registry = lambda fresh=False: reg; print(json.dumps([g.pre_tool_call(t, a) for t, a in ${JSON.stringify(calls)}]))`, contacts))
+    const remoteScript = [
+      "ssh -F /tmp/cfg client-deploy 'bash -s' <<'EOF'",
+      'set -e',
+      'sudo install -o crm -g crm -m 644 /tmp/signal_tags.py /opt/crm/signal_tags.py',
+      'sudo cp /opt/crm/app.py /opt/crm/app.py.bak',
+      "python3 - <<'PY'",
+      'import sqlite3',
+      'db = sqlite3.connect("/opt/crm/crm.db")',
+      'db.execute("INSERT INTO contacts(name,email) VALUES (?,?)", ("a", "b"))',
+      "rows = db.execute('SELECT id '",
+      "                  'from contacts').fetchall()",
+      'from contact_signal_tags import tag',
+      'PY',
+      'sudo systemctl reload crm',
+      'EOF',
+    ].join('\n')
+    const allowed = run([
+      ['terminal', { command: remoteScript }],
+      ['terminal', { command: `ssh somehost 'sudo cp /tmp/x.py /opt/app/x.py; psql -c "INSERT INTO contacts(name) VALUES (1)"'` }],
+      ['terminal', { command: "ssh somehost 'cd /srv; pip install faster-whisper'" }],
+      ['terminal', { command: "ssh somehost <<'EOF'\npip install faster-whisper\nEOF" }],
+      ['terminal', { command: 'cat > /tmp/q.sql <<EOF\nselect name\nfrom contacts;\nEOF' }],
+      ['terminal', { command: "python3 - <<'PY'\nrows = db.execute('SELECT id '\n  'from contacts')\nPY" }],
+      ['terminal', { command: 'sudo install -o crm -m 644 /tmp/contacts.py /opt/crm/contacts.py' }],
+      ['terminal', { command: "echo 'a; pip install faster-whisper'" }],
+      ['terminal', { command: "python3 -c 'import contacts'" }],
+      ['execute_code', { code: 'cur.execute("select * from contacts")\nimport contacts' }],
+    ])
+    expect(allowed).toEqual(allowed.map(() => null))
+    const blocked = run([
+      ['terminal', { command: "bash -lc 'pip install faster-whisper'" }],
+      ['terminal', { command: "bash <<'EOF'\ncd /tmp\npip install faster-whisper\nEOF" }],
+      ['terminal', { command: "python3 - <<'PY'\nfrom faster_whisper import WhisperModel\nPY" }],
+      ['terminal', { command: "python3 -c 'import faster_whisper'" }],
+      ['terminal', { command: 'echo go | pip install whisper' }],
+      ['terminal', { command: 'pip install contacts' }],
+      // The local shell expands $(...) and backticks in an unquoted heredoc or double quotes, even for ssh (Codex P2).
+      ['terminal', { command: "ssh example 'bash -s' <<EOF\n$(pip install faster-whisper)\nEOF" }],
+      ['terminal', { command: 'ssh example "$(pip install faster-whisper)"' }],
+      ['terminal', { command: 'ssh example <<EOF\n`pip install whisper`\nEOF' }],
+    ])
+    for (const v of blocked) expect(v?.action).toBe('block')
+    // Quoted delimiter or single quotes: the remote side gets the text as is, nothing runs here.
+    expect(run([
+      ['terminal', { command: "ssh example 'bash -s' <<'EOF'\n$(pip install faster-whisper)\nEOF" }],
+      ['terminal', { command: "ssh example '$(pip install faster-whisper)'" }],
+    ])).toEqual([null, null])
+    expect(blocked[5].message).toContain('This box already does contacts with Contacts')
   })
 
   it('not-granted asks the owner; guard off or no gateway: nothing is refused', () => {

@@ -7,8 +7,10 @@ package installs (pip, uv, pipx, poetry, conda, npm, yarn, pnpm, bun, apt, brew,
 and matches each name against the box's capability registry, which it reads from this agent's own ``wizard``
 gateway (``wizard_capabilities`` with ``format: json``). Only a match is refused, with the tool to use instead (or,
 for a capability this agent is not granted, the exact ask for the owner). Everything else runs: this is a nudge
-against known duplicates, not a ban on installing things. A gateway without that tool (an older Agent Service)
-means nothing is ever refused. The owner can turn the guard off per agent (Agent Service ``/wizard/v1/capabilities``).
+against known duplicates, not a ban on installing things. The command is read like a shell reads it (issue 958): quoted
+text, commands run on another machine (ssh, scp, rsync) and heredocs fed to anything but a local Python or shell are
+never judged, and a module or model a script loads is refused only when it is a known duplicate package. A gateway without that tool (an older Agent Service)
+means nothing is ever refused. The owner can turn the guard off per agent (Agent Service ``PATCH /wizard/v1/capabilities``; no Settings switch).
 
 The same file ships in the wizard-os plugin (main agent) and in wizard-supervisor-tools (every managed agent);
 tests/capability-guard.test.ts keeps the two copies byte-identical. No Hermes core change.
@@ -43,12 +45,19 @@ _VALUE_OPTS = {"-r", "--requirement", "-c", "--constraint", "-i", "--index-url",
                "--prefix", "-f", "--find-links", "--root", "--python", "-p", "--local-dir", "--cache-dir", "--revision",
                "--repo-type", "--token", "-n", "--name", "--channel", "--version", "--with", "--registry"}
 _SKIP_PREFIX = {"sudo", "env", "command", "nice", "nohup", "time", "exec", "doas"}
-_SEGMENT = re.compile(r"\|\||&&|[;\n|]|\$\(|`")
+# Commands that run their arguments (and any heredoc they read) on another machine: nothing installs on this box
+# (issue 958: an ssh payload with `INSERT INTO contacts` was refused as a second Contacts).
+_REMOTE = {"ssh", "autossh", "mosh", "scp", "sftp", "rsync"}
+_SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
+_PYTHON = re.compile(r"python(?:\d(?:\.\d+)?)?")
+_HEREDOC = re.compile(r"<<(-?)[ \t]*(['\"]?)([A-Za-z_][\w.-]*)\2")
 _MODEL_HOSTS = ("huggingface.co", "hf.co")
 _CODE_INSTALL = re.compile(r"(?:pip3?|uv\s+pip|uv\s+add|pipx|npm|apt-get|apt|brew)\s+(?:install|i|add)\s+([^'\"\n;&|)\]]+)")
 _CODE_MODEL = re.compile(r"(?:snapshot_download|hf_hub_download|from_pretrained|WhisperModel|load_model|pipeline)\s*\(\s*"
                          r"(?:[A-Za-z_]+\s*=\s*)?['\"]([^'\"]{2,160})['\"]")
-_CODE_IMPORT = re.compile(r"(?:^|[\s;'\"(])(?:import|from)\s+([A-Za-z_][\w.]*(?:\s*,\s*[A-Za-z_][\w.]*)*)")
+# Only real import statements (at a line start or after `;`): never `from` in SQL or prose (issue 958).
+_CODE_IMPORT = re.compile(r"(?m)(?:^|;)[ \t]*(?:import[ \t]+([A-Za-z_][\w.]*(?:[ \t]*,[ \t]*[A-Za-z_][\w.]*)*)"
+                          r"|from[ \t]+([A-Za-z_][\w.]*)[ \t]+import\b)")
 _URL = re.compile(r"https?://[^\s'\"<>]+")
 # argv lists: ["pip", "install", "vosk"], [sys.executable, "-m", "pip", "install", "vosk"]
 _CODE_ARGV = re.compile(r"""['"](?:pip3?|uv)['"]\s*,\s*(?:['"]pip['"]\s*,\s*)?['"](?:install|add)['"]\s*,\s*([^\])]+)""")
@@ -158,15 +167,109 @@ def _name(raw: str) -> str:
     return re.split(r"[<>=!~;@\[\s]", raw, maxsplit=1)[0].lower()
 
 
-def _segment_names(segment: str) -> list[str]:
+def _split(text: str) -> list[str]:
+    """Shell commands in `text`, split only on separators outside quotes (a quoted ssh payload stays one word)."""
+    segments, cur, quote, i = [], [], None, 0
+    while i < len(text):
+        c = text[i]
+        if c == "\\" and quote != "'" and i + 1 < len(text):
+            cur.append(text[i:i + 2])
+            i += 2
+            continue
+        if quote:
+            quote = None if c == quote else quote
+            cur.append(c)
+        elif c in "'\"":
+            quote = c
+            cur.append(c)
+        elif c in ";&|\n()`" or text.startswith("$(", i):
+            segments.append("".join(cur))
+            cur = []
+        else:
+            cur.append(c)
+        i += 1
+    segments.append("".join(cur))
+    return segments
+
+
+def _substitutions(text: str, quotes: bool = True) -> list[str]:
+    """`$(...)` and backtick commands the LOCAL shell runs before anything else sees the text: in double quotes and
+    unquoted words (`quotes`), or anywhere in an unquoted-delimiter heredoc body (`quotes=False`)."""
+    out, quote, i = [], None, 0
+    while i < len(text):
+        c = text[i]
+        if c == "\\" and quote != "'":
+            i += 2
+            continue
+        if quotes and quote == "'":
+            quote = None if c == "'" else quote
+        elif quotes and c in "'\"" and quote is None:
+            quote = c
+        elif quotes and c == '"' and quote == '"':
+            quote = None
+        elif text.startswith("$(", i):
+            depth, j = 1, i + 2
+            while j < len(text) and depth:
+                depth += {"(": 1, ")": -1}.get(text[j], 0)
+                j += 1
+            out.append(text[i + 2:j - 1])
+            i = j
+            continue
+        elif c == "`":
+            j = text.find("`", i + 1)
+            j = len(text) if j < 0 else j
+            out.append(text[i + 1:j])
+            i = j + 1
+            continue
+        i += 1
+    return out
+
+
+def _command(segment: str) -> tuple[str, list[str]]:
+    """The program a shell command runs (basename) and its arguments, after sudo/env/VAR=x prefixes."""
     words = _words(segment)
     while words and (words[0] in _SKIP_PREFIX or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0]) or words[0].startswith("-")):
         words = words[1:]
-    if not words:
+    return (os.path.basename(words[0]), words[1:]) if words else ("", [])
+
+
+def _inline_script(cmd: str, rest: list[str]) -> str | None:
+    """The `-c` script of a shell or Python command (`bash -lc '...'`, `python3 -c '...'`), else None."""
+    for i, w in enumerate(rest):
+        if not w.startswith("-") or w.startswith("--"):
+            return None
+        if w == "-c" or (cmd in _SHELLS and "c" in w[1:]):
+            return rest[i + 1] if i + 1 < len(rest) else None
+    return None
+
+
+def _unquoted_at(text: str, at: int) -> bool:
+    """True when position `at` of a shell line is outside quotes."""
+    quote, i = None, 0
+    while i < at:
+        c = text[i]
+        if c == "\\" and quote != "'":
+            i += 2
+            continue
+        if quote:
+            quote = None if c == quote else quote
+        elif c in "'\"":
+            quote = c
+        i += 1
+    return quote is None and i == at
+
+
+def _segment_names(segment: str, depth: int = 0) -> list[tuple[str, bool]]:
+    """(name, by words too) for what one shell command installs or downloads on THIS box."""
+    cmd, rest = _command(segment)
+    if not cmd or cmd in _REMOTE:
         return []
-    cmd = os.path.basename(words[0])
-    rest = words[1:]
-    if re.fullmatch(r"python(?:\d(?:\.\d+)?)?", cmd) and rest[:2] == ["-m", "pip"]:
+    if cmd in _SHELLS:
+        script = _inline_script(cmd, rest)
+        return _shell_names(script, depth + 1) if script else []
+    if _PYTHON.fullmatch(cmd) and rest[:1] == ["-c"]:
+        return _code_names(rest[1]) if len(rest) > 1 else []
+    if _PYTHON.fullmatch(cmd) and rest[:2] == ["-m", "pip"]:
         cmd, rest = "pip", rest[2:]
     elif re.fullmatch(r"pip\d(?:\.\d+)?", cmd):
         cmd = "pip"
@@ -175,9 +278,9 @@ def _segment_names(segment: str) -> list[str]:
     elif cmd == "uv" and rest[:1] in (["add"], ["tool"]):
         cmd, rest = "pip", ["install", *rest[1:]] if rest[:1] == ["add"] else rest[1:]
     if cmd in {"git"} and rest[:1] == ["clone"]:
-        return [_name(w) for w in rest[1:] if _URL.match(w) or w.startswith("git@")][:1]
+        return [(_name(w), True) for w in rest[1:] if _URL.match(w) or w.startswith("git@")][:1]
     if cmd in {"wget", "curl", "aria2c"}:
-        return [_name(w) for w in rest if _URL.match(w) and any(h in w for h in _MODEL_HOSTS)]
+        return [(_name(w), True) for w in rest if _URL.match(w) and any(h in w for h in _MODEL_HOSTS)]
     if cmd not in _INSTALLERS:
         return []
     verbs = _INSTALLERS[cmd]
@@ -194,42 +297,89 @@ def _segment_names(segment: str) -> list[str]:
         if w.startswith("-"):
             skip = w in _VALUE_OPTS
             continue
-        if w.startswith((".", "/", "~")) or w.endswith((".txt", ".toml", ".cfg", ".whl", ".tar.gz")):
+        if w.startswith((".", "/", "~", "<")) or w.endswith((".txt", ".toml", ".cfg", ".whl", ".tar.gz")):
             continue
         names.append(_name(w))
         if verbs is None:
             break  # npx/uvx run one package; the rest are its own arguments
-    return [n for n in names if n]
+    return [(n, True) for n in names if n]
 
 
-def _code_names(code: str) -> list[str]:
-    names = [_name(w) for m in _CODE_INSTALL.finditer(code) for w in m.group(1).split()]
-    names += [_name(m.group(1)) for m in _CODE_MODEL.finditer(code)]
-    names += [_name(w) for m in _CODE_ARGV.finditer(code) for w in re.findall(r"""['"]([^'"]+)['"]""", m.group(1))]
-    names += [n.strip().split(".")[0].lower() for m in _CODE_IMPORT.finditer(code) for n in m.group(1).split(",")]
-    names += [_name(u) for u in _URL.findall(code) if any(h in u for h in _MODEL_HOSTS)]
-    return [n for n in names if n and not n.startswith("-")]
+def _shell_names(text: str, depth: int = 0) -> list[tuple[str, bool]]:
+    """What a shell script installs on this box. A heredoc body is read as what its command does with it: Python
+    code for `python`, shell for a local `sh`/`bash`, nothing for ssh (another machine), cat, tee, psql, ..."""
+    if depth > 3:
+        return []
+    found: list[tuple[str, bool]] = []
+    lines, shell, i = text.split("\n"), [], 0
+    while i < len(lines):
+        line = lines[i]
+        shell.append(line)
+        i += 1
+        for at in [m.start() for m in re.finditer("<<", line) if _unquoted_at(line, m.start())]:
+            m = _HEREDOC.match(line, at)
+            if not m:
+                continue
+            tag, strip, quoted, body = m.group(3), m.group(1) == "-", bool(m.group(2)), []
+            while i < len(lines) and (lines[i].lstrip("\t") if strip else lines[i]) != tag:
+                body.append(lines[i])
+                i += 1
+            i += 1
+            owner = _split(line[:at])[-1]
+            cmd, rest = _command(owner)
+            script = "\n".join(body)
+            if _PYTHON.fullmatch(cmd) and _inline_script(cmd, rest) is None:
+                found += _code_names(script)
+            elif cmd in _SHELLS and _inline_script(cmd, rest) is None:
+                found += _shell_names(script, depth + 1)
+            elif not quoted:  # ssh, cat, psql...: only what this box's shell expands in the body runs here
+                for sub in _substitutions(script, quotes=False):
+                    found += _shell_names(sub, depth + 1)
+    text = "\n".join(shell)
+    for segment in _split(text):
+        found += _segment_names(segment, depth)
+    for sub in _substitutions(text):  # also inside double quotes, e.g. ssh host "$(pip install x)"
+        found += _shell_names(sub, depth + 1)
+    return found
+
+
+def _code_names(code: str) -> list[tuple[str, bool]]:
+    """(name, by words too) for code: installs it runs and model URLs match like any install; modules it imports
+    and models it loads match only known duplicate packages (never a word such as an app's job name)."""
+    names = [(_name(w), True) for m in _CODE_INSTALL.finditer(code) for w in m.group(1).split()]
+    names += [(_name(m.group(1)), False) for m in _CODE_MODEL.finditer(code)]
+    names += [(_name(w), True) for m in _CODE_ARGV.finditer(code) for w in re.findall(r"""['"]([^'"]+)['"]""", m.group(1))]
+    names += [(n.strip().split(".")[0].lower(), False) for m in _CODE_IMPORT.finditer(code)
+              for n in (m.group(1) or m.group(2) or "").split(",")]
+    names += [(_name(u), True) for u in _URL.findall(code) if any(h in u for h in _MODEL_HOSTS)]
+    return [(n, loose) for n, loose in names if n and not n.startswith("-")]
+
+
+def _found(tool_name: str, args: dict) -> list[tuple[str, bool]]:
+    if tool_name == "terminal":
+        found = _shell_names(str(args.get("command") or ""))
+    elif tool_name == "execute_code":
+        found = _code_names(str(args.get("code") or ""))
+    else:
+        return []
+    out: dict[str, bool] = {}
+    for name, loose in found:
+        out[name] = out.get(name, False) or loose
+    return list(out.items())
 
 
 def names_in(tool_name: str, args: dict) -> list[str]:
-    """Packages, models and modules a tool call would install, download or load (lower case, de-duplicated)."""
-    found: list[str] = []
-    if tool_name == "terminal":
-        command = str(args.get("command") or "")
-        for segment in _SEGMENT.split(command):
-            found += _segment_names(segment)
-        found += _code_names(command) if re.search(r"\bpython\d*(?:\.\d+)?\s+-c\b|<<", command) else []
-    elif tool_name == "execute_code":
-        found += _code_names(str(args.get("code") or ""))
-    return list(dict.fromkeys(found))
+    """Packages, models and modules a tool call would install, download or load on this box (lower case, de-duplicated)."""
+    return [name for name, _loose in _found(tool_name, args)]
 
 
 def _parts(name: str) -> set[str]:
     return {p for p in re.split(r"[-_./:@]+", name) if p}
 
 
-def match(name: str, records: list) -> dict | None:
-    """The capability `name` would duplicate: an equivalent (whole name or one part) or a word spelled as a name."""
+def match(name: str, records: list, by_words: bool = True) -> dict | None:
+    """The capability `name` would duplicate: an equivalent (whole name or one part) or, when `by_words`, a word
+    spelled as a name (an installed package called after the job; never a module or model a script loads)."""
     parts = _parts(name)
     last = name.rsplit("/", 1)[-1]
     for record in records:
@@ -238,6 +388,8 @@ def match(name: str, records: list) -> dict | None:
         equivalents = {str(e).lower() for e in record.get("equivalents") or []}
         if name in equivalents or last in equivalents or parts & equivalents:
             return record
+        if not by_words:
+            continue
         # Owner words only as whole names, and only phrases ("speech-to-text") or the job itself: a one-word ask
         # such as "watch" or "schedule" is also an ordinary library name.
         spelled = {re.sub(r"\s+", "-", str(w).lower()) for w in [*(record.get("words") or []), record.get("job") or ""]
@@ -264,28 +416,29 @@ def verdict(name: str, record: dict) -> str:
                 f"(`wam doctor`) instead of installing {name}; do not build a replacement.")
     return (f"WizardOS: not run. This box already does {job} with {provider}: use `{_gateway_tool(record)}` "
             f"(details: `mcp__wizard__{TOOL}` with job \"{job}\"). Installing {name} would make a second copy outside "
-            "the box's privacy and update controls. If the owner wants their own copy anyway, they can turn this "
-            "check off for you.")
+            "the box's privacy and update controls. If the owner wants their own copy anyway, tell them this check "
+            "stopped it: there is no switch for it in Settings; the owner turns it off for one agent with PATCH "
+            "/wizard/v1/capabilities {\"agent\": \"<agent id>\", \"guard\": false} on the Agent Service.")
 
 
 def pre_tool_call(tool_name: str = "", args=None, **_kwargs):
     if tool_name not in {"terminal", "execute_code"} or not isinstance(args, dict):
         return None
-    names = names_in(tool_name, args)
+    names = _found(tool_name, args)
     if not names:
         return None
     value = registry()
     if value is None or value.get("guard") is False:
         return None
-    if not any(match(name, value["capabilities"]) for name in names):
+    if not any(match(name, value["capabilities"], loose) for name, loose in names):
         return None
     # About to refuse: decide on a fresh read, so an owner who just turned the guard off for this
     # agent is honoured on the very next try, never up to a cache lifetime later.
     value = registry(fresh=True)
     if value is None or value.get("guard") is False:
         return None
-    for name in names:
-        record = match(name, value["capabilities"])
+    for name, loose in names:
+        record = match(name, value["capabilities"], loose)
         if record is not None:
             return {"action": "block", "message": verdict(name, record)}
     return None
