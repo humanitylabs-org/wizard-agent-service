@@ -41,8 +41,15 @@ second copy (`whisper`, `faster-whisper`, `vosk`, `Systran/faster-whisper-*` mea
   `execute_code` calls that install (pip, uv, pipx, poetry, conda, npm, yarn, pnpm, bun, apt, brew, cargo, gem), download
   a model (Hugging Face CLI or URL, `git clone` of a model repo, `ollama pull`) or load a known duplicate, and only when
   the name matches a capability the box has. The refusal names the tool to use (for `not-granted`, the ask for the
-  owner; for `unavailable`, "tell the owner"). Everything else runs, and so does everything while the gateway can't be
-  reached or has no registry (an older Agent Service).
+  owner; for `unavailable`, "tell the owner"; otherwise how the owner turns the check off, since there is no Settings
+  switch). Everything else runs, and so does everything while the gateway can't be reached or has no registry (an
+  older Agent Service).
+  It reads a command like a shell does (issue 958): it splits only on separators outside quotes, never judges a
+  command that runs on another machine (`ssh`, `scp`, `sftp`, `rsync`, `mosh`), reads a heredoc only as what its
+  command does with it (Python code for `python`, shell for a local `sh`/`bash`, nothing for `ssh`, `cat`, `psql`, ...)
+  and reads `python -c` / `bash -c` only as that command's script. Python imports are real import statements only (not
+  `from contacts` in SQL), and a module or model a script loads is refused only when it is a known duplicate package
+  (`equivalents`), never because it equals an app's job word. Coreutils `install` is a file copy and always runs.
 - **Owner route** `GET /wizard/v1/capabilities`: what the main agent finds, the gaps, and the agents whose guard is off.
   `PATCH {"agent": "<id>", "guard": false|true}` turns the guard off or back on for one agent. It is gated like the
   other owner settings routes (404 only when the Service runs without the agent bridge).
