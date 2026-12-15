@@ -5,7 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { failureReasonOf, unnamedFailureCopy } from '../server/run-error.mjs'
+import { failureReasonOf, unnamedFailureCopy, wordlessFailureCopy } from '../server/run-error.mjs'
 import { DurableRunQueue, queueRequestHash } from '../server/run-queue.mjs'
 import { upstreamError } from '../server/hermes-compat.mjs'
 import { LockedRunBridge, hermesRefusal } from '../server/locked-run-bridge.mjs'
@@ -70,6 +70,52 @@ describe('a failed send says the error it failed with (wizard-os#1195)', () => {
     expect(failureReasonOf({ status: 'failed', error: 'Hermes request failed' })).toBe('')
     expect(failureReasonOf({ status: 'failed', output: 'Your request was not processed.\n\nProvider said: Model overloaded, try later.' })).toBe('Model overloaded, try later')
     expect(failureReasonOf({ status: 'failed', error: { type: 'provider_sign_in_expired', message: 'Provider sign-in expired.' } })).toBe('')
+  })
+})
+
+// Issue 964: the first chat on a fresh Mac ended as "Needs retry · Claude Opus — The last request didn't finish" with no
+// reason. Shapes taken from a real Hermes v0.23.3 run (a model stream that stops without an error ends `failed` with no
+// error and no copy) and from Hermes' own failure copies ("Details:", "⚠️ No reply:", turn_exit_reason). Synthetic texts.
+describe('a run Hermes ended with few or no words still names what happened (issue 964)', () => {
+  const ended = (payload: any) => failedFirstSend(async () => ({ upstreamRunId: 'run_' + 'c'.repeat(32), payload: { status: 'failed', ...payload } }))
+
+  it('nothing at all: the model ended the turn without an answer and without an error (was: no line)', async () => {
+    const { record, projection } = await ended({ output: '' })
+    expect(record.status).toBe('failed')
+    expect(projection.safeError).toBe(wordlessFailureCopy({ status: 'failed', output: '' }))
+    expect(projection.safeError).toMatch(/^The AI model ended this turn without an answer and without an error\. Your message is saved/)
+  })
+
+  it('a partial answer with no error says the reply stopped partway', async () => {
+    const { projection } = await ended({ output: 'Synthetic partial answer' })
+    expect(projection.safeError).toMatch(/^The answer stopped partway through/)
+  })
+
+  it('Hermes\' "Details:" line is the reason, also when the copy rides the error', async () => {
+    const copy = 'Hermes hit repeated errors and stopped this turn so it would not keep retrying.\n\nDetails: Native request failed: error_during_execution'
+    expect((await ended({ output: copy })).projection.safeError).toBe(unnamedFailureCopy('Native request failed: error_during_execution'))
+    expect((await ended({ error: copy })).projection.safeError).toBe(unnamedFailureCopy('Native request failed: error_during_execution'))
+  })
+
+  it('Hermes\' "No reply" explanation and its turn_exit_reason are the reason', async () => {
+    const noReply = await ended({ output: '⚠️ No reply: the model provider didn\'t answer after all retries. Send /retry, or switch models with /model.' })
+    expect(noReply.projection.safeError).toBe(unnamedFailureCopy('The model provider didn\'t answer after all retries. Send /retry, or switch models with /model'))
+    const exit = await ended({ output: '', turn_exit_reason: 'empty_response_exhausted' })
+    expect(exit.projection.safeError).toBe(unnamedFailureCopy('The AI model sent back no answer, even after retries'))
+    const unknown = await ended({ output: '', turn_exit_reason: 'synthetic_new_reason' })
+    expect(unknown.projection.safeError).toBe(unnamedFailureCopy('Hermes ended the turn early (synthetic_new_reason)'))
+    // Real Hermes v0.23.3 copy for a model whose reasoning used the whole output budget (no error, no exit reason).
+    const budget = await ended({ output: '⚠️ **No visible answer was produced.** The model hit its output-token limit on every continuation attempt.\n\nTo fix this:\n→ Lower reasoning effort' })
+    expect(budget.projection.safeError).toBe(unnamedFailureCopy('No visible answer was produced. The model hit its output-token limit on every continuation attempt'))
+    const partialThenNotice = await ended({ output: 'Synthetic partial answer\n\n⚠️ No reply: streaming stopped early and only a partial response was recovered.' })
+    expect(partialThenNotice.projection.safeError).toBe(unnamedFailureCopy('Streaming stopped early and only a partial response was recovered'))
+  })
+
+  it('Wizard\'s own lines and errors are never replaced', async () => {
+    expect((await ended({ output: '', safe_error: 'Saved words.' })).projection.safeError).toBe('Saved words.')
+    expect((await ended({ error: 'Synthetic own error' })).projection.safeError).toBe(unnamedFailureCopy('Synthetic own error'))
+    expect(wordlessFailureCopy({ status: 'completed', output: '' })).toBe('')
+    expect(wordlessFailureCopy({ status: 'failed', error: { type: 'provider_sign_in_expired' } })).toBe('')
   })
 })
 

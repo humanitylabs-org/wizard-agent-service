@@ -19,7 +19,7 @@ import { listPayload } from './session-list-view.mjs'
 import { firstPostOfHistory, readHermesFirstPosts, readHermesFirstPostsAsync } from './first-post.mjs'
 import { fullRetryInput, ownerRetryRows, searchMessageText } from './session-detail.mjs'
 import { createListWindows, selectWindow } from './session-list-window.mjs'
-import { classifyRunError, failureReasonOf, refusalCopy, unnamedFailureCopy } from './run-error.mjs'
+import { classifyRunError, failureReasonOf, refusalCopy, unnamedFailureCopy, wordlessFailureCopy } from './run-error.mjs'
 import { markHeldFirstSends } from './held-first-send.mjs'
 import { etagMatches } from './history-memo.mjs'
 const listWindows = new WeakMap()
@@ -107,7 +107,9 @@ const failureLineField = (run, agent) => {
   const named = classifyRunError(run, typeof agent?.model?.provider === 'string' ? { provider: agent.model.provider } : null)
   if (named?.code === 'provider_refusal') return { wizard_safe_error: refusalCopy(named.provider) }
   const reason = failureReasonOf(run)
-  return reason ? { wizard_safe_error: unnamedFailureCopy(reason) } : {}
+  // Issue 964: a run Hermes ended failed with no words at all says what the box saw, as main's does.
+  const line = reason ? unnamedFailureCopy(reason) : wordlessFailureCopy(run)
+  return line ? { wizard_safe_error: line } : {}
 }
 
 // Chats channels (issue 440): Hermes' list `preview` is a thread's first-message head, but archived rows read
@@ -1125,6 +1127,12 @@ export async function proxyToAgent(ctx, { agent, method, upstreamPath, searchPar
         if(secrets.some(secret=>raw.includes(Buffer.from(secret)))) throw new AgentError(502,'unsafe_upstream_response','agent.response');
         return ownerRetry ? ownerRetryRows(JSON.parse(raw.toString('utf8'))) : JSON.parse(raw.toString('utf8'));
       });
+      // Issue 964: the open thread's detail read replaces the row's reason line in the shell (live.js copies safeError
+      // from it), so a failed run's line rides the detail too, as on main (from the run the list already read).
+      const ref = ctx.registry?.latestThreadRun?.(agent.id, sessionIdFromPath(upstreamPath))
+      const lastRun = ref ? profileRunCache.get(ctx)?.get(`${agent.id}:${ref.run_id}`) : null
+      if (lastRun?.status === 'failed' && !row.wizard_safe_error && !ctx.failureDismissed?.(agent.id, sessionIdFromPath(upstreamPath), ref.run_id))
+        Object.assign(row, failureLineField(lastRun, agent))
       result=Buffer.from(JSON.stringify(payload));
       if (ctx.projectAgentHistory) result=await ctx.projectAgentHistory(result,agent,sessionIdFromPath(upstreamPath));
     }
