@@ -93,7 +93,8 @@ export function classifyRunError(payload, body = null) {
   // Wizard's own recovery or delivery failures are not provider answers.
   if (payload.error && typeof payload.error === 'object' && /^(?:provider_recovery_failed|provider_preflight_failed)$/.test(String(payload.error.type || ''))) return null
   // A failed run's output can hold a partial answer; only Hermes' failure copy ("… Provider said: …") counts.
-  const copy = (v) => { const t = textOf(v); return /Provider said:/.test(t) ? t : '' }
+  // Issue 964: Hermes' own copies name the raw error on a "Details:" line too.
+  const copy = (v) => { const t = textOf(v); return /Provider said:|(?:^|\n)\s*Details:/.test(t) ? t : '' }
   const text = [textOf(payload.error), copy(payload.output), copy(payload.final_response)].join('\n').slice(0, 8000)
   const signedOut = classifyProviderSignOut(payload, body)
   const provider = routeOf(payload, body) || signedOut?.provider || ''
@@ -126,13 +127,59 @@ export function failureReasonOf(payload) {
   if (!payload || typeof payload !== 'object') return ''
   const error = payload.error
   if (error && typeof error === 'object' && OWN_DIAGNOSIS.test(String(error.type || ''))) return ''
-  const said = [payload.output, payload.final_response].map((v) => /Provider said:\s*([^\n]+)/.exec(textOf(v))?.[1]).find(Boolean)
   const own = typeof error === 'string' ? error
     : error && typeof error === 'object' ? [error.message, error.detail].find((v) => typeof v === 'string' && v.trim()) || '' : ''
+  // Issue 964: Hermes' own failure copy puts the raw error on a trailing "Details:" line as well as "Provider said:",
+  // and the copy may ride `error` (a failed turn's error is its whole reply text) as well as the output.
+  const texts = [payload.output, payload.final_response, own].map(textOf)
+  const line = (re) => texts.map((t) => re.exec(t)?.[1]).find((v) => v && v.trim())
+  const said = line(/Provider said:\s*([^\n]+)/) || line(/(?:^|\n)\s*Details:\s*([^\n]+)/)
+  // Issue 964: a turn Hermes ended unfinished says why on its own "⚠️ …" line ("⚠️ No reply: …", "⚠️ **No visible
+  // answer was produced.** …"), or only in turn_exit_reason.
+  const noReply = !said && !own
+    ? (line(/(?:^|\n)\s*⚠️?\s*(?:No reply:\s*)?(\S[^\n]*)/u) || '').replace(/\*\*/g, '') || exitReasonWords(payload.turn_exit_reason) : ''
   // The model-locked start wraps Hermes' own words in Wizard's (locked-run-bridge.mjs): the owner reads Hermes' words.
-  const raw = String(said || own || '').trim().replace(/^Selected model (?:failed before acknowledgement|was rejected before execution \(\d{3}\)):\s+(?=\S)/u, '')
+  const raw = String(said || own || noReply || '').trim().replace(/^Selected model (?:failed before acknowledgement|was rejected before execution \(\d{3}\)):\s+(?=\S)/u, '')
   if (!raw || MEANINGLESS.test(raw)) return ''
-  return messageOf({ error: raw }).replace(/[.\s]+$/u, '')
+  const reason = messageOf({ error: raw }).replace(/[.\s]+$/u, '')
+  return noReply ? reason.charAt(0).toUpperCase() + reason.slice(1) : reason
+}
+
+// Issue 964: Hermes' `turn_exit_reason` for a turn that ended without finishing, in the owner's words (Hermes'
+// explainer.exit copy, shortened). Unknown reasons are named as they are, so the cause is still on the card.
+const EXIT_REASONS = [
+  [/^empty_response/, 'The AI model sent back no answer, even after retries'],
+  [/^all_retries_exhausted/, 'The AI provider did not answer after all retries'],
+  [/^partial_stream_recovery/, 'The answer stopped partway: the AI provider ended its stream early'],
+  [/^fallback_prior_turn_content/, 'The AI model produced nothing new this turn'],
+  [/^redirect_restart_limit_exceeded/, 'Every attempt was cancelled by a newer correction'],
+  [/^rebuilt_restart_limit_exceeded/, 'Every AI provider in the fallback chain kept failing'],
+  [/^(?:budget_exhausted|max_iterations_reached)/, 'The turn used up its step limit before a final answer'],
+  [/^pending_tool_result/, 'The turn stopped while a tool was still running and the AI model wrote nothing after it'],
+  [/^interrupted_during_api_call/, 'The request was interrupted before the AI model replied'],
+  [/^(?:repeated_outer_errors|error_near_max_iterations)/, 'The turn kept failing with errors and was stopped'],
+  [/^(?:context_compression|ollama_runtime_context_too_small)/, 'This conversation is too long for the AI model'],
+  [/^session_persistence_failed/, 'Hermes could not save this turn to its session storage'],
+  [/^interpreter_shutdown/, 'Hermes was shutting down'],
+]
+function exitReasonWords(value) {
+  const reason = typeof value === 'string' ? value.trim().slice(0, 80) : ''
+  if (!reason || /^(?:completed|unknown|error|interrupted_by_user|text_response)/.test(reason)) return ''
+  const known = EXIT_REASONS.find(([re]) => re.test(reason))?.[1]
+  return known || `Hermes ended the turn early (${reason.replace(/[^\w().:/-]+/g, ' ').trim()})`
+}
+
+// Issue 964: Hermes ends a turn whose model stream stopped without an error as `failed` with no error, no failure
+// copy and no exit reason (the reply text so far, or nothing, is its output). Nothing names a cause, so the line
+// says what the box saw instead of the bare "didn't finish". Only for a run Hermes itself ended (`status`), and only
+// when there is no Wizard line and no error of any kind.
+export function wordlessFailureCopy(payload) {
+  if (!payload || typeof payload !== 'object' || payload.status !== 'failed') return ''
+  if (payload.error || payload.safe_error) return ''
+  const partial = [payload.output, payload.final_response].some((v) => typeof v === 'string' && v.trim())
+  return partial
+    ? 'The answer stopped partway through: the AI model’s reply ended before it finished, and the provider sent no error. Your message is saved: tap Retry, or choose another model.'
+    : 'The AI model ended this turn without an answer and without an error. Your message is saved: tap Retry, or choose another model.'
 }
 // Issue 942: a refusal's line names the filter and the way out (another model), never "tap Retry" first.
 const PROVIDER_NAMES = [[/codex|chatgpt|openai/i, 'ChatGPT'], [/claude|anthropic/i, 'Claude'], [/gemini|google/i, 'Gemini'], [/tinfoil/i, 'Tinfoil'], [/openrouter/i, 'OpenRouter']]

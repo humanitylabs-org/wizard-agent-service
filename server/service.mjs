@@ -11164,6 +11164,10 @@ function buildWizardServer(options, lifetime) {
                     try { await decorateReconnectList([detailed]) } catch { /* the plain diagnosis still shows */ }
                   }
                   if (latest.runError) detailed.wizard_last_run_error = latest.runError
+                  // Issue 964: the open thread's detail read also replaces the row's reason line in the shell (live.js
+                  // copies safeError from it), so it carries the same line as the list, or the open chat says only
+                  // "The last request didn't finish".
+                  if (!latest.reconnect && latest.safeError) detailed.wizard_safe_error = latest.safeError
                 }
               }
             }

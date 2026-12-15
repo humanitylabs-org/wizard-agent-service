@@ -1228,6 +1228,34 @@ export const serverChecks = {
     }
     assert.fail(`${s.kind}: the failed send lists with its error`)
   },
+  // Issue 964: Hermes ends a run failed with no error, no copy and no answer (the model's stream stopped quietly);
+  // the thread still says what happened instead of only "didn't finish".
+  'failed-run-wordless-names-cause': async s => {
+    const first = await admit(s, { input: 'Synthetic owner words for a run that ends with nothing.', model: 'fixture-model', provider: 'anthropic' })
+    s.sessions.get('wizard_parity').hidden = false
+    const upstream = [...s.runs.values()].at(-1)
+    Object.assign(upstream, { status: 'failed', output: '' })
+    delete upstream.error
+    const failed = await (await s.request('/v1/runs/' + first.run_id)).json()
+    assert.equal(failed.status, 'failed', `${s.kind}: the run failed`)
+    // Opened before any list read (a cold run cache on routed agents): the open thread already says what happened.
+    const early = await (await s.request('/api/sessions/wizard_parity?view=detail')).json()
+    assert.match(String((early.session || early).wizard_safe_error || ''), /^The AI model ended this turn without an answer/u, `${s.kind}: the open thread says it before any list read`)
+    for (let i = 0; i < 40; i++) {
+      const listing = await (await s.request('/api/sessions')).json()
+      const row = (listing.data || listing.sessions || []).find(r => r.id === 'wizard_parity')
+      if (row?.status === 'failed' && row.wizard_safe_error) {
+        assert.match(row.wizard_safe_error, /^The AI model ended this turn without an answer and without an error\. Your message is saved/u, `${s.kind}: the row says what happened`)
+        // The open thread's detail read replaces the row's line in the shell: it says the same.
+        const detail = await (await s.request('/api/sessions/wizard_parity?view=detail')).json()
+        const d = detail.session || detail
+        assert.equal(d.wizard_safe_error, row.wizard_safe_error, `${s.kind}: the open thread says what happened too`)
+        return
+      }
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    assert.fail(`${s.kind}: the wordless failed run lists with a reason`)
+  },
   'supervisor-reporter': async s => {
     const tools = JSON.parse(readFileSync(join(s.agentHome, 'plugins/wizard-supervisor-tools/tools.json'), 'utf8'))
     assert.equal(tools.length, 6)

@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { normalizeProviderPreflightFailure } from './run-provider-failure.mjs'
 import { healSpellingMismatch } from './locked-run-bridge.mjs'
 import { annotateProviderSignOut } from './provider-reconnect.mjs'
-import { classifyRunError, failureReasonOf, refusalCopy, unnamedFailureCopy } from './run-error.mjs'
+import { classifyRunError, failureReasonOf, refusalCopy, unnamedFailureCopy, wordlessFailureCopy } from './run-error.mjs'
 import { admissionFailure, retryDelaySeconds } from './hermes-compat.mjs'
 import { savedReplyText } from './lost-reply.mjs'
 
@@ -193,7 +193,9 @@ const failureProjection = (record) => {
   // wizard-os issue 1195: no Wizard-named reason, but the run failed with words of its own: show those.
   if (!safeError || safeError === NOT_STARTED_ERROR) {
     const reason = failureReasonOf(payload)
+    // Issue 964: Hermes ended the run failed with no words at all: say what the box saw.
     if (reason) safeError = unnamedFailureCopy(reason)
+    else if (!safeError) safeError = wordlessFailureCopy(payload)
   }
   const body = parseJson(record.body, null)
   // Why it failed (run-error.mjs): wizard_last_run_error on the thread row.
@@ -1200,7 +1202,9 @@ export class DurableRunQueue {
       )
       SELECT current.public_run_id, current.session_id, current.status,
         current.waiting_reason, current.request_hash, current.provider_recovery_attempted, current.idempotency_key,
-        json_object('safe_error', json_extract(current.payload_json, '$.safe_error'),
+        json_object('status', json_extract(current.payload_json, '$.status'),
+          'turn_exit_reason', json_extract(current.payload_json, '$.turn_exit_reason'),
+          'safe_error', json_extract(current.payload_json, '$.safe_error'),
           'wizard_reconnect', current.payload_json -> '$.wizard_reconnect',
           'error', current.payload_json -> '$.error',
           'output', substr(json_extract(current.payload_json, '$.output'), 1, 4000),

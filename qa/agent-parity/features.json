@@ -615,6 +615,24 @@
       "policy_exemptions": []
     },
     {
+      "id": "failed-run-wordless-names-cause",
+      "description": "A run Hermes ends failed with no error, no failure copy and no answer (a model stream that stopped without an error) still names what happened on the thread's Not sent line (wizard_safe_error: The AI model ended this turn without an answer and without an error. \u2026), instead of only 'The last request didn't finish' (issue 964: the first chat on a fresh Mac). Hermes' own 'Details:' and '\u26a0\ufe0f No reply:' lines and turn_exit_reason are read as the reason too.",
+      "layer": "server",
+      "fixture": "failed-run-wordless-names-cause",
+      "how_to_test": "On main, host-profile, container and restricted: admit a send, end its synthetic Hermes run as failed with no error and no output, read the run and then the full Chats list until the thread is failed: its wizard_safe_error says the model ended the turn without an answer and without an error, and the open thread's ?view=detail read carries the same line (the shell copies it from there). tests/failed-send-reason.test.ts covers the queue (Details line, No reply line, turn_exit_reason, partial answer, nothing at all, Wizard's own lines kept). Synthetic HTTP fixture evidence; the shape was taken from a real Hermes v0.23.3 run.",
+      "source_refs": [
+        "server/run-error.mjs",
+        "server/run-queue.mjs",
+        "server/service.mjs",
+        "server/agents-http.mjs"
+      ],
+      "reference_tests": [
+        "tests/failed-send-reason.test.ts",
+        "qa/agent-parity/server-checks.mjs"
+      ],
+      "policy_exemptions": []
+    },
+    {
       "id": "claude-model-limit-saved-turn",
       "description": "A send Hermes refuses before any request because a Claude model is on a usage cooldown (issue 505) fails as a saved turn that says the usage limit was reached and that Retry works after the reset or once extra usage is on and funded; it never claims an expired sign-in.",
       "layer": "server",
