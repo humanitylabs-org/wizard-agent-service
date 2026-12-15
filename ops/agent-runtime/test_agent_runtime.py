@@ -1033,5 +1033,112 @@ class SystemSkillsMountTest(unittest.TestCase):
             self.assertEqual(driver.reconcile_builder_mounts(), {})
 
 
+class ClaudeLoginFollowsEngineTest(unittest.TestCase):
+    """Issue 969: a standard Claude agent uses the /claude the running Claude engine mounts, also after `wam alongside`
+    moved it to the host's Claude folder (and back), and agents installed before the switch are carried over."""
+
+    HOST = {"type": "bind", "source": "/home/owner/.claude"}
+    VOLUME = {"type": "volume", "source": "wizard-ai-accounts-claude"}
+
+    def driver(self, d, source):
+        driver = object.__new__(ar.RuntipiDriver)
+        driver.home_mount = "stock"; driver.proxy_image = ar.DEFAULT_PROXY_IMAGE
+        driver.agents = ar.Agents(Path(d) / "agents", None)
+        driver.builder_dir = Path(d) / "no-bundle"
+        driver.engine = source
+        driver._claude_engine_source = lambda: driver.engine
+        return driver
+
+    def agent(self, d, agent_id="phil", privacy="standard", provider="anthropic"):
+        (Path(d) / "agents" / agent_id / "home").mkdir(parents=True, exist_ok=True)
+        agent = {"schema": 1, "id": agent_id, "label": agent_id, "privacy": privacy, "model": {"provider": provider},
+                 "runtime": {"app_id": f"agent-{agent_id}", "kind": "container", "port": 7801}}
+        (Path(d) / "agents" / agent_id / "agent.json").write_text(json.dumps(agent))
+        return agent
+
+    def runtipi(self, states, status=None):
+        def req(method, path, payload=None):
+            state = states.setdefault(path.rsplit("/", 1)[-1].split(":")[0], {"dockerCompose": "", "appEnv": ""})
+            if method == "PUT":
+                state.update(payload)
+            return dict(state)
+        rt = mock.Mock(); rt.req.side_effect = req
+        rt.app.side_effect = lambda urn: {"app": {"status": (status or {}).get(urn.split(":")[0], "running")}}
+        return rt
+
+    def vols(self, states, app):
+        text = states[app]["dockerCompose"]
+        return (json.loads(text)["services"].get(app) or {}).get("volumes", []) if text.strip() else []
+
+    def test_the_agent_binds_the_engines_host_folder_and_drops_it_when_the_engine_goes_back(self):
+        with tempfile.TemporaryDirectory() as d:
+            driver, agent, states = self.driver(d, self.HOST), self.agent(d), {}
+            rt = self.runtipi(states)
+            driver._override(agent, rt)
+            self.assertEqual(self.vols(states, "agent-phil"), ["/home/owner/.claude:/claude"])
+            driver._override(agent, rt)   # idempotent
+            self.assertEqual(self.vols(states, "agent-phil"), ["/home/owner/.claude:/claude"])
+            driver.engine = None           # Claude app stopped: leave it as it is
+            driver._override(agent, rt)
+            self.assertEqual(self.vols(states, "agent-phil"), ["/home/owner/.claude:/claude"])
+            driver.engine = self.VOLUME    # `wam alongside --off`: back on the recipe's volume
+            driver._override(agent, rt)
+            self.assertEqual(self.vols(states, "agent-phil"), [])
+
+    def test_a_fresh_box_engine_on_its_volume_writes_no_override(self):
+        with tempfile.TemporaryDirectory() as d:
+            driver, agent, states = self.driver(d, self.VOLUME), self.agent(d), {}
+            rt = self.runtipi(states)
+            driver._override(agent, rt)
+            self.assertNotIn("PUT", [c.args[0] for c in rt.req.call_args_list])
+            self.assertEqual(states.get("agent-phil", {}).get("dockerCompose", ""), "")
+
+    def test_a_private_or_other_provider_agent_never_gets_the_login(self):
+        with tempfile.TemporaryDirectory() as d:
+            for agent_id, privacy, provider in (("priv", "private", "anthropic"), ("gpt", "standard", "openai-codex")):
+                driver, agent = self.driver(d, self.HOST), self.agent(d, agent_id, privacy, provider)
+                app = f"agent-{agent_id}"
+                states = {app: {"dockerCompose": json.dumps({"services": {app: {"volumes": ["/home/owner/.claude:/claude", "/x:/y"]}}}), "appEnv": ""}}
+                driver._override(agent, self.runtipi(states))
+                self.assertEqual(self.vols(states, app), ["/x:/y"])
+
+    def test_agents_from_before_the_switch_are_carried_over_once(self):
+        with tempfile.TemporaryDirectory() as d:
+            driver = self.driver(d, self.HOST)
+            for agent_id in ("phil", "idle"):
+                self.agent(d, agent_id)
+            self.agent(d, "priv", "private")
+            states, order = {}, []
+            rt = self.runtipi(states, {"agent-idle": "stopped"})
+            driver.cli = mock.Mock(); driver.cli.Config.return_value.runtipi.return_value = rt
+            driver._installed = lambda rt_, a: True
+            driver._stopped = lambda a: order.append(("stop", a["id"]))
+            driver.start = lambda a: (order.append(("start", a["id"])), {"ok": True})[1]
+            self.assertEqual(driver.reconcile_claude_logins(), {"phil": "restarted", "idle": "changed"})
+            self.assertEqual(order, [("stop", "phil"), ("start", "phil")])
+            self.assertEqual(self.vols(states, "agent-phil"), ["/home/owner/.claude:/claude"])
+            order.clear()
+            self.assertEqual(driver.reconcile_claude_logins(), {})   # once only
+            driver.engine = None
+            self.assertEqual(driver.reconcile_claude_logins(), {})   # no engine: change nothing
+            driver.engine = self.VOLUME
+            self.assertEqual(driver.reconcile_claude_logins(), {"phil": "restarted", "idle": "changed"})
+            self.assertEqual(self.vols(states, "agent-phil"), [])
+            self.assertEqual(order, [("stop", "phil"), ("start", "phil")])
+
+    def test_the_engine_source_comes_from_the_running_engines_mount(self):
+        records = [json.dumps({"Config": {"Labels": {"com.docker.compose.service": "wizard-claude-engine"}},
+                               "State": {"Running": True},
+                               "Mounts": [{"Type": "bind", "Source": "/home/owner/.claude", "Destination": "/claude"}]})]
+        calls = []
+        def fake(args, **kw):
+            calls.append(args)
+            out = "abc\n" if args[0] == "ps" else "\n".join(records)
+            return subprocess.CompletedProcess(args, 0, out, "")
+        with mock.patch.object(ar, "docker", fake):
+            self.assertEqual(ar.engine_claude_source(ar.load_claude_source(ar.RESTRICTED_DIR)), self.HOST)
+        self.assertEqual([c[0] for c in calls], ["ps", "inspect"])
+
+
 if __name__ == "__main__":
     unittest.main()
