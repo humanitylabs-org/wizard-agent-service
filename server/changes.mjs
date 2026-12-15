@@ -86,6 +86,9 @@ export function createChangeFeed({ parts, checkMs = 2000, log = line => console.
         start()
       })
     },
+    // Check now instead of at the next tick: a change that must reach waiting apps before the service stops (a
+    // restart notice, wizard-os#1650) answers them at once.
+    poke() { if (waiters.size) check() },
     waiting: () => waiters.size,
     ticking: () => timer !== null,
     close() { for (const w of [...waiters]) w.done(last); stop() },

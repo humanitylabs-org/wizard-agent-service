@@ -43,7 +43,8 @@ test('notice: defaults, validation and its own lapse', () => {
 })
 
 test('HTTP: a posted notice is on /wizard/health and moves the restart part at once; DELETE ends it', async () => {
-  const svc = await startService()
+  // The change feed's own tick is a minute here: only the notice's poke can answer the waiting app in time.
+  const svc = await startService({ changesCheckMs: 60_000 })
   try {
     const health0 = await (await fetch(`${svc.base}/wizard/health`)).json()
     assert.equal(health0.restart_notice, undefined, 'no notice: health is as before')
@@ -54,7 +55,7 @@ test('HTTP: a posted notice is on /wizard/health and moves the restart part at o
     const post = await fetch(`${svc.base}/wizard/v1/restart-notice`, { method: 'POST', headers: json, body: JSON.stringify({ what: 'system', reason: 'System update', expect_s: 120 }) })
     assert.equal(post.status, 200, await post.clone().text())
     const next = await held
-    assert.ok(Date.now() - t0 < 3000, 'an open app hears it within seconds')
+    assert.ok(Date.now() - t0 < 1000, `an open app hears it at once (${Date.now() - t0} ms), before a reboot can take the service`)
     assert.notEqual(next.parts.restart, first.parts.restart)
     assert.equal(next.parts.sessions, first.parts.sessions)
     const health = await (await fetch(`${svc.base}/wizard/health`)).json()
