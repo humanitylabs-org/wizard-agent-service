@@ -6,14 +6,16 @@ test('a background helper is active even with an old owner ask and outside the f
   for (const background of ['helper', 'heavy']) {
     const s = { id: 'active-helper', status: 'completed', title: 'Messenger settings', wizard_background: background,
       last_active: old / 1000, wizard_attention: { state: 'needs_you', ask: 'Try Messenger' } };
-    const archives = Array.from({ length: 60 }, (_, i) => ({ id: 'old-' + i, title: 'Old chat ' + i, status: 'completed', last_active: (old + i * 1000) / 1000 }));
+    const archives = Array.from({ length: 60 }, (_, i) => ({ id: 'old-' + i, title: 'Old chat ' + i, status: 'completed', archived: true, last_active: (old + i * 1000) / 1000 }));
     const active = selectWindow([...archives, s], { now });
     assert.ok(active.rows.some(x => x.id === s.id));
     assert.equal(active.archive_total, 60);
     s.wizard_background = '';
+    // Inbox until archived (wizard-ux#2985): once the helper ends, the old chat the owner never archived stays open.
     const ended = selectWindow([...archives, s], { now });
-    assert.equal(ended.archive_total, 61);
-    assert.ok(!ended.rows.some(x => x.id === s.id));
+    assert.equal(ended.archive_total, 60);
+    assert.ok(ended.rows.some(x => x.id === s.id));
+    assert.equal(selectWindow([...archives, { ...s, archived: true }], { now }).archive_total, 61);
   }
 });
 test('explicit archive and tracker-only running state keep their original window membership', () => {

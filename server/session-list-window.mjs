@@ -3,8 +3,6 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { normalizeFull, clean } from './session-list-view.mjs';
 const DAY = 864e5;
-// The owner's Auto-archive choice (box-wide ui-preferences): 1, 3, 7, 14 or 30 days, or 0 = never by age.
-export const archiveDaysOf = v => Number.isInteger(v) && [0, 1, 3, 7, 14, 30].includes(v) ? v : 7;
 const priority = new Set(['submitting','queued','running','stopping','waiting_for_approval','unknown','failed','interrupted']);
 const time = v => Date.parse(v ?? '');
 const first = (...vs) => vs.find(v => Number.isFinite(time(v))) || '';
@@ -48,8 +46,10 @@ const normalizedOf=raw=>{
   if(s===undefined) { s=normalizeFull(raw); normalized.set(raw,s); }
   return s && {...s};
 };
-export function selectWindow(rows, {dispositions={}, overrides={}, now=Date.now(), q='', archiveDays=7, onAgeBoundary, reuseNormalized=false}={}) {
-  const days=archiveDaysOf(archiveDays);
+// Inbox until archived (wizard-ux issues 1810 and 2985): a chat only aged past Auto-archive is still open, so it is always
+// in the window, whatever its age; the newest-50 cap and the archive cursor cover only chats the owner archived (the
+// same membership the Auto-archive choice Never gave). The shell sorts aged chats itself (live-work.js groupWork).
+export function selectWindow(rows, {dispositions={}, overrides={}, now=Date.now(), q='', reuseNormalized=false}={}) {
   const entries=rows.map(raw=>({raw,s:reuseNormalized ? normalizedOf(raw) : normalizeFull(raw)})).filter(x=>x.s && !x.s.hidden);
   for(const {s} of entries) {
     const d=dispositions[`direct:${s.id}`];
@@ -62,17 +62,10 @@ export function selectWindow(rows, {dispositions={}, overrides={}, now=Date.now(
       for(const k of ['archived','deferred']) if(typeof o[k]==='boolean') s[k]=o[k];
     }
   }
-  // Stable projected rows can reuse their selection only until the next exact
-  // age transition. Owner dispositions/overrides are already applied above.
-  if (onAgeBoundary && days > 0) for (const {s} of entries) {
-    if (s.archived || priority.has(s.status) || s.background || s.deferred) continue;
-    const boundary=latestArchiveActivity(s)+days*DAY;
-    if (Number.isFinite(boundary) && boundary>now) onAgeBoundary(boundary);
-  }
   // Same order as newestFirst, with each row's time parsed once instead of in every comparison (issue 761).
   for(const x of entries) x.t=time(cardTime(x.s));
   entries.sort((a,b)=>Number.isFinite(a.t) !== Number.isFinite(b.t) ? Number.isFinite(a.t) ? -1 : 1 : (Number.isFinite(a.t) ? b.t-a.t : 0) || a.s.title.localeCompare(b.s.title));
-  const archived=entries.filter(x=>archiveCandidate(x.s,now,days));
+  const archived=entries.filter(x=>archiveCandidate(x.s,now,0));
   if(q) {
     const words=q.toLowerCase().trim().split(/\s+/).filter(Boolean);
     const matches=entries.filter(({raw,s})=> {
@@ -82,7 +75,7 @@ export function selectWindow(rows, {dispositions={}, overrides={}, now=Date.now(
     return {rows:matches.map(x=>x.raw), archive_total:archived.length, search_total:matches.length};
   }
   const keep=new Set(archived.slice(0,50).map(x=>x.s.id));
-  return {rows:entries.filter(x=>!archiveCandidate(x.s,now,days)||keep.has(x.s.id)).map(x=>x.raw), archiveRows:archived.map(x=>x.raw), archive_total:archived.length,
+  return {rows:entries.filter(x=>!archiveCandidate(x.s,now,0)||keep.has(x.s.id)).map(x=>x.raw), archiveRows:archived.map(x=>x.raw), archive_total:archived.length,
     archive_returned:Math.min(50,archived.length), archive_cursor:archived.length>50 ? {after:archived[49].s.id, remaining:archived.length-50} : null};
 }
 export function slimRow(raw) {
@@ -122,15 +115,14 @@ function selectionBuild(selected) {
   }
   return hash.digest('hex').slice(0,24);
 }
-export function createListWindows({ now=Date.now, ttl=30000, archiveDays=() => 7, reuseSelections=false }={}) {
+export function createListWindows({ now=Date.now, ttl=30000, reuseSelections=false }={}) {
   const snapshots=new Map(), selections=new Map();
   return async function page({params, scope, load, dispositions={}, members=null}) {
     const channel=params.get('channel');
     if(channel!==null) return channelPage({params, scope, load, members, channel});
     const slim=params.get('fields')==='slim';
     const offset=Number(params.get('offset')||0), limit=Math.min(slim?500:100,Math.max(1,Number(params.get('limit')||100)));
-    const days=archiveDaysOf(archiveDays());
-    const signature=JSON.stringify([days,scope,params.get('window')||'',params.get('q')||'',params.get('overrides')||'',params.get('fields')||'']);
+    const signature=JSON.stringify([scope,params.get('window')||'',params.get('q')||'',params.get('overrides')||'',params.get('fields')||'']);
     const cursor=params.get('cursor'), cursorParts=cursor?.split(':'), archiveOffset=cursor ? Number(cursorParts?.[1]) : 0;
     if(cursor && (cursorParts.length!==2 || params.has('q') || params.get('window')!=='archive-50' || !Number.isInteger(archiveOffset) || archiveOffset<50)) throw Object.assign(new Error('invalid cursor'),{status:400});
     const id=cursor ? cursorParts[0] : params.get('snapshot'), at=now();
@@ -142,9 +134,8 @@ export function createListWindows({ now=Date.now, ttl=30000, archiveDays=() => 7
       // Opt-in only for immutable list snapshots. The page/cursor itself remains
       // fresh; skip re-normalizing/sorting/hashing every off-window row on a poll.
       if (!selection || selection.source!==source || at<selection.at || at>=selection.until) {
-        let until=at+ttl;
-        const selected=selectWindow(source,{dispositions,overrides:clientOverrides(params.get('overrides')),now:at,q:params.get('q')||'',archiveDays:days,reuseNormalized:reuseSelections,
-          onAgeBoundary: boundary => { until=Math.min(until,boundary) }});
+        const until=at+ttl;
+        const selected=selectWindow(source,{dispositions,overrides:clientOverrides(params.get('overrides')),now:at,q:params.get('q')||'',reuseNormalized:reuseSelections});
         const build=reuseSelections ? selectionBuild(selected) : createHash('sha256').update(JSON.stringify(selected)).digest('hex').slice(0,24);
         if(slim) { selected.rows=selected.rows.map(slimRow); selected.archiveRows=selected.archiveRows?.map(slimRow) }
         selection={source,at,until,selected,build};
