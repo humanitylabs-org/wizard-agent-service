@@ -192,6 +192,39 @@ def _split(text: str) -> list[str]:
     return segments
 
 
+def _substitutions(text: str, quotes: bool = True) -> list[str]:
+    """`$(...)` and backtick commands the LOCAL shell runs before anything else sees the text: in double quotes and
+    unquoted words (`quotes`), or anywhere in an unquoted-delimiter heredoc body (`quotes=False`)."""
+    out, quote, i = [], None, 0
+    while i < len(text):
+        c = text[i]
+        if c == "\\" and quote != "'":
+            i += 2
+            continue
+        if quotes and quote == "'":
+            quote = None if c == "'" else quote
+        elif quotes and c in "'\"" and quote is None:
+            quote = c
+        elif quotes and c == '"' and quote == '"':
+            quote = None
+        elif text.startswith("$(", i):
+            depth, j = 1, i + 2
+            while j < len(text) and depth:
+                depth += {"(": 1, ")": -1}.get(text[j], 0)
+                j += 1
+            out.append(text[i + 2:j - 1])
+            i = j
+            continue
+        elif c == "`":
+            j = text.find("`", i + 1)
+            j = len(text) if j < 0 else j
+            out.append(text[i + 1:j])
+            i = j + 1
+            continue
+        i += 1
+    return out
+
+
 def _command(segment: str) -> tuple[str, list[str]]:
     """The program a shell command runs (basename) and its arguments, after sudo/env/VAR=x prefixes."""
     words = _words(segment)
@@ -287,7 +320,7 @@ def _shell_names(text: str, depth: int = 0) -> list[tuple[str, bool]]:
             m = _HEREDOC.match(line, at)
             if not m:
                 continue
-            tag, strip, body = m.group(3), m.group(1) == "-", []
+            tag, strip, quoted, body = m.group(3), m.group(1) == "-", bool(m.group(2)), []
             while i < len(lines) and (lines[i].lstrip("\t") if strip else lines[i]) != tag:
                 body.append(lines[i])
                 i += 1
@@ -299,8 +332,14 @@ def _shell_names(text: str, depth: int = 0) -> list[tuple[str, bool]]:
                 found += _code_names(script)
             elif cmd in _SHELLS and _inline_script(cmd, rest) is None:
                 found += _shell_names(script, depth + 1)
-    for segment in _split("\n".join(shell)):
+            elif not quoted:  # ssh, cat, psql...: only what this box's shell expands in the body runs here
+                for sub in _substitutions(script, quotes=False):
+                    found += _shell_names(sub, depth + 1)
+    text = "\n".join(shell)
+    for segment in _split(text):
         found += _segment_names(segment, depth)
+    for sub in _substitutions(text):  # also inside double quotes, e.g. ssh host "$(pip install x)"
+        found += _shell_names(sub, depth + 1)
     return found
 
 

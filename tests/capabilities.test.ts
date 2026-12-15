@@ -185,8 +185,17 @@ describe('install guard (hermes-plugin capability_guard.py, issue 463)', () => {
       ['terminal', { command: "python3 -c 'import faster_whisper'" }],
       ['terminal', { command: 'echo go | pip install whisper' }],
       ['terminal', { command: 'pip install contacts' }],
+      // The local shell expands $(...) and backticks in an unquoted heredoc or double quotes, even for ssh (Codex P2).
+      ['terminal', { command: "ssh example 'bash -s' <<EOF\n$(pip install faster-whisper)\nEOF" }],
+      ['terminal', { command: 'ssh example "$(pip install faster-whisper)"' }],
+      ['terminal', { command: 'ssh example <<EOF\n`pip install whisper`\nEOF' }],
     ])
     for (const v of blocked) expect(v?.action).toBe('block')
+    // Quoted delimiter or single quotes: the remote side gets the text as is, nothing runs here.
+    expect(run([
+      ['terminal', { command: "ssh example 'bash -s' <<'EOF'\n$(pip install faster-whisper)\nEOF" }],
+      ['terminal', { command: "ssh example '$(pip install faster-whisper)'" }],
+    ])).toEqual([null, null])
     expect(blocked[5].message).toContain('This box already does contacts with Contacts')
   })
 
