@@ -349,7 +349,7 @@ let stopping = false
 process.on('SIGTERM', () => {
   if (stopping) process.exit(0)
   stopping = true
-  try { if (!server.restartNotice?.current()) server.restartNotice?.set({ what: 'agent-service', expect_s: 60 }) } catch { /* never block the stop */ }
+  try { if (!server.restartNotice?.current()) { server.restartNotice?.set({ what: 'agent-service', expect_s: 60 }); server.pokeChanges?.() } } catch { /* never block the stop */ }
   const graceMs = Number(process.env.WIZARD_RESTART_NOTICE_GRACE_MS ?? 3000)
   setTimeout(() => process.exit(0), Number.isFinite(graceMs) && graceMs >= 0 ? Math.min(graceMs, 8000) : 3000)
 })

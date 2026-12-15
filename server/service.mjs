@@ -9705,7 +9705,8 @@ function buildWizardServer(options, lifetime) {
         if (refusal) { sendJson(response, refusal, { error: refusal === 415 ? 'json_required' : 'cross_origin_request' }); return }
         if (request.method === 'GET') { sendJson(response, 200, restartNotice.status(), { 'Cache-Control': 'no-store' }); return }
         if (principalOf(request).kind !== 'owner') { sendJson(response, 403, { error: 'owner_required' }); return }
-        if (request.method === 'DELETE') { sendJson(response, 200, restartNotice.clear()); return }
+        // Waiting apps hear it at once, not at the change feed's next 2 s tick: a reboot may follow within a second.
+        if (request.method === 'DELETE') { sendJson(response, 200, restartNotice.clear()); changeFeed.poke(); return }
         if (request.method !== 'POST') { sendJson(response, 405, { error: 'method_not_allowed' }); return }
         let value = {}
         try {
@@ -9713,7 +9714,8 @@ function buildWizardServer(options, lifetime) {
           if (raw) value = JSON.parse(raw)
           if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('not an object')
         } catch { sendJson(response, 400, { error: 'invalid_json' }); return }
-        try { sendJson(response, 200, restartNotice.set(value)) } catch (error) { sendJson(response, error.status || 400, { error: error.code || 'invalid_request' }) }
+        try { sendJson(response, 200, restartNotice.set(value)) } catch (error) { sendJson(response, error.status || 400, { error: error.code || 'invalid_request' }); return }
+        changeFeed.poke()
         return
       }
       if (url.pathname === '/wizard/v1/phone/reply-notes') {
@@ -11368,6 +11370,7 @@ function buildWizardServer(options, lifetime) {
   })
   server.scheduler = scheduler
   server.restartNotice = restartNotice // wizard-os#1650: index.mjs announces its own stop through it
+  server.pokeChanges = () => changeFeed.poke()
   server.attentionTriage = attentionTriage
   server.runQueueStartupMs = runQueueStartupMs
   server.supervisor = supervisor
