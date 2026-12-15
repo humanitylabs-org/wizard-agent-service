@@ -40,7 +40,7 @@ import { DismissedFailureStore, ThreadSeenStore } from './thread-seen.mjs'
 import { ThreadDispositionStore } from './thread-dispositions.mjs'
 import { createSnoozeWake } from './snooze-wake.mjs'
 import { sideReference, sideKey, atomicStoreWrite, withStoreLock, migrateJson, migrateJsonLines, qualifyContinuation } from './thread-reference.mjs'
-import { SUPERVISOR_SPELL, FINISH_REPORT_INSTRUCTIONS, finishReportInstructions, OWNED_OPEN_WORK_INSTRUCTIONS, STATUS_INSTRUCTIONS, STATUS_PROTOCOL_INSTRUCTIONS, OWN_STYLE_SOURCE, StatusBackfill, parseStatus, fullStatusAsk, withSmartInbox, SMART_INBOX_SWITCH, asksToBeTold, askMaxFor, withAskMax, createHeavyStatusGuard, replyAppId, projectStatusMarkers } from './thread-status.mjs'
+import { SUPERVISOR_SPELL, FINISH_REPORT_INSTRUCTIONS, finishReportInstructions, OWNED_OPEN_WORK_INSTRUCTIONS, STATUS_INSTRUCTIONS, STATUS_PROTOCOL_INSTRUCTIONS, OWN_STYLE_SOURCE, StatusBackfill, parseStatus, fullStatusAsk, withSmartInbox, SMART_INBOX_SWITCH, ANSWERS_INBOX_SWITCH, asksToBeTold, askMaxFor, withAskMax, createHeavyStatusGuard, replyAppId, projectStatusMarkers } from './thread-status.mjs'
 import { APP_PROVENANCE_INSTRUCTIONS, appProvenanceCatalog, appProvenanceRunNote, hasAppToolCalls, projectSessionAppProvenance } from './thread-app-provenance.mjs'
 import { ThreadTitleStore, appTopicInText, clashCandidates, labelFrom, provisionalTitleFrom, readMisspelledTitles, readSentenceTitles, readSessionTitle, titleContextLine, titleKey, titleToApply, topicFor } from './thread-titles.mjs'
 import { PRODUCT_NAME, misspellsProductName, spellProductName } from './product-name.mjs'
@@ -423,7 +423,7 @@ export function clientViewContext(value) {
 // Issue 889: the Service's own mark on a "catch me up" turn in the durable queue; never reaches Hermes.
 const CATCH_UP_FIELD = 'wizard_catch_up'
 
-function directBody(method, pathname, body, contract, osInstructions = '', noteFor = null, askMax = null, smartOn = null) {
+function directBody(method, pathname, body, contract, osInstructions = '', noteFor = null, askMax = null, smartOn = null, answersOn = null) {
   if (method !== 'POST') return body
   const isSessionCreate = pathname === '/api/sessions'
   const isRunCreate = pathname === '/v1/runs'
@@ -443,7 +443,7 @@ function directBody(method, pathname, body, contract, osInstructions = '', noteF
   const { [SCREEN_NOTE_FIELD]: screenNote, [CATCH_UP_FIELD]: _catchUpMark, ...run } = value
   return Buffer.from(JSON.stringify({
     ...run,
-    instructions: [withSmartInbox(withAskMax(runInstructions(contract), typeof askMax === 'function' ? askMax() : 140), typeof smartOn === 'function' && smartOn() === true) + (typeof osInstructions === 'function' ? osInstructions(value.session_id) : osInstructions), typeof noteFor === 'function' ? noteFor(value.session_id) : '', clientViewContext(value.instructions), screenContextInstructions(screenNote)].filter(Boolean).join('\n\n'),
+    instructions: [withSmartInbox(withAskMax(runInstructions(contract), typeof askMax === 'function' ? askMax() : 140), typeof smartOn === 'function' && smartOn() === true, typeof answersOn === 'function' && answersOn() === true) + (typeof osInstructions === 'function' ? osInstructions(value.session_id) : osInstructions), typeof noteFor === 'function' ? noteFor(value.session_id) : '', clientViewContext(value.instructions), screenContextInstructions(screenNote)].filter(Boolean).join('\n\n'),
     ...runContractFields(contract),
   }))
 }
@@ -3498,6 +3498,10 @@ function buildWizardServer(options, lifetime) {
   // inbox behave exactly as before.
   const smartInboxSwitchOn = createChannelsSwitch({ id: SMART_INBOX_SWITCH, readLook: () => pages?.read('wizard-look', 'look.json')?.text, ttlMs: options.smartInboxTtlMs ?? 3000 })
   const smartInboxOn = () => channelPart(options.smartInbox, smartInboxSwitchOn)
+  // Answers in Inbox (issue 962): the owner's `wizard/answers-in-inbox` switch from the Look file; WIZARD_ANSWERS_INBOX
+  // '1' forces it on, '0' off. Off: the contract and the Sent log behave exactly as before.
+  const answersInboxSwitchOn = createChannelsSwitch({ id: ANSWERS_INBOX_SWITCH, readLook: () => pages?.read('wizard-look', 'look.json')?.text, ttlMs: options.smartInboxTtlMs ?? 3000 })
+  const answersInboxOn = () => channelPart(options.answersInbox, answersInboxSwitchOn)
   const osInstructions = (sessionId) => {
     if (!bridge || gatewayOnly) return ''
     const apps = bridge.apps()
@@ -4084,6 +4088,7 @@ function buildWizardServer(options, lifetime) {
     },
     agentInboxNoteRun: (agent, thread, run, runId) => inboxNoteRun(agent, thread, run, runId),
     smartInbox: () => smartInboxOn(),
+    answersInbox: () => answersInboxOn(),
     agentStatePath: agent => { const home=routedAgentMedia(agent)?.home; return home ? join(home,'state.db') : '' },
     routedPresentation,
     // wizard-ux issue 2254: an owner's archive, restore or hide of a routed thread is read fresh by the next Sent page.
@@ -4701,6 +4706,9 @@ function buildWizardServer(options, lifetime) {
     try {
       const id = agent || MAIN_AGENT_ID
       if (!agentInbox.linked(id, sessionId)) return
+      // Issue 962 (Answers in Inbox): a background worker's answer to his own question (a research request said to the
+      // orb) lists in Chats, so the shell's Smart inbox puts it in Inbox; the record is kept as before.
+      if (run.status === 'completed' && answersInboxOn() && parseStatus(typeof run.output === 'string' ? run.output : '')?.answer === true && agentInbox.ownerTurnPending(id, sessionId)) inboxShowThread(id, sessionId, { refresh: true })
       if (readerNoteRun(id, sessionId, run, runId)) return
       // More work still on its way for this thread (another queued or running turn): a fyi is progress, not the end.
       // Owed heavy work is probed through the same guard: it would hold a done back as fyi.
@@ -4760,6 +4768,11 @@ function buildWizardServer(options, lifetime) {
   // unhide is tried again at his next turn (the record is only marked once Hermes took it).
   const inboxOwnerTurn = (agent, sessionId) => {
     if (!sessionId || !agentInboxOn() || !agentInbox.ownerTurnPending(agent, sessionId)) return
+    inboxShowThread(agent, sessionId)
+  }
+  // The hidden worker thread lists in Chats again, for good (inboxOwnerTurn; issue 962: a background answer to his own
+  // question). `refresh` re-reads the chat listing at once, for a show no owner request is about to touch.
+  const inboxShowThread = (agent, sessionId, { refresh = false } = {}) => {
     // Issue 631: a thread the private default agent's Send to inbox hid comes back through that agent's own Hermes.
     const routed = agent !== MAIN_AGENT_ID && agent === privateDefaultId()
     const hidden = (agent === MAIN_AGENT_ID || routed) && agentInbox.mayHide(agent, sessionId)
@@ -4770,6 +4783,11 @@ function buildWizardServer(options, lifetime) {
           if (!shown.ok) throw new Error(`unhide ${shown.status}`)
         } else if (hidden) await hermesJson(`/api/sessions/${encodeURIComponent(sessionId)}`, { method: 'PATCH', body: JSON.stringify({ hidden: false }) })
         agentInbox.ownerTurn(agent, sessionId)
+        if (refresh && hidden) {
+          canonicalSessionCache.expiresAt = 0
+          await refreshCanonicalSessionsAfterNow().catch(() => undefined)
+          listCache.touch()
+        }
       } catch (error) { console.warn(`[agent-inbox] owner thread not shown again: ${error?.message || error}`) }
     })()
   }
@@ -5118,6 +5136,9 @@ function buildWizardServer(options, lifetime) {
       const asked = sentLog.pendingNotify(sessionId)
       if (asked) { sentLog.update(asked.id, { notified_run: publicId }); return }
     }
+    // Issue 962 (Answers in Inbox): the answer to his own question is for Inbox (the shell reads status.answer), so it
+    // is never filed quiet or into the agent inbox as well.
+    if (status?.answer === true && (state === 'done' || state === 'fyi') && answersInboxOn()) return
     // A worker thread (an orb dump, an app note, a thread sent to the inbox) already reports into its own record.
     if (agentInbox.linked(MAIN_AGENT_ID, sessionId)) return
     const file = kind => {
@@ -5412,7 +5433,7 @@ function buildWizardServer(options, lifetime) {
       if (!had || (Number(row.at) || 0) > had.at) fromSent.set(row.thread_id, { at: Number(row.at) || 0, newest: row })
     }
     const out = []
-    const smart = smartInboxOn()
+    const smart = smartInboxOn(), answers = smart && answersInboxOn()
     const thread = (id, sentAt, last, fallbackTitle) => {
       const row = listed.get(id)
       const snoozedAt = threadDispositionStore.deferredAt('direct', id)
@@ -5420,7 +5441,7 @@ function buildWizardServer(options, lifetime) {
         archived: row?.archived === true, hidden: row?.hidden === true, snoozed: snoozedAt > 0 && !(sentAt > snoozedAt),
         working: last?.state === 'routing' || last?.state === 'running' || running(id),
         // Smart inbox: what the shell's Inbox rule reads (his newest send, and whether it is a delivery he set up).
-        ...(smart ? { smart, last, delivery: row?.source === 'cron' || /^cron_/u.test(id) || row?.pinned === true } : {}) })
+        ...(smart ? { smart, last, delivery: row?.source === 'cron' || /^cron_/u.test(id) || row?.pinned === true, ...(answers ? { answers: true } : {}) } : {}) })
     }
     for (const [id, { at, newest }] of fromSent) thread(id, at, sentView(newest), String(newest.text || '').split('\n').find(line => line.trim())?.trim() || '')
     // Smart inbox: Sent also holds every other thread Inbox doesn't (a watch, a schedule, one older than the log).
@@ -5948,7 +5969,7 @@ function buildWizardServer(options, lifetime) {
       require_model_lock: true,
       model_options: { reasoning_effort: 'max' },
       // The worker writes the owner-visible reply (projectOperatorMessages), so it carries the short-answer ask budget too.
-      instructions: [withSmartInbox(withAskMax(runInstructions({ join: true, response_style: readSettings(settingsPath).settings.response_style }), askMaxNow()), smartInboxOn()), appProvenanceRunNote(appCatalog())].join('\n\n'),
+      instructions: [withSmartInbox(withAskMax(runInstructions({ join: true, response_style: readSettings(settingsPath).settings.response_style }), askMaxNow()), smartInboxOn(), answersInboxOn()), appProvenanceRunNote(appCatalog())].join('\n\n'),
       ...runContractFields(await assertJoinedDelegationCapability()),
     })
     if (durableIdentity) workerBody = runQueue.freezeWorkerDispatchBody(durableIdentity, workerBody)
@@ -6187,7 +6208,7 @@ function buildWizardServer(options, lifetime) {
         const value = parseJsonBody(queuedBody)
         if (!isInlineOperatorRequest(value.input)) pendingWorker = await startOperatorWorker(value.session_id, value.input, record.publicRunId)
         queuedBody = operatorBody('POST', '/v1/runs', queuedBody)
-      } else queuedBody = record.dispatchBody ? Buffer.from(record.dispatchBody) : directBody('POST', '/v1/runs', queuedBody, await assertJoinedDelegationCapability(), osInstructions, runTitleNote, askMaxNow, smartInboxOn)
+      } else queuedBody = record.dispatchBody ? Buffer.from(record.dispatchBody) : directBody('POST', '/v1/runs', queuedBody, await assertJoinedDelegationCapability(), osInstructions, runTitleNote, askMaxNow, smartInboxOn, answersInboxOn)
       const headers = new Headers({
         'Content-Type': 'application/json',
         'Idempotency-Key': record.idempotencyKey,
@@ -6411,7 +6432,7 @@ function buildWizardServer(options, lifetime) {
   // Start the queue only after the manual-Continue validator exists: a recovery record left 'launching' by a
   // restart is relaunched by the first tick and must be validated, not cancelled.
   // A routed heavy continuation is the thread's final reply: it carries the owner's short-answer ask budget too.
-  heavyWork = createHeavyIntegration({ options, queue: runQueue, registry: agents, hermesStatePath, askMax: askMaxNow, smartInbox: smartInboxOn,
+  heavyWork = createHeavyIntegration({ options, queue: runQueue, registry: agents, hermesStatePath, askMax: askMaxNow, smartInbox: smartInboxOn, answersInbox: answersInboxOn,
     fetchAgent: (agent, path, init) => routedQueues ? routedQueues.fetch(agent, path, init) : agents.fetchAgent(agent, path, init),
     isAutomaticAgentAllowed: id => agents?.read(id)?.role !== 'recovery', request: async path => {
     try { return await hermesJson(path, { signal: AbortSignal.timeout(3000) }, true) }
@@ -6917,6 +6938,8 @@ function buildWizardServer(options, lifetime) {
     // Smart inbox (issue 667): a check (a confirm ask filed in the agent inbox) can be quiet too; a needs_you never is.
     const smart = smartInboxOn()
     if (attention && (attention.state === 'needs_you' || (attention.state === 'check' && !smart))) return false
+    // Issue 962: the answer to his own question is never quiet while Answers in Inbox is on.
+    if (attention?.answer === true && answersInboxOn()) return false
     try {
       if (smart && sentLog.notifiedBy(session.id, session.wizard_last_run_id)) return false
       return sentLog.quietFor(session.id, session.wizard_last_run_id) || (smart && sentLog.quietRun(session.id, session.wizard_last_run_id))
@@ -7536,7 +7559,7 @@ function buildWizardServer(options, lifetime) {
         ...(locked ? { model: locked.model, provider: locked.provider, require_model_lock: true } : {}) }))
       const prepared = await prepareRunBody(raw, resolveFiles, true, undefined, photoShrink)
       const body = prepared.body
-      const projected = directBody('POST', '/v1/runs', body, contract, osInstructions, runTitleNote, askMaxNow, smartInboxOn)
+      const projected = directBody('POST', '/v1/runs', body, contract, osInstructions, runTitleNote, askMaxNow, smartInboxOn, answersInboxOn)
       if (await helperSessionActive(sessionId)) {
         throw Object.assign(new Error('Agent already active'), { status: 409, code: 'helper_session_busy' })
       }
@@ -10867,7 +10890,7 @@ function buildWizardServer(options, lifetime) {
             }))
           }
         }
-        if (body) body = operator ? operatorBody(request.method ?? '', upstreamPath, body) : directBody(request.method ?? '', upstreamPath, body, admissionContract, osInstructions, runTitleNote, askMaxNow, smartInboxOn)
+        if (body) body = operator ? operatorBody(request.method ?? '', upstreamPath, body) : directBody(request.method ?? '', upstreamPath, body, admissionContract, osInstructions, runTitleNote, askMaxNow, smartInboxOn, answersInboxOn)
         const headers = new Headers()
         headers.set('Authorization', `Bearer ${hermesKey}`)
         if (hasBody) headers.set('Content-Type', 'application/json')

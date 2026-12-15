@@ -72,8 +72,20 @@ const cut = (text, from, to, replacement) => {
   const end = start < 0 ? -1 : text.indexOf(to, start)
   return end < 0 ? text : `${text.slice(0, start)}${replacement}${text.slice(end + to.length)}`
 }
-/** The status contract with the Smart inbox definitions of needs_you and check (`on` false: the text unchanged). */
-export function withSmartInbox(text, on) {
+// Answers in Inbox (issue 962, owner switch `wizard/answers-in-inbox`, off by default): the final answer to a question
+// the owner himself asked carries "answer": true on its done / fyi status, so the shell's Smart inbox puts it in Inbox
+// once with the verdict as its ask; progress notes, handoffs and agent-started updates never do. Only while the switch
+// is on are agents told about the key, so with it off no status carries it. Added after the done / fyi ask rule, which
+// both contracts (Wizard and Own reply styles) carry.
+export const ANSWERS_INBOX_SWITCH = 'wizard/answers-in-inbox'
+const ANSWER_ANCHOR = 'For done and fyi, state the outcome in plain words.'
+export const ANSWER_RULE = ' When a done or fyi reply is the answer to a question or research request the owner himself asked you (typed or by voice), add "answer":true to the status line and make ask the one-line verdict followed by "Read the answer" ("Tinfoil would likely only need account ID checks. Read the answer"); that puts it in his Inbox once. Never add answer to progress notes, handoffs, build, ship or filing confirmations, or updates you started yourself, and never use needs_you only so an answer gets seen.'
+/** The status contract with the Answers in Inbox rule (`on` false: the text unchanged). */
+export const withAnswers = (text, on) => on !== true || typeof text !== 'string' || !text.includes(ANSWER_ANCHOR) || text.includes(ANSWER_RULE) ? text : text.replace(ANSWER_ANCHOR, ANSWER_ANCHOR + ANSWER_RULE)
+/** The status contract with the Smart inbox definitions of needs_you and check (`on` false: the text unchanged), and
+ * the Answers in Inbox rule when `answers` is true (issue 962). */
+export function withSmartInbox(text, on, answers = false) {
+  if (answers === true) text = withAnswers(text, true)
   if (on !== true || typeof text !== 'string') return text
   let out = cut(text, CHECK_RULE_START, CHECK_RULE_END, SMART_CHECK_RULE)
   // The check ask example ("Say if the 11 groups feel right") goes with the check rule; the sentence ends `X works\". `.
@@ -110,7 +122,9 @@ export function normalizeStatus(value) {
   const title = normalizeTitle(value.title)
   const appId = normalizeAppId(value.app_id)
   const items = normalizeItems(value.items)
-  return { state: mapped, ask, ...(items.length ? { items } : {}), ...(subject ? { subject } : {}), ...(title ? { title } : {}), ...(appId ? { app_id: appId } : {}), ...(normalizeSpaceId(value.space) ? { space: value.space } : {}), ...(normalizeSpaceId(value.channel) ? { channel: value.channel } : {}), ...(statusChannels(value.channels).length ? { channels: statusChannels(value.channels) } : {}) }
+  // Issue 962: an answer to the owner's own question (done / fyi only; never on a blocker or a check).
+  const answer = value.answer === true && (mapped === 'done' || mapped === 'fyi')
+  return { state: mapped, ask, ...(answer ? { answer: true } : {}), ...(items.length ? { items } : {}), ...(subject ? { subject } : {}), ...(title ? { title } : {}), ...(appId ? { app_id: appId } : {}), ...(normalizeSpaceId(value.space) ? { space: value.space } : {}), ...(normalizeSpaceId(value.channel) ? { channel: value.channel } : {}), ...(statusChannels(value.channels).length ? { channels: statusChannels(value.channels) } : {}) }
 }
 
 // The last status marker in a reply, or null.

@@ -83,7 +83,8 @@ const ALIASES = { started: 'running', accepted: 'queued', pending: 'queued', wai
     // ask from one of several. Ids, titles and asks only; at most 8.
     const items = Array.isArray(v.items) ? v.items.filter(i => i && typeof i === 'object' && (i.state ?? 'needs_you') === 'needs_you' && /^[a-z0-9][a-z0-9-]{0,39}$/.test(String(i.id || ''))).slice(0, 8)
       .map(i => ({ id: i.id, title: String(i.title || '').replace(/\s+/g, ' ').trim().slice(0, 40), ...(i.ask ? { ask: String(i.ask).replace(/\s+/g, ' ').trim().slice(0, 280) } : {}) })) : [];
-    return { state: v.state, ask, subject: String(v.subject || '').replace(/\s+/g, ' ').trim().slice(0, 40), ...(items.length ? { items } : {}) };
+    // Issue 962 (Answers in Inbox): the agent marked a done / fyi reply as the answer to the owner's own question.
+    return { state: v.state, ask, subject: String(v.subject || '').replace(/\s+/g, ' ').trim().slice(0, 40), ...(items.length ? { items } : {}), ...(v.answer === true && (v.state === 'done' || v.state === 'fyi') ? { answer: true } : {}) };
   }
   function followUpOf(v) {
     if (!v || typeof v !== 'object' || v.active !== true || !Number.isSafeInteger(v.count) || v.count < 1) return null;

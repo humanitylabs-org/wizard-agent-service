@@ -1417,6 +1417,38 @@ export const serverChecks = {
     await s.restart()
     assert.equal((await read())[own], t, 'durable across a restart')
   },
+  // Issue 962 (Answers in Inbox, switch wizard/answers-in-inbox in the Look file, off by default): every agent's
+  // injected contract tells it to mark the answer to the owner's own question with "answer": true (done / fyi only), and
+  // the Chats list row carries it so the shell's Smart inbox puts it in Inbox. Switch off: today's contract.
+  'answers-inbox': async s => {
+    const look = on => { const dir = join(s.root, 'Pages', 'wizard-look'); mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'look.json'), JSON.stringify({ version: 1, skin: null, tweaks: { 'wizard/smart-inbox': { on: true, at: Date.now() }, 'wizard/answers-in-inbox': { on, at: Date.now() } } })) }
+    const line = value => `Synthetic answer\n[WIZARD_STATUS_V1]${JSON.stringify(value)}[/WIZARD_STATUS_V1]`
+    const listed = async () => (await (await s.request('/api/sessions?view=list')).json()).data.find(x => x.id === 'wizard_parity')
+    const until = async (ok, label) => {
+      let last
+      for (let n = 0; n < 80; n++) { last = await ok(); if (last) return last; await new Promise(r => setTimeout(r, 25)) }
+      assert.fail(label)
+    }
+    assert.ok([200, 201].includes((await s.request('/api/sessions', post({ id: 'wizard_parity', source: 'wizard-mobile' }))).status))
+    look(false)
+    let run = await admit(s, { input: 'Synthetic question: does the synthetic bill affect us' })
+    assert.ok(!String(sent(s).instructions).includes('"answer":true'), `${s.kind}: switch off keeps today's contract`)
+    Object.assign([...s.runs.values()].at(-1), { status: 'completed', updated_at: Date.now() / 1000, output: line({ state: 'fyi', ask: 'Synthetic verdict.' }) })
+    assert.equal((await s.request(`/v1/runs/${run.run_id}`)).status, 200)
+    look(true)
+    run = await admit(s, { input: 'Synthetic question: and the second synthetic bill' })
+    assert.ok(String(sent(s).instructions).includes('add "answer":true to the status line'), `${s.kind}: every agent's contract marks answers to his own questions`)
+    assert.ok(String(sent(s).instructions).includes('Never add answer to progress notes'), `${s.kind}: and never progress notes`)
+    const answer = line({ state: 'fyi', ask: 'Synthetic verdict. Read the answer', answer: true }), now = Date.now() / 1000
+    Object.assign([...s.runs.values()].at(-1), { status: 'completed', updated_at: now, output: answer })
+    assert.equal((await s.request(`/v1/runs/${run.run_id}`)).status, 200)
+    const session = s.sessions.get('wizard_parity')
+    Object.assign(session, { hidden: false })
+    session.messages.push({ role: 'user', content: 'Synthetic question: and the second synthetic bill', timestamp: now - 5 }, { role: 'assistant', content: answer, timestamp: now })
+    const row = await until(async () => { const r = await listed(); return r?.attention?.answer === true ? r : null }, `${s.kind}: the list row carries the answer mark`)
+    assert.deepEqual([row.attention.state, row.attention.ask], ['fyi', 'Synthetic verdict. Read the answer'])
+    assert.notEqual(row.quietReply, true, `${s.kind}: an answer to his own question is never quiet`)
+  },
   // Issue 549: the agent inbox. One record per background task, captured as running before its worker starts and
   // updated from every finished run on its thread (status line, no status line, a killed worker), through each
   // runtime's real Service routes; the record survives a restart.
