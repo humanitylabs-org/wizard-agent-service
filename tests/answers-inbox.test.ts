@@ -31,7 +31,13 @@ async function fakeHermes(answer: (input: string) => string) {
     if (url.pathname === '/health') return json(200, { status: 'ok' })
     if (url.pathname === '/v1/capabilities') return json(200, { features: {} })
     if (req.method === 'GET' && url.pathname === '/api/sessions') return json(200, { data: [...rows.values()] })
+    if (req.method === 'POST' && url.pathname === '/api/sessions') {
+      if (rows.has(body.id)) return json(409, { error: 'exists' })
+      rows.set(body.id, { id: body.id, title: body.title || '', source: body.source || 'api_server', archived: false, hidden: body.hidden === true, started_at: Date.now() / 1000 })
+      return json(201, { session: rows.get(body.id) })
+    }
     const one = url.pathname.match(/^\/api\/sessions\/([^/]+)$/)
+    if (req.method === 'PATCH' && one) { const row = rows.get(decodeURIComponent(one[1])); if (!row) return json(404, {}); Object.assign(row, body); return json(200, { session: row }) }
     if (req.method === 'GET' && one) { const row = rows.get(decodeURIComponent(one[1])); return row ? json(200, { session: row }) : json(404, { error: 'not found' }) }
     const msgs = url.pathname.match(/^\/api\/sessions\/([^/]+)\/messages$/)
     if (req.method === 'GET' && msgs) return json(200, { object: 'list', data: messages.get(decodeURIComponent(msgs[1])) ?? [] })
@@ -40,7 +46,7 @@ async function fakeHermes(answer: (input: string) => string) {
       instructions.push(String(body.instructions || ''))
       const id = body.session_id, input = typeof body.input === 'string' ? body.input : JSON.stringify(body.input)
       const t = Date.now() / 1000, out = answer(input)
-      if (!rows.has(id)) rows.set(id, { id, title: 'Open-weight bill', source: 'api_server', archived: false, started_at: t })
+      if (!rows.has(id)) rows.set(id, { id, title: 'Open-weight bill', source: 'api_server', archived: false, hidden: false, started_at: t })
       const list = messages.get(id) ?? []
       list.push({ id: list.length + 1, session_id: id, role: 'user', content: input, timestamp: t })
       list.push({ id: list.length + 1, session_id: id, role: 'assistant', content: out, timestamp: t + 0.5 })
@@ -55,7 +61,7 @@ async function fakeHermes(answer: (input: string) => string) {
   })
   await new Promise<void>(r => server.listen(0, '127.0.0.1', () => r()))
   servers.push(server)
-  return { origin: `http://127.0.0.1:${(server.address() as any).port}`, instructions }
+  return { origin: `http://127.0.0.1:${(server.address() as any).port}`, instructions, rows }
 }
 
 // The owner's switches in his Look file (Settings > Try new features).
@@ -90,6 +96,17 @@ const listRow = async (base: string, id: string) => {
 }
 const inbox = async (base: string) => (await (await fetch(`${base}/wizard/v1/agent-inbox`)).json()).records as any[]
 const settle = () => new Promise(r => setTimeout(r, 400))
+// His words to the orb, which the box runs in the background (a hidden worker thread and an agent-inbox record).
+const say = (base: string, text: string) => fetch(`${base}/wizard/v1/route`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text, accept_dump: true }) })
+async function backgroundAnswer(answers: boolean) {
+  const { base, hermes } = await box(answers)
+  const routed = await (await say(base, 'Note to self: research whether the open weight bill affects Tinfoil')).json()
+  expect(routed.cmd).toMatchObject({ route: 'dump' })
+  const thread = routed.cmd.thread_id
+  await until(() => inbox(base), r => r.some(x => x.thread_id === thread && x.state !== 'running'))
+  await settle()
+  return { base, hermes, thread }
+}
 
 describe('issue 962: answers to the owner\'s own questions reach Inbox (switch wizard/answers-in-inbox)', { timeout: 60_000 }, () => {
   it('the contract tells agents about "answer" only while the switch is on, in both reply styles', () => {
@@ -135,6 +152,20 @@ describe('issue 962: answers to the owner\'s own questions reach Inbox (switch w
     await send(base, 'wizard_q_2', '[Wizard schedule] nightly digest', 'q-2')
     await settle(); await settle()
     expect((await inbox(base)).filter(r => r.thread_id === 'wizard_q_2')).toHaveLength(0)
+  })
+
+  it('switch on: a background answer to his own question (said to the orb) lists in Chats with the mark; off, its worker stays hidden', async () => {
+    const on = await backgroundAnswer(true)
+    expect(on.hermes.instructions.at(-1)).toContain(ANSWER_RULE)
+    const row = await until(() => listRow(on.base, on.thread), r => r?.wizard_attention?.answer === true)
+    expect(row).toBeTruthy()
+    expect(row.wizard_attention).toMatchObject({ state: 'fyi', ask: VERDICT, answer: true })
+    expect(on.hermes.rows.get(on.thread).hidden).toBe(false)
+    // The record is kept as before (catch me up still has it).
+    expect((await inbox(on.base)).filter(r => r.thread_id === on.thread)).toHaveLength(1)
+    const off = await backgroundAnswer(false)
+    expect(off.hermes.rows.get(off.thread).hidden).toBe(true)
+    expect(await listRow(off.base, off.thread)).toBeUndefined()
   })
 
   it('switch off: the contract is unchanged and the same reply is filed as before', async () => {

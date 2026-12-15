@@ -4706,6 +4706,9 @@ function buildWizardServer(options, lifetime) {
     try {
       const id = agent || MAIN_AGENT_ID
       if (!agentInbox.linked(id, sessionId)) return
+      // Issue 962 (Answers in Inbox): a background worker's answer to his own question (a research request said to the
+      // orb) lists in Chats, so the shell's Smart inbox puts it in Inbox; the record is kept as before.
+      if (run.status === 'completed' && answersInboxOn() && parseStatus(typeof run.output === 'string' ? run.output : '')?.answer === true && agentInbox.ownerTurnPending(id, sessionId)) inboxShowThread(id, sessionId, { refresh: true })
       if (readerNoteRun(id, sessionId, run, runId)) return
       // More work still on its way for this thread (another queued or running turn): a fyi is progress, not the end.
       // Owed heavy work is probed through the same guard: it would hold a done back as fyi.
@@ -4765,6 +4768,11 @@ function buildWizardServer(options, lifetime) {
   // unhide is tried again at his next turn (the record is only marked once Hermes took it).
   const inboxOwnerTurn = (agent, sessionId) => {
     if (!sessionId || !agentInboxOn() || !agentInbox.ownerTurnPending(agent, sessionId)) return
+    inboxShowThread(agent, sessionId)
+  }
+  // The hidden worker thread lists in Chats again, for good (inboxOwnerTurn; issue 962: a background answer to his own
+  // question). `refresh` re-reads the chat listing at once, for a show no owner request is about to touch.
+  const inboxShowThread = (agent, sessionId, { refresh = false } = {}) => {
     // Issue 631: a thread the private default agent's Send to inbox hid comes back through that agent's own Hermes.
     const routed = agent !== MAIN_AGENT_ID && agent === privateDefaultId()
     const hidden = (agent === MAIN_AGENT_ID || routed) && agentInbox.mayHide(agent, sessionId)
@@ -4775,6 +4783,11 @@ function buildWizardServer(options, lifetime) {
           if (!shown.ok) throw new Error(`unhide ${shown.status}`)
         } else if (hidden) await hermesJson(`/api/sessions/${encodeURIComponent(sessionId)}`, { method: 'PATCH', body: JSON.stringify({ hidden: false }) })
         agentInbox.ownerTurn(agent, sessionId)
+        if (refresh && hidden) {
+          canonicalSessionCache.expiresAt = 0
+          await refreshCanonicalSessionsAfterNow().catch(() => undefined)
+          listCache.touch()
+        }
       } catch (error) { console.warn(`[agent-inbox] owner thread not shown again: ${error?.message || error}`) }
     })()
   }
