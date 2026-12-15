@@ -349,7 +349,7 @@ test('bad input is a plain 400 before any inference', async () => {
   const claude = await fakeApp('claude', good('claude-haiku-4-5'))
   const t = await boot([claude])
   try {
-    const bad = [{}, { text: '' }, { text: '   ' }, { text: '???' }, { text: 'x'.repeat(129) }, { text: 'a b c d e f g h i' },
+    const bad = [{}, { text: '' }, { text: '   ' }, { text: '???' }, { text: 'x'.repeat(1201) }, { text: 'a '.repeat(201).trim() },
       { text: 'ok', before: 'y'.repeat(1601) }, { text: 'ok', extra: 1 }, { text: 'ok', frame: 'a\nb' }, { text: 'ok', agent: 'Bad Agent' }, { text: 'ok\u0000x' }, { text: 5 }]
     for (const body of bad) {
       const r = await post(t.port, body)
@@ -361,6 +361,43 @@ test('bad input is a plain 400 before any inference', async () => {
     assert.equal((await post(t.port, JSON.stringify({ text: 'ok', before: 'z'.repeat(20000) }), { raw: true })).status, 413)
     assert.equal(claude.calls.length, 0, 'no connection app was called')
   } finally { await t.close() }
+})
+
+// wizard-ux issue 2991: a word, a sentence or a whole paragraph is explained; the selection reaches the model whole,
+// with its context, under the one prompt that handles both.
+test('a word, a sentence and a full paragraph each reach the model whole with their context', async () => {
+  const claude = await fakeApp('claude', good('claude-haiku-4-5'))
+  const t = await boot([claude])
+  const sentence = "The demiurge appears in Plato's Timaeus as a craftsman who shapes the world from an eternal model."
+  const paragraph = `${sentence} ${'He looks to the unchanging forms and makes the visible cosmos as good a likeness of them as matter allows. '.repeat(8)}`.trim()
+  try {
+    assert.ok(paragraph.length > 900 && paragraph.length <= 1200 && paragraph.split(/\s+/u).length <= 200, `paragraph ${paragraph.length}`)
+    for (const text of ['demiurge', sentence, paragraph]) {
+      const before = 'Context before. ', after = ' Context after.'
+      const r = await post(t.port, { text, before, after, frame: 'Philosopher', agent: 'main' })
+      assert.equal(r.status, 200, `${text.length} chars`)
+      assert.equal(lines(r.text).at(-1).text, ANSWER)
+      const content = inferCalls(claude).at(-1).body.messages[0].content
+      assert.ok(content.includes(`Selected text:\n${text}`), 'the selection is sent whole')
+      assert.ok(content.includes(`${before}${text}${after}`), 'with its passage')
+    }
+    assert.match(SYSTEM, /word or short phrase, give its meaning here/)
+    assert.match(SYSTEM, /sentence or longer passage, say plainly what it is saying/)
+    assert.match(SYSTEM, /1–3 plain English sentences/)
+    assert.match(SYSTEM, /never exceeding 70 words/)
+    // Over the limit is still a plain 400 that names it, before any inference.
+    const n = claude.calls.length
+    const over = await post(t.port, { text: `${paragraph} ${'more '.repeat(60)}`.trim() })
+    assert.equal(over.status, 400); assert.match(JSON.parse(over.text).detail, /1200 characters and 200 words/)
+    assert.equal(claude.calls.length, n)
+  } finally { await t.close() }
+})
+
+test('a full paragraph plus 800 characters each side fits the passage the model reads', () => {
+  const text = 'w '.repeat(200).trim().padEnd(1200, 'x')
+  const parsed = parseLookup({ text, before: `${'a'.repeat(900)}END`, after: `START${'b'.repeat(900)}` })
+  assert.equal(parsed.text.length, 1200)
+  assert.equal(passageOf(parsed).length, 2800)
 })
 
 test('only the nearest 800 characters each side reach the model', () => {

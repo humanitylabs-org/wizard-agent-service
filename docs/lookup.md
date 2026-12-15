@@ -1,17 +1,20 @@
 # AI Look up (`POST /wizard/v1/lookup/stream`)
 
-Stateless, fast-model explanation of a selected word or phrase inside one chat message. Powers **Look up** in the
+Stateless, fast-model explanation of a selected word, phrase, sentence or paragraph inside one chat message. Powers **Look up** in the
 Chats text-selection menu (wizard-ux `web/core/lookup-pop.js`). A core WizardOS feature (issue 885): it depends on no
 optional app's helper; apps that want Look up (Wisdom) use this endpoint.
 
 Request (owner session, same-origin JSON): `{text, before?, after?, frame?, agent?, session?}`
-- `text` ≤128 chars / 8 words; `before`/`after` ≤1600 accepted, the nearest 800 characters each side are used;
+- `text` ≤1200 chars / 200 words (about a paragraph; wizard-ux issue 2991: a word gets its meaning in this message,
+  a sentence or passage gets what it is saying plus any unfamiliar idea, from one prompt; wizard-ux cuts a longer
+  selection to its first ~1200 characters and says so); `before`/`after` ≤1600 accepted, the nearest 800 characters each side are used;
   `frame` ≤80 chars one-line thread label; `agent`/`session` let the server refuse private sources.
 - Bad input: plain `400 {error:'invalid_request'}`; non-JSON `415`; >16 KB `413`; private agent / incognito /
   hidden session `403 private_thread` (checked before any route is read).
 
 Response: `application/x-ndjson`, `{type:'delta',text}`… then exactly one `{type:'done',text,model,provider}` or
-`{type:'error',status,error}`. Deltas are provisional; `{type:'reset'}` means the route that streamed them failed and
+`{type:'error',status,error}`. The model reads the selection whole plus its ≤800-character context each side
+(at most 2,800 characters). Deltas are provisional; `{type:'reset'}` means the route that streamed them failed and
 the next one starts over (drop the partial text). `done.text` is validated (3-70 words, ≤700 chars, one paragraph, no
 markdown/links/lists, not just the term); `done.model` is the fast model that answered (for example
 `claude-haiku-4-5`), never a fixed literal.
