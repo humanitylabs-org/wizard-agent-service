@@ -1095,6 +1095,26 @@
       "policy_exemptions": []
     },
     {
+      "id": "answers-inbox",
+      "description": "Answers in Inbox (issue 962, switch wizard/answers-in-inbox in the Look file, the same switch as the shell's Inbox rule for marked answers, off by default; WIZARD_ANSWERS_INBOX 1 forces it on, 0 off). On: the status contract injected into every agent's runs (main, routed and heavy relay, Wizard and Own reply styles) tells the agent to add \"answer\": true to a done or fyi status that answers a question or research request the owner himself asked, with the one-line verdict and Read the answer as the ask, and never on progress notes, handoffs, confirmations or agent-started updates. The status keeps answer only on done and fyi; the Chats list row (full and view=list) carries it on attention; on the main agent such a run is never marked quiet or filed in the agent inbox (the shell's Smart inbox puts it in Inbox once). Off: contract, list rows, quiet marks and records exactly as before.",
+      "layer": "server",
+      "how_to_test": "Through each runtime's actual Service HTTP routes with the switch flipped in <root>/Pages/wizard-look/look.json (Smart inbox on): off, the dispatched run's instructions carry no answer rule; on, they do for every kind, and a run ending fyi with answer true shows attention.answer on the view=list row and is not quietReply. tests/answers-inbox.test.ts covers the contract in both styles, the status normalizer, the catch-up mirror of the shell rule, the list row and quiet mark with the switch on, an agent-started answer not filed in the agent inbox, and switch off unchanged. Synthetic HTTP fixture evidence, not live box proof.",
+      "source_refs": [
+        "server/thread-status.mjs",
+        "server/session-list-view.mjs",
+        "server/catch-up.mjs",
+        "server/service.mjs",
+        "server/agents-http.mjs",
+        "server/agent-heavy-relay.mjs",
+        "server/index.mjs"
+      ],
+      "reference_tests": [
+        "tests/answers-inbox.test.ts"
+      ],
+      "fixture": "answers-inbox",
+      "policy_exemptions": []
+    },
+    {
       "id": "typed-routing",
       "description": "Typed messages can go quiet too (issue 669, behind the Smart inbox switch wizard/smart-inbox in the Look file, off by default; WIZARD_SMART_INBOX 1/0 forces it). A typed first message's Sent row keeps its first run's outcome; server/typed-routing.mjs judges each typed shadow guess (background = dump or reminder, visible = anything else; a reply phrase, a question or let me know when is always visible) against what the owner did: his Sent correction first, a blocker or failure is neutral, a reply he typed in the thread means visible, a finished answer left alone for 24 h means background. GET /wizard/v1/sent carries typed_routing (on, switch, graduated, typed, pending, neutral, all / background / visible {judged, matched, rate}, gate) and typed_guess / typed_verdict on each typed row; GET /wizard/v1/sent/typed serves typed_routing alone. The gate counts the background guesses: at least 50 of the newest 200 judged, 90% right. Switch on and gate met: POST /wizard/v1/route with source typed and accept_dump (owner same-origin JSON) decides with the same guess as the shadow one (his words, an exact earlier correction, a private router only, 5 s) and a task starts the orb's hidden worker (record source typed:dump, Sent row source typed route dump with would_route, Sent > Working, a blocker or failure back to Inbox); Should have replied on it opens the thread and counts as a miss. Anything else answers route agent at once with typed.why and no Sent row. Switch off: route agent (why switch_off), nothing captured; the orb route is unchanged. Main agent only: the Sent log and the worker are the main agent's.",
       "layer": "server",

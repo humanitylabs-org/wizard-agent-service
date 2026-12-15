@@ -222,6 +222,8 @@ server = createWizardServer({
   privateFirst: envChoice(process.env.WIZARD_PRIVATE_FIRST),
   // Smart inbox (issue 667): follows the owner's `wizard/smart-inbox` switch; '1' forces it on, '0' off.
   smartInbox: envChoice(process.env.WIZARD_SMART_INBOX),
+  // Answers in Inbox (issue 962): follows the owner's `wizard/answers-in-inbox` switch; '1' forces it on, '0' off.
+  answersInbox: envChoice(process.env.WIZARD_ANSWERS_INBOX),
   offersLapse: envChoice(process.env.WIZARD_OFFERS_LAPSE),
   // Attention triage (issue 771): follows the owner's `wizard/attention-triage` switch; '1' forces it on, '0' off.
   attentionTriage: envChoice(process.env.WIZARD_ATTENTION_TRIAGE),

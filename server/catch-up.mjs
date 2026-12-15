@@ -195,8 +195,11 @@ const askedForAnswer = r => {
 const reminderSet = r => r?.route === 'reminder' || r?.would_route === 'reminder' || REMIND.test(String(r?.text || ''))
 /** Smart inbox: 'inbox' or 'sent' for a finished, listed thread. `last` is his newest Sent row (sent log view) or null,
  *  `turns` the thread's lastTurns, `delivery` a scheduled run or a pinned thread. Pure. */
-export function smartPlace({ last = null, turns = null, delivery = false } = {}) {
+export function smartPlace({ last = null, turns = null, delivery = false, answers = false } = {}) {
   if (last?.state === 'failed') return 'inbox'
+  // Issue 962 (Answers in Inbox, wizard/answers-in-inbox): a readable reply the agent marked as the answer to his own
+  // question is Inbox (wizard-ux smartPlace, same switch).
+  if (answers === true && turns?.answered && turns.status?.answer === true && ['done', 'fyi'].includes(turns.status.state) && !SILENT.test(turns.reply || '')) return 'inbox'
   if (last && ['done', 'needs_you'].includes(last.state) && !noAnswer(last) && askedForAnswer(last)) return 'inbox'
   const readable = !SILENT.test(turns?.reply || '') && (!turns?.status || ['done', 'fyi'].includes(turns.status.state))
   if (!readable) return 'sent'
@@ -208,7 +211,7 @@ export function smartPlace({ last = null, turns = null, delivery = false } = {})
   return 'inbox'
 }
 // Issue 710: on the Sent line only when the Sent tab shows it (Smart inbox on: not in Inbox).
-const inSentTab = (row, listed, turns) => !(row?.smart && listed && smartPlace({ last: row.last || null, turns, delivery: Boolean(row.delivery) }) === 'inbox')
+const inSentTab = (row, listed, turns) => !(row?.smart && listed && smartPlace({ last: row.last || null, turns, delivery: Boolean(row.delivery), answers: row.answers === true }) === 'inbox')
 
 function emptyState() { return { schema: 1, last: null, history: [], shown_records: {}, deferred: { chats: {}, items: [] }, cleared: {} } }
 

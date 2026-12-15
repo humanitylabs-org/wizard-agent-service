@@ -897,7 +897,7 @@ export async function proxyToAgent(ctx, { agent, method, upstreamPath, searchPar
     // Issue 631: the private default agent's own turn notes (a signal sweep posted into its Daily).
     const own = await ctx.routedTurnNote?.(agent, sessionId, value, request) || ''
     // Issue 748: an agent that may never mark a thread needs_you (Philosopher) gets the contract without it.
-    value = { ...value, instructions: withStatusNever(withSmartInbox(withAskMax(ctx.runInstructions || agentRunInstructions(ctx.responseStyle?.()), ctx.askMax?.() ?? 140), ctx.smartInbox?.() === true) + (note ? `\n\n${note}` : '') + (followUp ? `\n${followUp}` : '') + (own ? `\n${own}` : ''), statusNever(agent)) + (screenContext ? `\n\n${screenContext}` : '') + (screenNote ? `\n\n${screenNote}` : '') }
+    value = { ...value, instructions: withStatusNever(withSmartInbox(withAskMax(ctx.runInstructions || agentRunInstructions(ctx.responseStyle?.()), ctx.askMax?.() ?? 140), ctx.smartInbox?.() === true, ctx.answersInbox?.() === true) + (note ? `\n\n${note}` : '') + (followUp ? `\n${followUp}` : '') + (own ? `\n${own}` : ''), statusNever(agent)) + (screenContext ? `\n\n${screenContext}` : '') + (screenNote ? `\n\n${screenNote}` : '') }
     delete value.delegation_delivery
     delete value.response_rendering
   }
