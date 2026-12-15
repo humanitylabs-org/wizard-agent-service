@@ -329,6 +329,51 @@ def uses_claude_login(agent: dict) -> bool:
     return agent.get("privacy") == "standard" and (agent.get("model") or {}).get("provider") == "anthropic"
 
 
+CLAUDE_TARGET = "/claude"
+
+
+def load_claude_source(runtime_dir: Path):
+    """The vendored Claude login source resolver (restricted-agent/claude_source.py, byte-identical upstream)."""
+    spec = importlib.util.spec_from_file_location("runtime_claude_source", Path(runtime_dir) / "claude_source.py")
+    if spec is None or spec.loader is None:
+        raise RuntimeFailure("claude_source_resolver_missing", 500)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def engine_claude_source(module) -> dict | None:
+    """The running Claude engine's exact /claude mount, resolved by the vendored claude_source.py (`module`): the
+    app's own volume, or the folder it binds (alongside: the host's ~/.claude, wam claude_login.py). None when no
+    single engine runs or Docker can't say. Only mount metadata is read, never the app's env or a token."""
+    try:
+        ids = docker(["ps", "-q", "--filter", "label=com.docker.compose.service=" + module.ENGINE_SERVICE],
+                     timeout=30).stdout.split()
+        if not ids:
+            return None
+        # Request only source metadata: never retrieve the app's env/command.
+        fmt = ('{"Config":{"Labels":{"com.docker.compose.service":'
+               '{{json (index .Config.Labels "com.docker.compose.service")}}}},'
+               '"State":{"Running":{{json .State.Running}}},"Mounts":{{json .Mounts}}}')
+        records = docker(["inspect", "--format", fmt, *ids], timeout=30).stdout.splitlines()
+        return module.resolve([json.loads(line) for line in records])
+    except (RuntimeFailure, subprocess.TimeoutExpired, ValueError, TypeError):
+        return None
+
+
+def volume_target(entry) -> str:
+    if isinstance(entry, dict):
+        return str(entry.get("target") or "")
+    parts = str(entry).split(":")
+    return parts[1] if len(parts) >= 2 else ""
+
+
+def claude_mount_of(volumes) -> str:
+    """The override's own /claude entry for an agent ("" when it has none: the recipe's volume applies)."""
+    found = [v for v in (volumes if isinstance(volumes, list) else []) if volume_target(v) == CLAUDE_TARGET]
+    return str(found[-1]) if found else ""
+
+
 def private_search_service(agent: dict, proxy_image: str) -> dict:
     """Official websearch attestation proxy; no second network/uplink or key copy.
 
@@ -578,32 +623,14 @@ class RestrictedDriver:
                       timeout=timeout, env=env)
 
     def _claude_source_module(self):
-        spec = importlib.util.spec_from_file_location("runtime_claude_source", self.runtime_dir / "claude_source.py")
-        if spec is None or spec.loader is None:
-            raise RuntimeFailure("claude_source_resolver_missing", 500)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
+        return load_claude_source(self.runtime_dir)
 
     def claude_source(self, agent: dict) -> dict | None:
         # Read authorization from the current owner record, not helper env/model
         # credentials. Private agents must not even inspect the connection app.
         if not restricted(agent) or not uses_claude_login(agent):
             return None
-        module = self._claude_source_module()
-        try:
-            ids = docker(["ps", "-q", "--filter", "label=com.docker.compose.service=" + module.ENGINE_SERVICE],
-                         timeout=30).stdout.split()
-            if not ids:
-                return None
-            # Request only source metadata: never retrieve the app's env/command.
-            fmt = ('{"Config":{"Labels":{"com.docker.compose.service":'
-                   '{{json (index .Config.Labels "com.docker.compose.service")}}}},'
-                   '"State":{"Running":{{json .State.Running}}},"Mounts":{{json .Mounts}}}')
-            records = docker(["inspect", "--format", fmt, *ids], timeout=30).stdout.splitlines()
-            return module.resolve([json.loads(line) for line in records])
-        except (RuntimeFailure, subprocess.TimeoutExpired, ValueError, TypeError):
-            return None
+        return engine_claude_source(self._claude_source_module())
 
     def sync_home(self, agent: dict) -> None:
         """Copy the Service-managed files into the agent-owned home: a one-shot, no-network, read-only container with
@@ -851,13 +878,43 @@ class RuntipiDriver:
                 return None
         return builder_source(given)
 
-    def _override(self, agent: dict, rt) -> None:
+    def _claude_engine_source(self) -> dict | None:
+        try:
+            module = load_claude_source(RESTRICTED_DIR)
+        except (RuntimeFailure, OSError):
+            return None
+        return engine_claude_source(module)
+
+    def claude_login_mount(self, agent: dict, source=False) -> str | None:
+        """Issue 969: the /claude this agent's owner override should carry. A standard Claude agent uses the box's one
+        Claude sign-in, which is whatever the running Claude engine mounts at /claude. On a fresh box that is the
+        app's volume, already in the package recipe (""): no override entry. After `wam alongside` the engine binds
+        the host's Claude folder; the agent binds the same folder, so it never keeps an orphaned copy nobody renews
+        (two copies of a single-use refresh token sign each other out). "" for every other agent too, so a bind left
+        from before never reaches a private or non-Claude agent. None: the engine can't be read (Claude app stopped
+        or missing), so the override is left as it is."""
+        if restricted(agent) or not uses_claude_login(agent):
+            return ""
+        if source is False:
+            source = self._claude_engine_source()
+        if not source:
+            return None
+        if source.get("type") == "bind":
+            return f"{source['source']}:{CLAUDE_TARGET}"
+        return ""
+
+    def _override(self, agent: dict, rt, claude_source=False) -> None:
         doc = {"services": {}}
         main, _ = service_names(agent)
+        claude = self.claude_login_mount(agent, claude_source)
+        if claude:
+            doc["services"][main] = {"volumes": [claude]}
         if self.home_mount == "alongside":
             home = self.agents.home(agent["id"])
             st = home.stat()
-            doc["services"][main] = {"volumes": [f"{home}:/opt/data"], "environment": {"HERMES_UID": str(st.st_uid), "HERMES_GID": str(st.st_gid)}}
+            service = doc["services"].setdefault(main, {})
+            service["volumes"] = [f"{home}:/opt/data"] + service.get("volumes", [])
+            service["environment"] = {"HERMES_UID": str(st.st_uid), "HERMES_GID": str(st.st_gid)}
         builder = None if restricted(agent) else self._builder_source()
         if builder:
             # Issue 810: the box's system skills, read-only, at the main agent's path (config.yaml lists them).
@@ -870,7 +927,7 @@ class RuntipiDriver:
             # "security_opt items at 0 and 1 are equal").
             doc["services"][f"{main}-search"] = private_search_service(agent, self.proxy_image)
             doc["services"].setdefault(main, {})["depends_on"] = [f"{main}-search"]
-        if doc["services"]:
+        if doc["services"] or claude == "":
             # Merge into the app's override, never replace it: wam keeps its own blocks there (e.g. the app
             # network's `networks: !override`, YAML with compose tags), and the owner may have lines of his own.
             before = rt.req("GET", f"/user-config/{self.urn(agent)}") or {}
@@ -883,6 +940,15 @@ class RuntipiDriver:
                 services = merged.get("services")
                 if services is None:
                     services = merged["services"] = {}
+                stripped = False
+                if claude == "" and isinstance(services.get(main), dict) and isinstance(services[main].get("volumes"), list):
+                    # Issue 969: the engine is back on its own volume (or this agent must not see the login): drop
+                    # the bind this helper wrote, so the recipe's volume applies again.
+                    kept = [v for v in services[main]["volumes"] if volume_target(v) != CLAUDE_TARGET]
+                    stripped = len(kept) != len(services[main]["volumes"])
+                    services[main]["volumes"] = kept
+                if not doc["services"] and not stripped:
+                    return
                 search_name = f"{main}-search"
                 if search_name in services and search_name in doc["services"] and services[search_name] != doc["services"][search_name]:
                     raise ValueError()
@@ -1115,6 +1181,86 @@ class RuntipiDriver:
                     return
                 time.sleep(wait_s)
         thread = threading.Thread(target=run, name="builder-mounts", daemon=True)
+        thread.start()
+        return thread
+
+    def reconcile_claude_logins(self, lock: threading.Lock = LOCK) -> dict:
+        """Issue 969: every standard Claude agent uses the /claude the running Claude engine mounts. `wam alongside`
+        (or `--off`) moves the engine's sign-in after agents were installed, and nothing re-applies them, so they kept
+        an orphaned copy of the login that expired. Checked when the helper starts and every few minutes: an agent
+        whose override disagrees gets the right one, and a running agent is restarted once to pick it up.
+        Returns {agent id: outcome} for the agents it changed; 'retry' means Runtipi did not answer yet."""
+        done: dict = {}
+        source = self._claude_engine_source()
+        if not source:
+            return done   # no single running engine: nothing to follow, change nothing
+        try:
+            ids = sorted(p.name for p in self.agents.root.iterdir() if p.is_dir() and ID_RE.match(p.name))
+        except OSError:
+            return done
+        for agent_id in ids:
+            try:
+                agent = self.agents.read(agent_id)
+            except RuntimeFailure:
+                continue
+            if restricted(agent) or agent.get("imported") or agent["runtime"].get("admission") == "importing":
+                continue
+            want = self.claude_login_mount(agent, source)
+            try:
+                with lock:
+                    rt = self.cli.Config().runtipi()
+                    if not self._installed(rt, agent):
+                        continue
+                    text = (rt.req("GET", f"/user-config/{self.urn(agent)}") or {}).get("dockerCompose") or ""
+                    loads, _ = _override_codec(text)
+                    services = ((loads(text) if text.strip() else {}) or {}).get("services") or {}
+                    main, _ = service_names(agent)
+                    if claude_mount_of((services.get(main) or {}).get("volumes")) == want:
+                        # The override is right, but a restart that failed after it was saved leaves the running
+                        # agent on the old login: compare what the running container really mounts.
+                        if self._running_claude_mount(agent) in (None, want):
+                            continue
+                    status = ((rt.app(self.urn(agent)) or {}).get("app") or {}).get("status")
+                    self._override(agent, rt, source)
+                    if status == "running":
+                        self._stopped(agent)
+                        self.start(agent)
+                    done[agent_id] = "restarted" if status == "running" else "changed"
+            except Exception as error:  # noqa: BLE001  (Runtipi not up yet, or one odd agent: never stop the others)
+                sys.stderr.write(f"[agent-runtime] claude login for {agent_id}: {str(error)[:200]}\n")
+                done[agent_id] = "retry"
+        if done:
+            sys.stderr.write(f"[agent-runtime] claude login follows the Claude app: {json.dumps(done, sort_keys=True)}\n")
+        return done
+
+    def _running_claude_mount(self, agent: dict) -> str | None:
+        """What the agent's running container mounts at /claude, in claude_login_mount's form ("" for the app's
+        volume), or None when no container runs or Docker can't say."""
+        main, _ = service_names(agent)
+        try:
+            ids = docker(["ps", "-q", "--filter", f"label=com.docker.compose.project={self.project(agent['id'])}",
+                          "--filter", f"label=com.docker.compose.service={main}"], timeout=30).stdout.split()
+            if len(ids) != 1:
+                return None
+            mounts = json.loads(docker(["inspect", "--format", "{{json .Mounts}}", ids[0]], timeout=30).stdout or "[]")
+        except (RuntimeFailure, subprocess.TimeoutExpired, ValueError, TypeError):
+            return None
+        found = [m for m in mounts if isinstance(m, dict) and m.get("Destination") == CLAUDE_TARGET]
+        if not found:
+            return None
+        if found[0].get("Type") == "bind":
+            return f"{found[0].get('Source')}:{CLAUDE_TARGET}"
+        return "" if found[0].get("Name") == CLAUDE_LOGIN_VOLUME else None
+
+    def watch_claude_logins(self, every_s: float = 300.0) -> threading.Thread:
+        def run():
+            while True:
+                try:
+                    self.reconcile_claude_logins()
+                except Exception as error:  # noqa: BLE001  (keep watching)
+                    sys.stderr.write(f"[agent-runtime] claude login check failed: {str(error)[:200]}\n")
+                time.sleep(every_s)
+        thread = threading.Thread(target=run, name="claude-logins", daemon=True)
         thread.start()
         return thread
 
@@ -2207,6 +2353,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write(f"[agent-runtime] {args.driver} driver on {where}, agents in {agents.root}\n")
         if isinstance(driver, RuntipiDriver):
             driver.reconcile_in_background()   # issue 810: earlier agents get the system-skills mount once
+            driver.watch_claude_logins()       # issue 969: agents follow the Claude app's sign-in after `wam alongside`
         server.serve_forever()
     finally:
         incognito.close()

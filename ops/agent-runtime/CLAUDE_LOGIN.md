@@ -53,6 +53,17 @@ Code, which can refresh and rewrite `.credentials.json`. Standard legacy consume
 therefore remain refresh-capable; changing them or the app is outside this PR.
 The read-only/access-only projection deliberately does not copy that co-ownership.
 
+Standard (nonrestricted) agents follow the same running engine (issue 969). The
+package recipe mounts the app's `wizard-ai-accounts-claude` volume at `/claude`;
+when the engine binds a folder instead (`wam alongside`: the host's `~/.claude`,
+or an app-owned share), the Runtipi driver's owner override binds that same
+folder at `/claude`, and removes it again when the engine is back on its volume.
+`RuntipiDriver.reconcile_claude_logins()` checks this when the helper starts and
+every five minutes and restarts a running agent once when its source changed, so
+agents never keep an orphaned copy of a single-use refresh token. Private or
+non-Claude agents never get the bind. An unreadable engine (app stopped) changes
+nothing.
+
 ## Missing/disconnected login and lifecycle
 
 Missing app: omit the grant override and start normally. Present app with no
