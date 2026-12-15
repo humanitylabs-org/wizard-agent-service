@@ -3929,6 +3929,21 @@
       "policy_exemptions": []
     },
     {
+      "id": "chats-triple-tap-new",
+      "description": "Triple tap AI chats for a New chat (wizard-ux issue 2994, shell switch wizard/chats-triple-tap-new, off by default): on a phone, a third quick tap on the bottom bar's AI chats icon (within 450 ms of the double tap's second tap, by the touches' own times) opens the main agent's blank New chat through CHATS.openNewDraft (the list +'s flow) with its field focused inside the tap. From a main or routed thread the double tap first closes it as Back does, keeping its typed reply; a thread or Incognito New chat whose leave was refused stays as it is. Nothing is sent or created. One tap, the double tap to Inbox, the + and the desktop are unchanged. Off changes nothing.",
+      "layer": "ux",
+      "how_to_test": "Browser: node tests/qa-chats-triple-tap.cjs in wizard-ux (phone 390 px, synthetic box with the main agent and a routed Claude agent): switch on, three quick taps from Home, Sent, the Chats menu, an open main-agent chat and an open routed-agent chat each open one blank main-agent New chat with its field focused inside the click, the typed replies in both threads kept, nothing sent; single tap, double tap, spaced taps, hold, swipe and + unchanged; a refused Incognito leave is not bypassed; switch off, no New chat. The gesture opens only the main agent's New chat, so host-profile, container and restricted threads differ only in being left (the same chatsBack path); synthetic fixtures only, no live evidence is claimed.",
+      "source_refs": [
+        "wizard-ux/web/app-chatsswitch.js",
+        "wizard-ux/web/core/phone-bar.js"
+      ],
+      "reference_tests": [
+        "wizard-ux/tests/qa-chats-triple-tap.cjs"
+      ],
+      "fixture": null,
+      "policy_exemptions": []
+    },
+    {
       "id": "reply-card-top",
       "description": "Reply link card at the top (humanitylabs-org/wizard-ux issue 2927, shell switch wizard/reply-card-top, off by default; desktop only): with the switch on, the card for a link in a reply sits just under its chat's header at the chat's right edge, and hover or keyboard focus shows the preview right under the card, as wide as it, with the phone menus' pointer up to it; with too little room above the composer, or a chat too narrow, no preview loads or shows and the card with its Open stays. The card, its place, Open and dismiss are the same for the main agent's thread and every routed agent's thread. Off changes nothing.",
       "layer": "ux",
