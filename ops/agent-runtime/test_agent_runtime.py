@@ -1047,6 +1047,7 @@ class ClaudeLoginFollowsEngineTest(unittest.TestCase):
         driver.builder_dir = Path(d) / "no-bundle"
         driver.engine = source
         driver._claude_engine_source = lambda: driver.engine
+        driver._running_claude_mount = lambda agent: None
         return driver
 
     def agent(self, d, agent_id="phil", privacy="standard", provider="anthropic"):
@@ -1125,6 +1126,42 @@ class ClaudeLoginFollowsEngineTest(unittest.TestCase):
             self.assertEqual(driver.reconcile_claude_logins(), {"phil": "restarted", "idle": "changed"})
             self.assertEqual(self.vols(states, "agent-phil"), [])
             self.assertEqual(order, [("stop", "phil"), ("start", "phil")])
+
+    def test_a_restart_that_failed_after_the_override_was_saved_is_tried_again(self):
+        with tempfile.TemporaryDirectory() as d:
+            driver = self.driver(d, self.HOST)
+            self.agent(d, "phil")
+            states, order, fail = {}, [], [True]
+            rt = self.runtipi(states)
+            driver.cli = mock.Mock(); driver.cli.Config.return_value.runtipi.return_value = rt
+            driver._installed = lambda rt_, a: True
+            def stopped(a):
+                if fail and fail.pop():
+                    raise ar.RuntimeFailure("stop_unknown")
+                order.append(("stop", a["id"]))
+            driver._stopped = stopped
+            driver.start = lambda a: (order.append(("start", a["id"])), {"ok": True})[1]
+            self.assertEqual(driver.reconcile_claude_logins(), {"phil": "retry"})
+            self.assertEqual(self.vols(states, "agent-phil"), ["/home/owner/.claude:/claude"])   # saved, not restarted
+            driver._running_claude_mount = lambda agent: ""   # the container still mounts the app's old volume
+            self.assertEqual(driver.reconcile_claude_logins(), {"phil": "restarted"})
+            self.assertEqual(order, [("stop", "phil"), ("start", "phil")])
+            driver._running_claude_mount = lambda agent: "/home/owner/.claude:/claude"
+            self.assertEqual(driver.reconcile_claude_logins(), {})
+
+    def test_every_kind_uses_the_engines_login(self):
+        """Parity (claude-login-follows-app): container agents bind the engine's folder; restricted agents project the
+        same engine mount (claude_source); main and host profiles read the host folder wam binds the engine to."""
+        with tempfile.TemporaryDirectory() as d:
+            container = self.agent(d, "phil")
+            self.assertEqual(self.driver(d, self.HOST).claude_login_mount(container), "/home/owner/.claude:/claude")
+            sealed = self.agent(d, "sealed")
+            sealed["runtime"]["isolation"] = "restricted"
+            restricted = object.__new__(ar.RestrictedDriver)
+            restricted.runtime_dir = ar.RESTRICTED_DIR
+            with mock.patch.object(ar, "engine_claude_source", lambda module: self.HOST):
+                self.assertEqual(restricted.claude_source(sealed), self.HOST)
+                self.assertEqual(ar.RestrictedDriver.claude_source(restricted, container), None)   # not restricted
 
     def test_the_engine_source_comes_from_the_running_engines_mount(self):
         records = [json.dumps({"Config": {"Labels": {"com.docker.compose.service": "wizard-claude-engine"}},

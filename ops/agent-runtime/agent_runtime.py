@@ -1216,7 +1216,10 @@ class RuntipiDriver:
                     services = ((loads(text) if text.strip() else {}) or {}).get("services") or {}
                     main, _ = service_names(agent)
                     if claude_mount_of((services.get(main) or {}).get("volumes")) == want:
-                        continue
+                        # The override is right, but a restart that failed after it was saved leaves the running
+                        # agent on the old login: compare what the running container really mounts.
+                        if self._running_claude_mount(agent) in (None, want):
+                            continue
                     status = ((rt.app(self.urn(agent)) or {}).get("app") or {}).get("status")
                     self._override(agent, rt, source)
                     if status == "running":
@@ -1229,6 +1232,25 @@ class RuntipiDriver:
         if done:
             sys.stderr.write(f"[agent-runtime] claude login follows the Claude app: {json.dumps(done, sort_keys=True)}\n")
         return done
+
+    def _running_claude_mount(self, agent: dict) -> str | None:
+        """What the agent's running container mounts at /claude, in claude_login_mount's form ("" for the app's
+        volume), or None when no container runs or Docker can't say."""
+        main, _ = service_names(agent)
+        try:
+            ids = docker(["ps", "-q", "--filter", f"label=com.docker.compose.project={self.project(agent['id'])}",
+                          "--filter", f"label=com.docker.compose.service={main}"], timeout=30).stdout.split()
+            if len(ids) != 1:
+                return None
+            mounts = json.loads(docker(["inspect", "--format", "{{json .Mounts}}", ids[0]], timeout=30).stdout or "[]")
+        except (RuntimeFailure, subprocess.TimeoutExpired, ValueError, TypeError):
+            return None
+        found = [m for m in mounts if isinstance(m, dict) and m.get("Destination") == CLAUDE_TARGET]
+        if not found:
+            return None
+        if found[0].get("Type") == "bind":
+            return f"{found[0].get('Source')}:{CLAUDE_TARGET}"
+        return "" if found[0].get("Name") == CLAUDE_LOGIN_VOLUME else None
 
     def watch_claude_logins(self, every_s: float = 300.0) -> threading.Thread:
         def run():
