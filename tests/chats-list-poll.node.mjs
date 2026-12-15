@@ -12,7 +12,7 @@ import { DurableRunQueue } from '../server/run-queue.mjs'
 import { truthFixture } from './fixtures/chats-truth.mjs'
 import { createListWindows } from '../server/session-list-window.mjs'
 
-test('stable window selections reuse normalization without caching across scope, input or age transitions', async () => {
+test('stable window selections reuse normalization without caching across scope, input or overrides', async () => {
   let at = Date.parse('2026-01-08T00:00:00Z'), reads = 0
   const row = { id: 'wizard_window', last_active: (at - 7 * 864e5 + 1000) / 1000,
     get title() { reads++; return 'Synthetic window' } }
@@ -29,13 +29,15 @@ test('stable window selections reuse normalization without caching across scope,
   assert.notEqual(second.snapshot, first.snapshot, 'cursor snapshots still have independent lifetimes')
   at += 1000
   const aged = await call()
-  assert.equal(aged.archive_total, 1, 'recompute at the exact age boundary, without a stale TTL')
+  // Inbox until archived (wizard-ux#2985): an open chat past the Auto-archive age stays in the window.
+  assert.equal(aged.archive_total, 0, 'an aged open chat is not archived by the window')
+  assert.equal(aged.build, first.build)
   // Issue 761: the selection is recomputed, but the same immutable row is not normalized or serialized again.
   assert.equal(reads, initial)
   const disposition = { [`direct:${row.id}`]: { deferred: true, updatedAt: new Date(at).toISOString() } }
   assert.equal((await call({ dispositions: disposition })).archive_total, 0)
-  assert.equal((await call({ scope: 'another-account' })).archive_total, 1)
-  assert.equal((await call({ params: new URLSearchParams('window=archive-50&overrides=' + encodeURIComponent(JSON.stringify({ [row.id]: { deferred: true } }))) })).archive_total, 0)
+  assert.equal((await call({ scope: 'another-account' })).archive_total, 0)
+  assert.equal((await call({ params: new URLSearchParams('window=archive-50&overrides=' + encodeURIComponent(JSON.stringify({ [row.id]: { archived: true } }))) })).archive_total, 1)
   rows = [{ ...row, title: 'Changed synthetic window', last_active: at / 1000 }]
   assert.equal((await call()).archive_total, 0, 'new projection identity invalidates the selection')
   // General mutable callers do not opt in and retain the old behavior.

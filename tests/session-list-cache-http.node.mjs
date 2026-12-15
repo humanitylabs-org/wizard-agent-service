@@ -62,7 +62,10 @@ test('Chats window: the shared list cache serves exactly what the full rebuild s
   rows[180] = { ...rows[180], title: 'Renamed far down the list', archived: false, last_active: now }
   await fetch(`http://127.0.0.1:${a.port}/wizard/nothing-here`, { method: 'POST' }).catch(() => undefined)
   const renamed = await same('after a rename and restore outside the newest batch')
-  assert(renamed.data.some((r) => r.id === rows[180].id && r.title === 'Renamed far down the list'))
+  // Every open chat is in the window (wizard-ux#2985), so it may be on a later page.
+  const listed = [...renamed.data]
+  for (let p = renamed; p.has_more;) { p = await get(a.port, `${windowPage}&offset=${listed.length}&snapshot=${renamed.snapshot}`); listed.push(...p.data) }
+  assert(listed.some((r) => r.id === rows[180].id && r.title === 'Renamed far down the list'))
   rows[230] = { ...rows[230], status: 'failed', archived: false, last_active: rows[230].last_active }
   await fetch(`http://127.0.0.1:${a.port}/wizard/nothing-here`, { method: 'POST' }).catch(() => undefined)
   await same('an old thread that failed')

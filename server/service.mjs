@@ -4196,7 +4196,6 @@ function buildWizardServer(options, lifetime) {
   } : null
   if (agentCtx) agentCtx.mainHasSession = (sessionId) => agentCtx.sessionExists(MAIN_AGENT_ID, sessionId)
   if (agentCtx) agentCtx.askMax = askMaxNow
-  if (agentCtx) agentCtx.archiveAfterDays = () => readUiPreferences(resolve(bridgeOsHome || wizardOsHome(), 'ui-preferences.json')).archiveAfterDays
   // Read on every use: the Channels switch can change while the service runs (wizard-ux issue 1358).
   if (agentCtx) Object.defineProperties(agentCtx, {
     channelStore: { get: () => channelStoreNow(), enumerable: true, configurable: true },
@@ -6516,7 +6515,7 @@ function buildWizardServer(options, lifetime) {
   }
   if (canonicalSessionReader) void refreshCanonicalSessions().catch(() => undefined)
 
-  const listWindowPage = createListWindows({ reuseSelections: true, archiveDays: () => readUiPreferences(resolve(bridgeOsHome || wizardOsHome(), 'ui-preferences.json')).archiveAfterDays })
+  const listWindowPage = createListWindows({ reuseSelections: true })
   // The main agent's first visible request per listed row (issue 440). Read failures leave the key absent.
   const mainFirstPostMemo = new Map()
   const withFirstRequests = async listed => {

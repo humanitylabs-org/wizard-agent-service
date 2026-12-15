@@ -2320,9 +2320,9 @@
     },
     {
       "id": "archive-age",
-      "description": "The owner's Auto-archive age (ui-preferences archiveAfterDays: 1-30 days or 0 = never) decides which aged threads the archive-50 window moves out of the list, on every runtime kind",
+      "description": "Inbox until archived (wizard-ux issues 1810 and 2985): the archive-50 window keeps every open thread, however old and whatever the owner's Auto-archive age (ui-preferences archiveAfterDays), and caps and pages only explicitly archived threads, on every runtime kind",
       "layer": "server",
-      "how_to_test": "Seed 20-day-old threads per kind (some explicitly archived, some only aged), PUT archiveAfterDays 7, 30 and 0 through /wizard/v1/ui-preferences and read /api/sessions?window=archive-50 after each: 7 archives both, 30 and 0 archive only the explicit ones and keep every aged thread in the list.",
+      "how_to_test": "Seed 20-day-old threads per kind (some explicitly archived, some only aged) plus 60 newer open threads aged 10 days, PUT archiveAfterDays 7, 30 and 0 through /wizard/v1/ui-preferences and read /api/sessions?window=archive-50 after each: every choice archives only the explicit ones (archive_total 4) and lists every aged open thread, the 20-day-old ones too (before the fix a one-week window counted 64 and listed only the newest 50 of them).",
       "source_refs": [
         "server/session-list-window.mjs",
         "server/agents-http.mjs",

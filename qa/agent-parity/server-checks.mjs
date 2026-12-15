@@ -4030,16 +4030,21 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
   'archive-age': async s => {
     const now=Date.now()/1000;
     for(let i=0;i<12;i++) s.sessions.set(`wizard_age_${i}`,{id:`wizard_age_${i}`,source:'wizard-mobile',title:`Aged ${i}`,created_at:now-20*86400-i,archived:i<4,hidden:false,messages:[{role:'user',content:'Aged preview',timestamp:now-20*86400-i}]});
+    // wizard-ux#2985: 60 more open threads aged 10 days, newer than all of them, so a window that counted aged threads
+    // as archived (newest 50 only) dropped the 20-day-old open ones while Sent still listed them.
+    for(let i=0;i<60;i++) s.sessions.set(`wizard_aged_open_${i}`,{id:`wizard_aged_open_${i}`,source:'wizard-mobile',title:`Aged open ${i}`,created_at:now-10*86400-i,archived:false,hidden:false,messages:[{role:'user',content:'Aged open preview',timestamp:now-10*86400-i}]});
     if(s.kind==='main') await s.restart();
     const list=async days=>{
       const put=await s.raw('/wizard/v1/ui-preferences',{...post({archiveAfterDays:days}),method:'PUT'}); assert.equal(put.status,200);
       const r=await s.request('/api/sessions?view=list&window=archive-50&limit=100'); assert.equal(r.status,200); const page=await r.json();
       return {total:page.archive_total, listed:new Set(page.data.map(row=>row.id))};
     };
-    const week=await list(7); assert.equal(week.total,12,'one week archives explicit and aged threads');
-    for(const days of [30,0]) {
+    // Inbox until archived (wizard-ux issues 1810 and 2985): whatever the Auto-archive choice, only explicit Done threads
+    // are archived in the window and every open thread stays listed, however old.
+    for(const days of [7,30,0]) {
       const r=await list(days); assert.equal(r.total,4,`archiveAfterDays ${days} archives only explicit Done threads`);
       for(let i=4;i<12;i++) assert(r.listed.has(`wizard_age_${i}`),`aged thread ${i} stays listed with archiveAfterDays ${days}`);
+      for(let i=0;i<60;i++) assert(r.listed.has(`wizard_aged_open_${i}`),`aged open thread ${i} stays listed with archiveAfterDays ${days}`);
     }
     await list(7);
   },
