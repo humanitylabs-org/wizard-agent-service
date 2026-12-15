@@ -3,8 +3,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { createRestartNotice } from '../server/restart-notice.mjs'
 import { createWizardServer, listen } from '../server/service.mjs'
 
@@ -84,4 +86,43 @@ test('HTTP: only the owner on this origin may post a notice', async () => {
   try {
     assert.equal((await fetch(`${locked.base}/wizard/v1/restart-notice`, { method: 'POST', headers: json, body: '{}' })).status, 403)
   } finally { await locked.close() }
+})
+
+test('index.mjs: a stopped service says so first and keeps answering a few seconds, unless a restarter already did', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'restart-notice-index-'))
+  const probe = createServer()
+  await new Promise(done => probe.listen(0, '127.0.0.1', done))
+  const port = probe.address().port
+  await new Promise(done => probe.close(done))
+  const child = spawn(process.execPath, [resolve('server/index.mjs')], {
+    env: { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, CI: '1',
+      WIZARD_HERMES_API_KEY: 'fixture-only-not-a-secret', WIZARD_HOST: '127.0.0.1', WIZARD_PORT: String(port),
+      HERMES_ORIGIN: 'http://127.0.0.1:9', WIZARD_HELM_ORIGIN: 'http://127.0.0.1:9',
+      WIZARD_STT_ORIGIN: 'http://127.0.0.1:9', WIZARD_INBOX_ORIGIN: 'http://127.0.0.1:9',
+      WIZARD_FOLLOW_THROUGH: 'off', WIZARD_AGENT_BRIDGE: 'off', WIZARD_UX_API_COMPAT: '1',
+      WIZARD_ACCESS_TEAM_DOMAIN: 'fixture.cloudflareaccess.com', WIZARD_ACCESS_AUDIENCE: 'fixture-audience',
+      WIZARD_RESTART_NOTICE_GRACE_MS: '1500' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  let output = ''
+  child.stdout.on('data', b => { output += b }); child.stderr.on('data', b => { output += b })
+  const exited = new Promise(done => child.once('exit', code => done(code)))
+  try {
+    for (let i = 0; i < 100 && !output.includes('Wizard listening') && child.exitCode === null; i++) await sleep(50)
+    assert.match(output, /Wizard listening/u)
+    const base = `http://127.0.0.1:${port}`
+    assert.equal((await (await fetch(`${base}/wizard/health`)).json()).restart_notice, undefined)
+    const t0 = Date.now()
+    child.kill('SIGTERM')
+    await sleep(200)
+    const health = await (await fetch(`${base}/wizard/health`)).json()
+    assert.equal(health.restart_notice?.what, 'agent-service', 'still answering, with its own notice')
+    assert.equal(health.restart_notice.expect_s, 60)
+    assert.equal(await exited, 0)
+    const took = Date.now() - t0
+    assert.ok(took >= 1300 && took < 5000, `stopped after the grace (${took} ms)`)
+  } finally {
+    if (child.exitCode === null) child.kill('SIGKILL')
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

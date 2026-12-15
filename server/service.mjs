@@ -11367,6 +11367,7 @@ function buildWizardServer(options, lifetime) {
     supervisor?.start()
   })
   server.scheduler = scheduler
+  server.restartNotice = restartNotice // wizard-os#1650: index.mjs announces its own stop through it
   server.attentionTriage = attentionTriage
   server.runQueueStartupMs = runQueueStartupMs
   server.supervisor = supervisor

@@ -341,6 +341,18 @@ server.listen(port, host, () => {
   // Refresh the host Hermes' copies of this release's own plugins, whatever deployed it (issue 532).
   void startHermesPluginSync({ hermesHome })
 })
+// Restart notice (wizard-os#1650): when this service is stopped (a deploy, docker stop, the computer shutting down)
+// it says so first, unless a restarter already did, and keeps answering for a few seconds so an open app's change
+// long-poll and health read catch it. The app then shows "restarting" instead of a bare "Reconnecting…". A second
+// signal stops at once.
+let stopping = false
+process.on('SIGTERM', () => {
+  if (stopping) process.exit(0)
+  stopping = true
+  try { if (!server.restartNotice?.current()) server.restartNotice?.set({ what: 'agent-service', expect_s: 60 }) } catch { /* never block the stop */ }
+  const graceMs = Number(process.env.WIZARD_RESTART_NOTICE_GRACE_MS ?? 3000)
+  setTimeout(() => process.exit(0), Number.isFinite(graceMs) && graceMs >= 0 ? Math.min(graceMs, 8000) : 3000)
+})
 if (tailnetPort) {
   createTailnetIngress(server).listen(tailnetPort, host, () => process.stdout.write(`Wizard tailnet listener on ${host}:${tailnetPort}\n`))
 }
