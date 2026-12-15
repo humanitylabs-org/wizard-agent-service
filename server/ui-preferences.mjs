@@ -166,9 +166,15 @@ export function mergeChatOnboarding(stored, next) {
   const out = { ...next }
   const steps = { ...(stored.steps || {}) }
   for (const [k, s] of Object.entries(next.steps || {})) if (steps[k] !== 'done') steps[k] = s
-  if (Object.keys(steps).length) out.steps = steps
   const lines = [...new Set([...(stored.log || []), ...(next.log || [])])]
   out.log = lines.map((l, i) => [l, i]).sort((a, b) => LINE_TIME(a[0]) - LINE_TIME(b[0]) || a[1] - b[1]).map(([l]) => l).slice(-80)
+  // A tap on a skipped step's checklist row (wizard-ux issue 2973) takes it again: a `me:<step>.goto` line in this write,
+  // newer than the step's last explicit skip, reopens it (never a done step).
+  const lastAt = (log, start) => Math.max(0, ...(log || []).filter(l => l.startsWith(start)).map(LINE_TIME))
+  for (const k of ONBOARDING_STEP_IDS) {
+    if (steps[k] === 'skipped' && !next.steps?.[k] && lastAt(next.log, `me:${k}.goto:`) > lastAt(out.log, `me:${k}.skip`)) delete steps[k]
+  }
+  if (Object.keys(steps).length) out.steps = steps
   if (stored.nudged === true) out.nudged = true
   if (stored.doneAt && !out.doneAt) out.doneAt = stored.doneAt
   if (ONBOARDING_STEP_IDS.includes(out.at) && steps[out.at] && ONBOARDING_STEP_IDS.includes(stored.at) && !steps[stored.at]) out.at = stored.at

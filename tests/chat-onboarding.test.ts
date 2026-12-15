@@ -129,4 +129,22 @@ describe('chat onboarding Feedback step (wizard-ux#2920)', () => {
     const moved = mergeChatOnboarding({ ...STATE, at: 'messenger', steps: {}, log: [] }, { ...STATE, at: 'feedback', steps: { feedback: 'done' }, log: [] })
     expect(moved.at).toBe('messenger')
   })
+  it('a tap on a skipped step\'s checklist row (wizard-ux#2973) reopens it; a stale write never does', async () => {
+    const { mergeChatOnboarding } = await import('../server/ui-preferences.mjs')
+    const t = (ms: number) => ms.toString(36)
+    const stored = { ...STATE, at: 'phone', steps: { importer: 'skipped' }, log: [`bot:importer:${t(1e12)}`, `me:importer.skip:${t(1e12 + 1)}`, `bot:phone:${t(1e12 + 1)}`] }
+    const goto = { ...stored, at: 'importer', steps: {}, log: [...stored.log, `me:importer.goto:${t(1e12 + 5)}`, `bot:importer:${t(1e12 + 5)}`] }
+    const out = mergeChatOnboarding(stored, goto)
+    expect(out.steps || {}).toEqual({})
+    expect(out.at).toBe('importer')
+    expect(out.log.slice(-2)).toEqual([`me:importer.goto:${t(1e12 + 5)}`, `bot:importer:${t(1e12 + 5)}`])
+    // a device that never saw the skip (no goto line) keeps it skipped, and stays on the step the box holds
+    const stale = { ...stored, at: 'importer', steps: {}, log: [`bot:importer:${t(1e12)}`] }
+    expect(mergeChatOnboarding(stored, stale).steps).toEqual({ importer: 'skipped' })
+    expect(mergeChatOnboarding(stored, stale).at).toBe('phone')
+    // a skip after the goto wins again; a done step is never reopened
+    const reskip = { ...goto, at: 'phone', steps: { importer: 'skipped' }, log: [...goto.log, `me:importer.skip:${t(1e12 + 9)}`] }
+    expect(mergeChatOnboarding(goto, reskip).steps).toEqual({ importer: 'skipped' })
+    expect(mergeChatOnboarding({ ...stored, steps: { importer: 'done' } }, goto).steps).toEqual({ importer: 'done' })
+  })
 })
