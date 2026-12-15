@@ -120,6 +120,7 @@ import { acquireServiceLeases } from './store-migration.mjs'
 import { SystemJobs, SystemdJobTimers, systemJobsSocket, handleSystemJobsApi } from './system-jobs.mjs'
 import { serviceLifetime } from './service-lifetime.mjs'
 import { createRestartGate, restartRequestRefusal } from './restart-gate.mjs'
+import { createRestartNotice } from './restart-notice.mjs'
 import { onboardingTools } from './onboarding.mjs'
 import { followUpThreadNote, followUpTool } from './follow-ups.mjs'
 import { agentReachOutTools, reachOutNote } from './agent-reach-out.mjs'
@@ -3963,6 +3964,9 @@ function buildWizardServer(options, lifetime) {
     ...(options.gracefulRestartLeaseMs !== undefined ? { leaseMs: Number(options.gracefulRestartLeaseMs) } : {}),
   }) : null
   const launchHold = restartGate ? () => restartGate.holding() : null
+  // Restart notice (wizard-os#1650): what is about to restart, why and for how long, for the shell to keep while the
+  // box is gone. In memory only; inert until a restarter posts one.
+  const restartNotice = createRestartNotice()
   // Who archived a chat (issue 764): one log line per archive change, kept in archive-log.jsonl beside the thread state.
   // Issue 922: the log also keeps the newest change per main-agent chat (createArchiveMemory), so a box without Hermes'
   // state.db still knows which chats it archived. threadStateReads: kept per-session state reads (session-state-reads.mjs).
@@ -8296,7 +8300,8 @@ function buildWizardServer(options, lifetime) {
       channels: sqliteSignature(resolve(home, 'channels.sqlite')),
       // A graceful restart hold (restart-gate.mjs): its phase and counts move the part, so the shell reads /wizard/health
       // when a hold starts, goes overdue or ends instead of polling it every 30 s.
-      restart: restartGate?.holding() ? (sum => [sum.phase, sum.active, sum.held, sum.restart_now ? 'now' : '', sum.requested_at].join('|'))(restartGate.summary()) : '-',
+      // A restart notice (wizard-os#1650) moves it too, so an open app hears "restarting" before the box goes.
+      restart: [restartGate?.holding() ? (sum => [sum.phase, sum.active, sum.held, sum.restart_now ? 'now' : '', sum.requested_at].join('|'))(restartGate.summary()) : '-', restartNotice.signature()].filter(Boolean).join('|'),
     }
   }
   const changeFeed = createChangeFeed({ parts: changeSignatures, checkMs: options.changesCheckMs ?? 2000 })
@@ -9692,6 +9697,25 @@ function buildWizardServer(options, lifetime) {
         tickQueues()
         return
       }
+      if (url.pathname === '/wizard/v1/restart-notice') {
+        // Restart notice (wizard-os#1650): the box owner or the App Manager on loopback only, never an app or an agent.
+        if (!ownerLike(principal)) { sendJson(response, 403, { error: 'owner_required' }); return }
+        if (requireAccess && !await accessVerified(request, accessVerifier)) { sendJson(response, 403, { error: 'access_required' }); return }
+        const refusal = restartRequestRefusal(request, { publicHost: request[TAILNET_INGRESS] === true ? request.headers.host : undefined })
+        if (refusal) { sendJson(response, refusal, { error: refusal === 415 ? 'json_required' : 'cross_origin_request' }); return }
+        if (request.method === 'GET') { sendJson(response, 200, restartNotice.status(), { 'Cache-Control': 'no-store' }); return }
+        if (principalOf(request).kind !== 'owner') { sendJson(response, 403, { error: 'owner_required' }); return }
+        if (request.method === 'DELETE') { sendJson(response, 200, restartNotice.clear()); return }
+        if (request.method !== 'POST') { sendJson(response, 405, { error: 'method_not_allowed' }); return }
+        let value = {}
+        try {
+          const raw = (await readBoundedBody(request, 4 * 1024)).toString('utf8').trim()
+          if (raw) value = JSON.parse(raw)
+          if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('not an object')
+        } catch { sendJson(response, 400, { error: 'invalid_json' }); return }
+        try { sendJson(response, 200, restartNotice.set(value)) } catch (error) { sendJson(response, error.status || 400, { error: error.code || 'invalid_request' }) }
+        return
+      }
       if (url.pathname === '/wizard/v1/phone/reply-notes') {
         // The phone's handover of one accepted chat send (wizard-ux issue 1619). 404 only on a box without a
         // Notifications bridge, so the phone keeps its own watcher there.
@@ -9979,11 +10003,13 @@ function buildWizardServer(options, lifetime) {
         const hermesState = hermesStateHealth.report()
         // restart: present only while a graceful restart holds sends, so the shell can show "Restarting when chats finish".
         const restart = restartGate?.holding() ? restartGate.summary() : null
+        // restart_notice: present only while a restarter has said a restart is coming (wizard-os#1650).
+        const notice = restartNotice.current()
         // client_storm: present only while a device's writes are being refused or shared (issue 513).
         const storm = clientStorm.summary()
         // follow_main: present once the follow-main timer has run on this box (issue 514).
         const follow = followMain.health()
-        sendJson(response, 200, { status: 'ok', upstream_reachable: reachable, ...(queue ? { queue } : {}), ...(hermesState ? { hermes_state: hermesState } : {}), ...(restart ? { restart } : {}), ...(storm ? { client_storm: storm } : {}), ...(follow ? { follow_main: follow } : {}) })
+        sendJson(response, 200, { status: 'ok', upstream_reachable: reachable, ...(queue ? { queue } : {}), ...(hermesState ? { hermes_state: hermesState } : {}), ...(restart ? { restart } : {}), ...(notice ? { restart_notice: notice } : {}), ...(storm ? { client_storm: storm } : {}), ...(follow ? { follow_main: follow } : {}) })
         return
       }
 
@@ -11341,6 +11367,7 @@ function buildWizardServer(options, lifetime) {
     supervisor?.start()
   })
   server.scheduler = scheduler
+  server.restartNotice = restartNotice // wizard-os#1650: index.mjs announces its own stop through it
   server.attentionTriage = attentionTriage
   server.runQueueStartupMs = runQueueStartupMs
   server.supervisor = supervisor
