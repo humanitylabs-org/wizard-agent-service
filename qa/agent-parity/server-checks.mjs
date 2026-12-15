@@ -4775,6 +4775,17 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
       assert.equal(infer.length, 1)
       assert.deepEqual(Object.keys(infer[0].body).sort(), ['max_tokens', 'messages', 'model', 'system'], `${s.kind}: stateless infer contract`)
       assert.ok(infer[0].body.messages[0].content.includes('Here a synthetic term appears.'))
+      // A whole sentence and a whole paragraph (wizard-ux issue 2991) reach inference whole, with their context, on every kind.
+      const sentence = 'The synthetic parity sentence says that every kind of agent explains a whole highlighted sentence.'
+      const paragraph = `${sentence} ${'Each further synthetic sentence adds plain filler words so the selection reaches paragraph size. '.repeat(9)}`.trim()
+      assert.ok(paragraph.length > 900 && paragraph.length <= 1200 && paragraph.split(/\s+/u).length <= 200)
+      for (const text of [sentence, paragraph]) {
+        const passage = await ask({ text })
+        assert.equal(passage.status, 200, `${s.kind}: a ${text.length}-character selection is answered`)
+        await passage.text()
+        const content = calls.filter(call => call.path === '/api/infer').at(-1).body.messages[0].content
+        assert.ok(content.includes(`Selected text:\n${text}`) && content.includes(`Here a ${text} appears.`), `${s.kind}: the whole selection reaches inference`)
+      }
       // Incognito is refused before any app is read, on every kind.
       const before = calls.length
       const refused = await ask({ session: 'incog_parity' })
