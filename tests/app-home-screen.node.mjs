@@ -57,3 +57,20 @@ test('an app\'s short name (wizard.md short_name) reaches the shell, validated (
   assert.equal(by('wizardos-tracker').name, 'WizardOS Tracker')
   for (const id of ['plain', 'long', 'blank', 'list', 'lines']) assert.equal(Object.hasOwn(by(id), 'short_name'), false, id)
 })
+
+test('the links an app opens (wizard.md opens_links) reach the shell, validated (wizard-ux issue 3037)', () => {
+  const ok = { match: 'https://x.com/*/status/*', open: '/?post={url}' }
+  const apps = read([
+    { id: 'wizard-social', name: 'Wizard Social', view: { url: '/wizard-social/' }, opens_links: [ok,
+      { match: 'https://*.x.com/*', open: '/' }, { match: 'ftp://x.com/*', open: '/' }, { match: 'https://x.com/*', open: '//evil.example/' },
+      { match: 'https://x.com/*', open: '/../other/' }, { match: 'https://x.com/*', open: 'https://evil.example/' }, { match: 'https://x.com/*' }, 'https://x.com/', 5] },
+    { id: 'plain', name: 'Plain', view: { url: '/plain/' } },
+    { id: 'odd', name: 'Odd', view: { url: '/odd/' }, opens_links: ok },
+    { id: 'headless', name: 'Headless', opens_links: [ok] },
+    { id: 'many', name: 'Many', view: { url: '/many/' }, opens_links: Array.from({ length: 20 }, (_, i) => ({ match: `https://x.com/${i}/*`, open: '/' })) },
+  ])
+  const by = id => apps.find(a => a.id === id)
+  assert.deepEqual(by('wizard-social').opens_links, [ok])
+  for (const id of ['plain', 'odd', 'headless']) assert.equal(Object.hasOwn(by(id) || {}, 'opens_links'), false, id)
+  assert.equal(by('many').opens_links.length, 16)
+})

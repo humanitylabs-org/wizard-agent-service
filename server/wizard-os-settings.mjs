@@ -295,6 +295,23 @@ const APP_PERMISSIONS = new Set(['geolocation'])
 export function appPermissions(value) {
   return Array.isArray(value) ? [...new Set(value.filter(v => typeof v === 'string' && APP_PERMISSIONS.has(v)))] : []
 }
+// wizard.md opens_links (wizard-ux issue 3037): other sites' links the app opens itself, as the App Manager cleaned
+// them. apps.json is a file on disk, so each entry is checked again: `match` an http(s) pattern with one exact host and
+// `*` only in the path, `open` an address inside the app's own view (one leading `/`, no `..`), both at most 200
+// characters, at most 16 entries. Malformed entries are dropped, never the app.
+const LINK_MATCH = /^https?:\/\/(?:[a-z0-9-]+\.)*[a-z0-9-]+(?::[0-9]{1,5})?\/[A-Za-z0-9\-._~%!$&'()*+,;=:@/]*$/
+const LINK_OPEN = /^\/(?!\/)[^\s\\]*$/
+export function opensLinks(value) {
+  const out = []
+  for (const item of Array.isArray(value) ? value : []) {
+    if (out.length === 16) break
+    const match = item?.match, open = item?.open
+    if (typeof match !== 'string' || typeof open !== 'string' || match.length > 200 || open.length > 200) continue
+    if (!LINK_MATCH.test(match) || !LINK_OPEN.test(open) || open.split(/[?#]/)[0].split('/').includes('..')) continue
+    out.push({ match, open })
+  }
+  return out
+}
 // wizard.md short_name (wizard-ux issue 2363): the name a shell shows where space is tight (the bottom bar's tabs).
 // One line of 1-20 characters; apps.json is a file on disk, so it is checked again here and dropped when malformed.
 export function shortName(value) {
@@ -340,6 +357,9 @@ export function readApps({ appsJsonPath, launcherPath, localPath = null }) {
       // Browser powers the app declared (wizard.md permissions, written by the App Manager). The shell grants a frame
       // only what is listed here (wizard-ux issue 1629). Only known powers pass; absent when the app declares none.
       ...(appPermissions(app.permissions).length ? { permissions: appPermissions(app.permissions) } : {}),
+      // Other sites' links the app opens itself (wizard.md opens_links): the shell opens a matching tapped link in this
+      // app, behind its switch wizard/app-links (wizard-ux issue 3037). Absent when the app declares none.
+      ...(view && opensLinks(app.opens_links).length ? { opens_links: opensLinks(app.opens_links) } : {}),
       // The app's declared kind (wizard.md type) and store shelf: shells sort Apps / Agent apps / Connectors by them.
       // Only known values leave the box; anything else is omitted so the shell falls back to its own heuristics.
       ...(APP_TYPES.has(app.type) ? { type: app.type } : {}),
