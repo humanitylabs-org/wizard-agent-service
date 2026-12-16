@@ -185,20 +185,48 @@ def container_for(project: str, service: str) -> str:
 # ---------------------------------------------------------------- agent folder
 
 TINFOIL_CONNECTION = "private/connection.json"   # where the Tinfoil app keeps the owner's saved key, in its data volume
+# Runtipi turns the Tinfoil app's named volume into a bind at app-data/<store>/wizard-tinfoil/volumes/<this> (issue 979).
+TINFOIL_VOLUME_KEY = "tinfoil-private-data"
+TINFOIL_SERVICE = "wizard-tinfoil"
 
 
-def tinfoil_key_from_volume(volume: str) -> str:
+def tinfoil_bind_source(key_file: Path | None) -> str:
+    """The host folder the Tinfoil app mounts on /data, when the key file is its private/connection.json in there."""
+    if not key_file or not str(key_file).endswith("/" + TINFOIL_CONNECTION):
+        return ""
+    return str(key_file)[: -len("/" + TINFOIL_CONNECTION)]
+
+
+def tinfoil_key_from_volume(volume: str, bind_source: str = "") -> str:
     """The API key the owner saved in the Tinfoil app, read from its data volume (issue 582).
 
     A standard install has no hand-written key file: the key lives only in the Tinfoil app's named volume (mode 0600,
     unreadable to the box owner on the host). Copy that one file out of the container that mounts the volume, read on
-    every apply so a replaced key is picked up. Never logs or returns anything but the key."""
+    every apply so a replaced key is picked up. Never logs or returns anything but the key.
+
+    Issue 979: Runtipi installs the volume as a bind under app-data/.../volumes/ (root-only on a fresh box), so there
+    is no Docker volume of that name. The container is then found by the bind's host folder (`bind_source`, from the
+    key file path), or as the Tinfoil app's service with a bind ending in wizard-tinfoil/volumes/tinfoil-private-data."""
+    def ours(m: dict) -> bool:
+        if volume and m.get("Name") == volume:
+            return True
+        if m.get("Type") != "bind":
+            return False
+        source = str(m.get("Source") or "").rstrip("/")
+        return bool(source) and (source == bind_source.rstrip("/") or source.endswith(f"/{TINFOIL_SERVICE}/volumes/{TINFOIL_VOLUME_KEY}"))
     try:
-        found = docker(["ps", "-a", "--filter", f"volume={volume}", "--format", "{{.ID}}"], timeout=30, check=False)
-        for cid in (found.stdout or "").split():
+        filters = [f"volume={volume}"] if volume else []
+        if bind_source:
+            filters.append(f"volume={bind_source}")
+        filters.append(f"label=com.docker.compose.service={TINFOIL_SERVICE}")
+        ids: list[str] = []
+        for flt in filters:
+            found = docker(["ps", "-a", "--filter", flt, "--format", "{{.ID}}"], timeout=30, check=False)
+            ids += [cid for cid in (found.stdout or "").split() if cid not in ids]
+        for cid in ids:
             seen = docker(["inspect", "--format", "{{json .Mounts}}", cid], timeout=30, check=False)
             mounts = json.loads(seen.stdout or "[]") if seen.returncode == 0 else []
-            dest = next((m.get("Destination") for m in mounts or [] if m.get("Name") == volume and m.get("Destination")), "")
+            dest = next((m.get("Destination") for m in mounts or [] if ours(m) and m.get("Destination")), "")
             if not dest:
                 continue
             run = subprocess.run(docker_cmd(["cp", f"{cid}:{dest.rstrip('/')}/{TINFOIL_CONNECTION}", "-"]),
@@ -260,8 +288,11 @@ class Agents:
                     return line.split("=", 1)[1].strip().strip("'\"")
                 if line and "=" not in line and not line.startswith("#"):
                     return line
-        if self.tinfoil_key_volume:   # a standard install: the key the owner saved in the Tinfoil app
-            return tinfoil_key_from_volume(self.tinfoil_key_volume)
+        bind_source = tinfoil_bind_source(self.tinfoil_key_file)
+        if self.tinfoil_key_volume or bind_source:   # a standard install: the key the owner saved in the Tinfoil app
+            # Issue 979: on a fresh Runtipi box the key file sits under a root-only volumes/ folder, so it is read
+            # out of the Tinfoil container that bind-mounts that folder.
+            return tinfoil_key_from_volume(self.tinfoil_key_volume, bind_source)
         return ""
 
     def managed(self, agent_id: str) -> Path:

@@ -3602,7 +3602,10 @@ function buildWizardServer(options, lifetime) {
     blocked: () => options.privateFirst === false,
     log: line => process.stdout.write(`[private-first] ${line}\n`),
     setDefaultAgent: (id) => privateFirstSetDefault(id),
+    retryMs: options.privateFirstRetryMs,
   }) : null
+  // Issue 979: a closing Service stops its private-agent build retries before its writer lease goes.
+  if (privateFirst) lifetime.own(async () => privateFirst.close(), () => privateFirst.close())
   // The owner's default agent (settings.json agents.default_agent_id), written the way PUT /wizard/v1/settings does.
   function privateFirstSetDefault(id) {
     if (!settingsPath) return

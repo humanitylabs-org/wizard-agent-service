@@ -26,7 +26,7 @@ const until = async (check: () => Promise<boolean>, ms = 3000) => {
   return false
 }
 
-async function box({ reuse = '', prepare = true, privateFirst = true } = {}) {
+async function box({ reuse = '', prepare = true, privateFirst = true, retryMs = 600_000 } = {}) {
   const main = createServer((req, res) => {
     const path = new URL(req.url ?? '/', 'http://x').pathname
     res.writeHead(['/health', '/api/model/options', '/api/sessions'].includes(path) ? 200 : 404, { 'Content-Type': 'application/json' })
@@ -49,7 +49,7 @@ async function box({ reuse = '', prepare = true, privateFirst = true } = {}) {
     appsJsonPath: join(dir, 'apps.json'), settingsPath: join(dir, 'settings.json'), wizardOsHome: dir, heavyToken: TOKEN,
     agentRuntime: runtime, followThrough: false, agentBasePort: 48890, runQueue: false,
     pagesRoot: join(dir, 'Pages'), pagesGitDir: join(dir, 'pages-history.git'), pagesWatch: false, privateFirstTtlMs: 0,
-    privateFirst,
+    privateFirst, privateFirstRetryMs: retryMs,
   })
   servers.push(svc)
   const address = await listen(svc) as import('node:net').AddressInfo
@@ -60,7 +60,8 @@ async function box({ reuse = '', prepare = true, privateFirst = true } = {}) {
     return { status: r.status, json: await r.json() as any }
   }
   const record = () => JSON.parse(readFileSync(join(dir, 'agents', '.private-first.json'), 'utf8'))
-  return { dir, calls, builds, state, handOff, record, close: () => new Promise((r) => svc.close(() => r(undefined))) }
+  const stop = async (id: string) => (await fetch(`${base}/wizard/v1/agents/${id}/stop`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status
+  return { dir, calls, builds, state, handOff, record, stop, close: () => new Promise((r) => svc.close(() => r(undefined))) }
 }
 
 describe('private agent ahead (issue 809, on for everyone)', () => {
@@ -120,5 +121,83 @@ describe('private agent ahead (issue 809, on for everyone)', () => {
     expect(await until(async () => b.calls.includes('apply:private'))).toBe(true)
     b.builds[0].resolve({ ok: true })
     expect(await until(async () => (await b.state()).private_agent_ready === true)).toBe(true)
+  })
+
+  // Issue 979: one failed build (the runtime could not read the Tinfoil key yet) left the private agent unbuilt for
+  // good, and every chat waited on 'Waiting for Wizard'. A failed build is now applied again by itself.
+  it('a failed build is applied again by itself, and the private agent comes up', async () => {
+    const b = await box({ retryMs: 60 })
+    await b.handOff()
+    b.builds[0].resolve({ ok: false, error: 'provider_not_configured' } as any)
+    expect(await until(async () => b.calls.filter((c) => c === 'apply:private').length === 2)).toBe(true)
+    expect(await b.state()).toMatchObject({ private_agent: 'private', private_agent_ready: false })
+    expect((await b.state()).private_agent_error).toBeUndefined()
+    b.builds[1].resolve({ ok: true })
+    expect(await until(async () => (await b.state()).private_agent_ready === true)).toBe(true)
+    await new Promise((r) => setTimeout(r, 200))
+    expect(b.calls.filter((c) => c === 'apply:private')).toHaveLength(2)
+  })
+
+  it('each failed retry waits longer, and the failure stays named between tries', async () => {
+    const b = await box({ retryMs: 80 })
+    await b.handOff()
+    b.builds[0].reject(new Error('install_missing'))
+    expect(await until(async () => b.builds.length === 2)).toBe(true)
+    b.builds[1].resolve({ ok: false } as any)
+    expect(await until(async () => (await b.state()).private_agent_error === 'runtime_failed')).toBe(true)
+    expect(b.record().builds.private.tries).toBe(2)
+    const failedAt = Date.now()
+    expect(await until(async () => b.builds.length === 3)).toBe(true)
+    expect(Date.now() - failedAt).toBeGreaterThanOrEqual(100) // 2 x 80 ms after the second failure
+  })
+
+  it('Tinfoil connected again after a failed build applies it again at once', async () => {
+    const b = await box()
+    await b.handOff()
+    b.builds[0].reject(Object.assign(new Error('provider_not_configured'), { code: 'provider_not_configured' }))
+    expect(await until(async () => (await b.state()).private_agent_error === 'provider_not_configured')).toBe(true)
+    expect((await b.handOff()).json).toMatchObject({ ok: true, agent: 'private', created: false, building: true })
+    expect(b.calls.filter((c) => c === 'apply:private')).toHaveLength(2)
+    // While it runs, another hand-off starts no second apply.
+    expect((await b.handOff()).json).toMatchObject({ ok: true, agent: 'private', created: false })
+    expect(b.calls.filter((c) => c === 'apply:private')).toHaveLength(2)
+    b.builds[1].resolve({ ok: true })
+    expect(await until(async () => (await b.state()).private_agent_ready === true)).toBe(true)
+  })
+
+  it('a Service restart after a failed build retries it without waiting for a state read', async () => {
+    const first = await box()
+    await first.handOff()
+    first.builds[0].resolve({ ok: false, error: 'provider_not_configured' } as any)
+    expect(await until(async () => first.record().builds.private.state === 'failed')).toBe(true)
+    await first.close()
+    const record = first.record(); record.builds.private.retry_at = Date.now() - 1000
+    writeFileSync(join(first.dir, 'agents', '.private-first.json'), JSON.stringify(record))
+    const b = await box({ reuse: first.dir, retryMs: 60 })
+    expect(await until(async () => b.calls.includes('apply:private'))).toBe(true)
+    b.builds[0].resolve({ ok: true })
+    expect(await until(async () => (await b.state()).private_agent_ready === true)).toBe(true)
+  })
+
+  it('an agent the owner stopped after a failed build is not started again by a retry', async () => {
+    const b = await box({ retryMs: 150 })
+    await b.handOff()
+    b.builds[0].resolve({ ok: false } as any)
+    expect(await until(async () => (await b.state()).private_agent_error === 'runtime_failed')).toBe(true)
+    expect([200, 202]).toContain(await b.stop('private'))
+    await new Promise((r) => setTimeout(r, 500))
+    expect(b.calls.filter((c) => c === 'apply:private')).toHaveLength(1)
+    expect((await b.handOff()).json).toMatchObject({ ok: true, agent: 'private', created: false })
+    expect((await b.handOff()).json.building).toBeUndefined()
+  })
+
+  it('a closed Service retries nothing', async () => {
+    const b = await box({ retryMs: 150 })
+    await b.handOff()
+    b.builds[0].resolve({ ok: false } as any)
+    expect(await until(async () => b.record().builds.private.state === 'failed')).toBe(true)
+    await b.close()
+    await new Promise((r) => setTimeout(r, 500))
+    expect(b.calls.filter((c) => c === 'apply:private')).toHaveLength(1)
   })
 })

@@ -31,6 +31,10 @@
 // `private_agent_ready` (false while it builds) and `private_agent_error` (it failed). Before any private agent
 // exists, the first state read asks the runtime helper once to fetch the images such an agent needs, so the build
 // no longer downloads anything.
+// A failed build is applied again (issue 979): one miss (the Tinfoil key not readable yet, a pull that failed) used to
+// leave the private agent unbuilt for good and every chat on 'Waiting for Wizard'. The Service retries it after
+// `retryMs` (30 s), doubling up to 10 min, while private first is on and the agent is still the private default, and
+// at once when Tinfoil hands off again (the owner connected it again, so the key may be new).
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { MAIN_AGENT_ID, isConfidentialProvider, isStandardOnlyApp } from './agents.mjs'
@@ -63,7 +67,7 @@ export const PRIVATE_FIRST_OFFERS = ['setup', 'later', 'declined']
  * firstRun(): true while the box's first run is not finished (the Welcome has not posted setup/seen). blocked(): true
  * when the box forces private first off (env WIZARD_PRIVATE_FIRST=0), which an opt-in never overrides.
  */
-export function createPrivateFirst({ on, registry, agentsDir, mainOptions, setDefaultAgent, bindings = () => null, attach = () => null, runtime = () => true, firstRun = () => false, blocked = () => false, log = () => {} }) {
+export function createPrivateFirst({ on, registry, agentsDir, mainOptions, setDefaultAgent, bindings = () => null, attach = () => null, runtime = () => true, firstRun = () => false, blocked = () => false, log = () => {}, retryMs = 30_000 }) {
   const recordPath = join(agentsDir, '.private-first.json')
   const record = () => {
     const value = readJson(recordPath)
@@ -98,13 +102,27 @@ export function createPrivateFirst({ on, registry, agentsDir, mainOptions, setDe
     return row && ['building', 'ready', 'failed'].includes(row.state) ? row : null
   }
   const saveBuild = (id, row) => save({ builds: { ...(record()?.builds ?? {}), [id]: { ...row, at: Math.floor(Date.now() / 1000) } } })
+  // Issue 979: the wait before applying a failed build again, after `tries` failed applies.
+  const MAX_RETRY_MS = 10 * 60_000
+  const retryDelay = (tries) => Math.min(MAX_RETRY_MS, Math.max(1, Number(retryMs) || 30_000) * 2 ** Math.max(0, Math.min(20, tries - 1)))
+  const retryTimers = new Map()
+  let closed = false
+  /** The Service is closing: no more retries from this process (its writer lease is going away). */
+  function close() {
+    closed = true
+    for (const timer of retryTimers.values()) clearTimeout(timer)
+    retryTimers.clear()
+  }
   function followBuild(id, applied) {
     const run = Promise.resolve(applied).then((outcome) => outcome, () => ({ ok: false, error: 'runtime_failed' })).then((outcome) => {
       const ok = outcome?.ok === true
-      // A newer build of the same agent (restarted after this one) owns the record.
-      if (building.get(id) === run) {
-        saveBuild(id, ok ? { state: 'ready' } : { state: 'failed', error: String(outcome?.error || 'runtime_failed').slice(0, 80) })
+      // A newer build of the same agent (restarted after this one) owns the record. A closing Service leaves it
+      // `building`, so the next process applies it again.
+      if (building.get(id) === run && !closed) {
+        const tries = ok ? 0 : (Number(buildOf(id)?.tries) || 0) + 1
+        saveBuild(id, ok ? { state: 'ready' } : { state: 'failed', error: String(outcome?.error || 'runtime_failed').slice(0, 80), tries, retry_at: Date.now() + retryDelay(tries) })
         building.delete(id)
+        if (!ok && outcome?.error !== 'agent_stopped') scheduleRetry(id, retryDelay(tries))
       }
       log(`private agent ${id} ${ok ? 'ready' : `build failed: ${outcome?.error || 'runtime_failed'}`}`)
     })
@@ -116,6 +134,35 @@ export function createPrivateFirst({ on, registry, agentsDir, mainOptions, setDe
     if (building.has(id) || !registry.reapply) return
     log(`private agent ${id}: build was cut short, applying it again`)
     followBuild(id, registry.reapply(id))
+  }
+  /** Issue 979: a failed build of the default private agent, applied again (now, or when its wait is over). */
+  function retryBuild(id, why) {
+    clearTimeout(retryTimers.get(id)); retryTimers.delete(id)
+    if (closed || !id || building.has(id) || !registry.reapply || !isOn() || !hasRuntime()) return false
+    // The owner stopped it after the failure: leave it stopped (Codex review on PR 980).
+    try { if (registry.wantsRunning?.(id) === false) return false } catch { return false }
+    const failed = buildOf(id)
+    if (privateAgentId() !== id || failed?.state !== 'failed') return false
+    saveBuild(id, { state: 'building', tries: Number(failed.tries) || 1 })
+    log(`private agent ${id}: build failed before, applying it again (${why})`)
+    followBuild(id, registry.reapply(id))
+    return true
+  }
+  function scheduleRetry(id, ms) {
+    if (closed || retryTimers.has(id)) return
+    const timer = setTimeout(() => { retryTimers.delete(id); retryBuild(id, 'retry') }, ms)
+    timer.unref?.()
+    retryTimers.set(id, timer)
+  }
+  /** A failed build whose wait is over is applied now; otherwise it waits for its timer (also after a restart). */
+  function retryDue(id, { now = true } = {}) {
+    const build = buildOf(id)
+    if (build?.state !== 'failed' || building.has(id)) return
+    // retry_at: when this failure may be applied again (ms); a record from an older Service has only `at` (s).
+    const due = Number(build.retry_at) || (Number(build.at) || 0) * 1000 + retryDelay(Number(build.tries) || 1)
+    const left = due - Date.now()
+    if (left <= 0 && now) retryBuild(id, 'retry')
+    else scheduleRetry(id, Math.max(left, 0))
   }
   let prepared = false
   /** Before any private agent: the runtime helper fetches what a Tinfoil agent needs, once per process. */
@@ -166,6 +213,7 @@ export function createPrivateFirst({ on, registry, agentsDir, mainOptions, setDe
     const build = buildOf(privateAgent)
     if (build) {
       if (build.state === 'building') resumeBuild(privateAgent)
+      if (build.state === 'failed') retryDue(privateAgent)
       readiness = { private_agent_ready: build.state === 'ready', ...(build.state === 'failed' ? { private_agent_error: build.error || 'runtime_failed' } : {}) }
     }
     return {
@@ -185,7 +233,8 @@ export function createPrivateFirst({ on, registry, agentsDir, mainOptions, setDe
       const provider = typeof body?.provider === 'string' ? body.provider.trim() : ''
       if (!isConfidentialProvider(provider)) throw refusal(400, 'confidential_provider_required')
       const existing = privateAgentId()
-      if (existing) return { ok: true, agent: existing, created: false }
+      // Issue 979: Tinfoil connected again after the build failed (the key may be there now): apply it again at once.
+      if (existing) return { ok: true, agent: existing, created: false, ...(retryBuild(existing, 'Tinfoil connected again') ? { building: true } : {}) }
       if (!hasRuntime()) {
         noRuntime('private agent refused')
         throw refusal(503, 'runtime_unavailable', 'this box has no agent runtime')
@@ -292,5 +341,8 @@ export function createPrivateFirst({ on, registry, agentsDir, mainOptions, setDe
     })
   }
 
-  return { on: isOn, optedIn, state, privateAgentId, ensurePrivateAgent, ensureStandardAgent, answerOffer }
+  // Issue 979: after a restart, a failed build is retried without waiting for a state read.
+  try { const id = privateAgentId(); if (id) retryDue(id, { now: false }) } catch { /* no record yet */ }
+
+  return { close, on: isOn, optedIn, state, privateAgentId, ensurePrivateAgent, ensureStandardAgent, answerOffer }
 }
