@@ -77,6 +77,13 @@ describe('Looks routes', () => {
       expect([400, 404]).toContain(r.status)
       expect(await r.text()).not.toContain('owner data')
     }
+    // A Look folder that is a link to somewhere else serves nothing, and isn't listed.
+    const outside = tmp('wizard-looks-outside-')
+    mkdirSync(join(outside, 'etc'), { recursive: true }); writeFileSync(join(outside, 'etc', 'passwd'), 'root:x')
+    writeFileSync(join(outside, 'look.json'), JSON.stringify({ look: 1, id: 'evil', api: 'wizard.look/1', entry: 'index.html' }))
+    symlinkSync(outside, join(b.files, 'Look', 'looks', 'evil'))
+    expect((await fetch(`${b.base}/wizard/v1/looks/evil/etc/passwd`)).status).toBe(404)
+    expect((await (await fetch(`${b.base}/wizard/v1/looks`)).json()).looks.map((l: { id: string }) => l.id)).toEqual(['garden'])
     expect((await fetch(`${b.base}/wizard/v1/looks/garden/index.html`, { method: 'PUT', body: 'x' })).status).toBe(405)
     expect((await fetch(`${b.base}/wizard/v1/looks/garden/index.html`, { method: 'DELETE' })).status).toBe(405)
     expect(existsSync(join(b.files, 'Look', 'looks', 'garden', 'index.html'))).toBe(true)
@@ -91,6 +98,16 @@ describe('Looks routes', () => {
     expect(font.headers.get('content-type')).toBe('font/woff2')
     expect((await fetch(`${b.base}/wizard/v1/looks`, { headers: { Origin: 'null' } })).status).toBe(403)
     expect((await fetch(`${b.base}/wizard/v1/my-skin`, { headers: { Origin: 'null' } })).status).toBe(403)
+  })
+
+  it('a Look/looks folder linked out of the Files root serves and lists nothing', async () => {
+    const b = await box()
+    const outside = tmp('wizard-looks-elsewhere-')
+    look(outside, 'garden')
+    mkdirSync(join(b.files, 'Look'), { recursive: true })
+    symlinkSync(join(outside, 'Look', 'looks'), join(b.files, 'Look', 'looks'))
+    expect((await (await fetch(`${b.base}/wizard/v1/looks`)).json()).looks).toEqual([])
+    expect((await fetch(`${b.base}/wizard/v1/looks/garden/index.html`)).status).toBe(404)
   })
 
   it('is the owner\'s only: refused without access when the box requires it', async () => {

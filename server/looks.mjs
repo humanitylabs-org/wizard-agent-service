@@ -89,7 +89,7 @@ export function createLooks({ root = '' } = {}) {
   function read(id) {
     if (!ID.test(id) || id === 'classic') return null
     const dir = join(looksDir, id)
-    try { if (!lstatSync(dir).isDirectory() || !inside(dir)) return null } catch { return null }
+    try { if (!lstatSync(dir).isDirectory() || !inside(looksDir) || !inside(dir, looksDir) || !inside(dir)) return null } catch { return null }
     let j
     try {
       const st = lstatSync(join(dir, 'look.json'))
@@ -115,8 +115,13 @@ export function createLooks({ root = '' } = {}) {
     /** One file of one Look, or null: { path, size, type }. */
     file(id, rel) {
       if (!ID.test(String(id || '')) || !lookFileValid(rel)) return null
-      const dir = join(looksDir, id), real = inside(join(dir, ...rel.split('/')), dir)
-      if (!real) return null
+      // The Look folder is a real folder (never a link) inside Look/looks/, inside the Files root; the file resolves
+      // inside that folder and inside the Files root.
+      const dir = join(looksDir, id)
+      try { if (!lstatSync(dir).isDirectory()) return null } catch { return null }
+      if (!inside(looksDir) || !inside(dir, looksDir) || !inside(dir)) return null
+      const real = inside(join(dir, ...rel.split('/')), dir)
+      if (!real || !inside(real)) return null
       let st; try { st = statSync(real) } catch { return null }
       if (!st.isFile() || st.size > LIMITS.file) return null
       return { path: real, size: st.size, type: LOOK_TYPES[extname(real).toLowerCase()] || 'application/octet-stream', mtimeMs: st.mtimeMs, ino: st.ino }
