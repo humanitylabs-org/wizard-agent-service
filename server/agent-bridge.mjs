@@ -125,10 +125,10 @@ function jobsOf(apps) {
   return [...byJob.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1))
 }
 
-/** Jobs for the job map: the everyday JOB_ASKS jobs first, then the rest in name order. */
+/** Jobs for the job map: the everyday JOB_ASKS jobs first (in JOB_ASKS order: messaging leads), then the rest in name order. */
 function mapJobs(apps) {
-  const jobs = jobsOf(apps)
-  return [...jobs.filter(([job]) => JOB_ASKS[job]), ...jobs.filter(([job]) => !JOB_ASKS[job])]
+  const jobs = jobsOf(apps), asks = Object.keys(JOB_ASKS)
+  return [...asks.flatMap((ask) => jobs.filter(([job]) => job === ask)), ...jobs.filter(([job]) => !JOB_ASKS[job])]
 }
 
 /** An app's tools with the ones that do an everyday job first (in JOB_ASKS order), the rest as listed. */

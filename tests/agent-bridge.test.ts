@@ -138,6 +138,10 @@ describe('agent bridge: kernel', () => {
     expect(listed).toEqual(['feedback_send', 'feedback_list', 'feedback_get'])
     const rows = renderKernel(bridgeApps({ apps: [feedback] }), { jobMap: true }).split('\n').filter((l) => l.startsWith('- '))
     expect(rows[0]).toMatch(/^- feedback, reporting a bug or asking for a feature \(file it there, never only in chat\) -> Feedback \(`/u)
+    // JOB_ASKS order, not name order: messaging still leads (wizard-os issue 800), Feedback follows; both twins agree.
+    const both = { apps: [feedback, app('messenger', 9, { provides: ['messaging'] }), app('aaa-tools', 7, { provides: ['a-job'] })] }
+    const lead = renderKernel(bridgeApps(both), { jobMap: true }).split('\n').filter((l) => l.startsWith('- ')).map((l) => l.split(',')[0])
+    expect(lead).toEqual(['- messaging', '- feedback', '- a job -> Aaa Tools (`mcp__wizard__aaa_tools__*`)'])
   })
 
   it('a draft request reaches the messaging app: owner words, draft rule, draft tools first, never cut from the job map (wizard-os issue 800)', () => {

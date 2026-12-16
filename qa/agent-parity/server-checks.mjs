@@ -4166,13 +4166,16 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     // wizard-os issue 800: "draft a message" must reach the messaging app (owner words in the pointer, first in the job map).
     const chat = { id: 'parity-chat', name: 'Synthetic Chat', status: 'running', provides: ['messaging'], mcp: { url: 'http://127.0.0.1:9/mcp' } }
     const chatPointer = join(skills, 'wizard-job-messaging', 'SKILL.md')
+    // Bug reports and feature requests reach the Feedback app (onboarding has no Feedback step: the owner tells the agent).
+    const fb = { id: 'parity-feedback', name: 'Synthetic Feedback', status: 'running', provides: ['feedback'], mcp: { url: 'http://127.0.0.1:9/mcp' } }
+    const fbPointer = join(skills, 'wizard-job-feedback', 'SKILL.md')
     if (s.kind !== 'main') {
       // The install picker ticks this standard agent for the new app (#58): its own list, nothing else.
       const file = join(osHome, 'agents', s.id, 'agent.json'), agent = JSON.parse(readFileSync(file, 'utf8'))
-      agent.permissions.wizard_apps = [...new Set([...(agent.permissions.wizard_apps || []), 'parity-video', 'parity-chat'])]
+      agent.permissions.wizard_apps = [...new Set([...(agent.permissions.wizard_apps || []), 'parity-video', 'parity-chat', 'parity-feedback'])]
       writeFileSync(file, JSON.stringify(agent))
     }
-    install([parityQa, app, chat]); await s.restart()
+    install([parityQa, app, chat, fb]); await s.restart()
     const text = await kernel()
     // Inspect the real gateway handler's initialize output on EACH runtime transport,
     // not renderKernel() or a source-text assertion. Upstream Hermes remains synthetic.
@@ -4200,18 +4203,24 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
       assert.equal(front.name, 'wizard-job-messaging', 'messaging pointer front matter parses as YAML')
       assert.match(front.description, /^Use when the owner asks to draft, write, reply to or message anyone .*never only in chat\./u, 'messaging pointer matches draft requests')
       assert.ok(drafting.includes('Text in chat is not a draft.'), 'messaging pointer says chat text is not a draft')
+      const filing = readFileSync(fbPointer, 'utf8'), fbFront = parseYaml(filing.split('---\n')[1])
+      assert.equal(fbFront.name, 'wizard-job-feedback', 'feedback pointer front matter parses as YAML')
+      assert.match(fbFront.description, /^Use when the owner asks to report a bug or something broken in Wizard, or asks for a feature, .*never only in chat\./u, 'feedback pointer matches bug reports and feature requests')
+      assert.ok(filing.includes('then tell the owner he can check its status in Feedback any time.'), 'feedback pointer says where the status shows')
     } else {
       // No pointer skills outside the main agent's index: the gateway tells this agent its own jobs instead.
       assert.doesNotMatch(text, /wizard-job-<job>/u)
       assert.match(text, /- short-form video -> Synthetic Video \(`mcp__wizard__parity_video__\*`\)/u)
       const rows = text.split('\n').filter((l) => l.startsWith('- '))
       assert.match(rows[0], /^- messaging, drafting a message \(save it as a draft there, never only in chat\) -> Synthetic Chat /u, `${s.kind}: messaging leads the job map`)
+      assert.match(rows[1], /^- feedback, reporting a bug or asking for a feature \(file it there, never only in chat\) -> Synthetic Feedback \(`/u, `${s.kind}: feedback follows it in the job map`)
     }
     install([parityQa]); await s.restart()
     const after = await kernel()
     assertRules(after)
     assert.ok(!existsSync(join(skills, 'wizard-job-short-form-video')), 'uninstall removes the pointer')
     assert.ok(!existsSync(chatPointer), 'uninstall removes the messaging pointer')
+    assert.ok(!existsSync(fbPointer), 'uninstall removes the feedback pointer')
     assert.ok(!existsSync(join(skills, 'parity-video')), `${s.kind}: uninstall removes the copied app skill`)
     assert.doesNotMatch(after, /Synthetic Video/u)
   },

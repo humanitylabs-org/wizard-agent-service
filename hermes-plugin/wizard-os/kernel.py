@@ -128,7 +128,8 @@ def _jobs_of(apps: list[dict]) -> list[tuple[str, list[dict]]]:
 
 def _map_jobs(apps: list[dict]) -> list[tuple[str, list[dict]]]:
     jobs = _jobs_of(apps)
-    return [j for j in jobs if j[0] in JOB_ASKS] + [j for j in jobs if j[0] not in JOB_ASKS]
+    # JOB_ASKS order (messaging leads), then the rest in name order; same as mapJobs in server/agent-bridge.mjs.
+    return [j for ask in JOB_ASKS for j in jobs if j[0] == ask] + [j for j in jobs if j[0] not in JOB_ASKS]
 
 
 def _job_tools(job: str, tools: list) -> list:
