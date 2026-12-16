@@ -141,7 +141,7 @@ describe('unified Chats: the picker routes a new chat to the agent owning the mo
     const bad = await fetch(`${base}/wizard/v1/agents/private`, json({ model: { provider: 'tinfoil', model: 'glm-5-3', allowed_models: ['glm-5-3', 'claude-opus-5-5'] } }, 'PATCH'))
     expect(bad.status).toBe(400)
     const options = await (await fetch(`${base}/wizard/v1/agent-options`)).json()
-    expect(options.providers.find((p: any) => p.id === 'tinfoil').models.map((m: any) => m.id)).toEqual(['glm-5-3', 'deepseek-v4-1-flash'])
+    expect(options.providers.find((p: any) => p.id === 'tinfoil').models.map((m: any) => m.id)).toEqual(['glm-5-3', 'deepseek-v4-1-flash', 'deepseek-v4-1-flash-1214'])
   })
 
   it('a private thread cannot switch to a public model (private → public never possible)', async () => {
@@ -160,7 +160,10 @@ describe('unified Chats: the picker routes a new chat to the agent owning the mo
     expect(withDs).toContain('model_overrides:\n  custom:\n    "deepseek-v4-1-flash":\n      supports_reasoning: false\n')
     const glmOnly = hermesConfigYaml({ ...base, model: { provider: 'tinfoil', model: 'glm-5-3', allowed_models: ['glm-5-3'], fallback: false } })
     expect(glmOnly).not.toContain('model_overrides')
-    expect([...TINFOIL_NO_REASONING]).toEqual(['deepseek-v4-1-flash'])
-    expect(TINFOIL.models.map((m) => m.id)).toEqual(['glm-5-3', 'deepseek-v4-1-flash'])
+    expect([...TINFOIL_NO_REASONING]).toEqual(['deepseek-v4-1-flash', 'deepseek-v4-1-flash-1214'])
+    expect(TINFOIL.models.map((m) => m.id)).toEqual(['glm-5-3', 'deepseek-v4-1-flash', 'deepseek-v4-1-flash-1214'])
+    // wizard-tinfoil#54: the 1214 snapshot the Tinfoil app hands over gets the same patch.
+    const snap = hermesConfigYaml({ ...base, model: { provider: 'tinfoil', model: 'glm-5-3', allowed_models: ['glm-5-3', 'deepseek-v4-1-flash-1214'], fallback: false } })
+    expect(snap).toContain('model_overrides:\n  custom:\n    "deepseek-v4-1-flash-1214":\n      supports_reasoning: false\n')
   })
 })

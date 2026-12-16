@@ -68,7 +68,9 @@ const FILE_TOOLSETS = ['file', 'terminal', 'code_execution']
 // Tinfoil chat models an agent may be allowed to use.
 export const TINFOIL = {
   id: 'tinfoil', label: 'Tinfoil (confidential)', confidential: true,
-  models: [{ id: 'glm-5-3', label: 'GLM 5.3', images: false }, { id: 'deepseek-v4-1-flash', label: 'DeepSeek V4.1 Flash', images: true }],
+  models: [{ id: 'glm-5-3', label: 'GLM 5.3', images: false }, { id: 'deepseek-v4-1-flash', label: 'DeepSeek V4.1 Flash', images: true },
+    // The 1214 snapshot Tinfoil now serves; the Tinfoil app hands it over as its fast/DeepSeek choice (wizard-tinfoil#54).
+    { id: 'deepseek-v4-1-flash-1214', label: 'DeepSeek V4.1 Flash (1214)', images: true }],
 }
 /** False only for a model its provider rejects image input for (Tinfoil GLM 5.3: HTTP 400 "not a multimodal model"). */
 export function agentModelSeesImages(agent) {
@@ -88,7 +90,7 @@ export function agentVisionHelper(agent) {
 }
 // Hermes must leave its default reasoning effort off these Tinfoil models' requests: DeepSeek V4.1 Flash on Tinfoil
 // rejects "medium" (HTTP 400 chat_template_kwargs). Written into the agent's config.yaml as model_overrides.
-export const TINFOIL_NO_REASONING = new Set(['deepseek-v4-1-flash'])
+export const TINFOIL_NO_REASONING = new Set(['deepseek-v4-1-flash', 'deepseek-v4-1-flash-1214'])
 export const LOCAL = { id: 'local', label: 'This box (local model)', confidential: true, models: [] }
 // Providers that the AI Accounts app signs in. Offered for standard agents only.
 const AI_ACCOUNTS = new Map([['anthropic', 'Claude (AI Accounts)'], ['openai-codex', 'ChatGPT (AI Accounts)']])
