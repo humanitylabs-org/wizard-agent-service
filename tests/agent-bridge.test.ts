@@ -126,6 +126,24 @@ describe('agent bridge: kernel', () => {
     expect(renderKernel([], { harness: 'generic' }).length).toBeLessThanOrEqual(KERNEL_LIMIT)
   })
 
+  it('a bug report or feature request reaches the Feedback app: owner words, file-it rule, send tool first (Miguel, 16 Dec 2026)', () => {
+    const feedback = app('feedback', 8, { provides: ['feedback'] })
+    const tools = { feedback: ['feedback_list', 'feedback_get', 'feedback_send'] }
+    const skill = pointerSkills(bridgeApps({ apps: [feedback] }), { tools })['wizard-job-feedback']
+    const meta = parseYaml(skill.split('---\n')[1])
+    expect(meta.name).toBe('wizard-job-feedback')
+    expect(meta.description).toMatch(/^Use when the owner asks to report a bug or something broken in Wizard, or asks for a feature, an idea or how his feedback is doing; file it with the Feedback app, never only in chat\./u)
+    expect(skill).toContain('then tell the owner he can check its status in Feedback any time.')
+    const listed = skill.split('\n').filter((l) => l.startsWith('  - `')).map((l) => l.match(/feedback__(\w+)`/u)[1])
+    expect(listed).toEqual(['feedback_send', 'feedback_list', 'feedback_get'])
+    const rows = renderKernel(bridgeApps({ apps: [feedback] }), { jobMap: true }).split('\n').filter((l) => l.startsWith('- '))
+    expect(rows[0]).toMatch(/^- feedback, reporting a bug or asking for a feature \(file it there, never only in chat\) -> Feedback \(`/u)
+    // JOB_ASKS order, not name order: messaging still leads (wizard-os issue 800), Feedback follows; both twins agree.
+    const both = { apps: [feedback, app('messenger', 9, { provides: ['messaging'] }), app('aaa-tools', 7, { provides: ['a-job'] })] }
+    const lead = renderKernel(bridgeApps(both), { jobMap: true }).split('\n').filter((l) => l.startsWith('- ')).map((l) => l.split(',')[0])
+    expect(lead).toEqual(['- messaging', '- feedback', '- a job -> Aaa Tools (`mcp__wizard__aaa_tools__*`)'])
+  })
+
   it('a draft request reaches the messaging app: owner words, draft rule, draft tools first, never cut from the job map (wizard-os issue 800)', () => {
     const messenger = app('messenger', 9, { provides: ['messaging'] })
     const tools = { messenger: ['messenger_status', 'messenger_public_identity', 'messenger_get_attachment', 'messenger_agent_chat_inbox', 'messenger_agent_chat_ack', 'messenger_agent_chat_post', 'messenger_draft_feedback', 'messenger_read_thread', 'messenger_list_chats', 'messenger_start_draft', 'messenger_create_draft'] }
