@@ -8,7 +8,7 @@
 // Only in the onboarding chat, and only while the flow is unfinished. Context only: the agent never drives the flow.
 
 const STEP_NAMES = Object.freeze({ importer: 'Importer (bring chats from ChatGPT/Claude)', phone: 'Phone (put the Wizard on your phone with the companion app)', messenger: 'Messages (connect WhatsApp, Telegram, Slack... in one inbox)', feedback: 'Feedback (tell the team what is broken or what you want)' })
-// Feedback was a fourth step (wizard-ux#2920) until Miguel dropped it (16 Dec 2026, wizard-ux#3030: three steps; the
+// Feedback was a fourth step (wizard-ux#2920) until Miguel dropped it (16 Dec 2026, wizard-ux PR 3030: three steps; the
 // owner tells the agent about bugs and wishes). Only a box that already showed it still names it (its line in the log,
 // its outcome, or it is the current step); the shell moves such a box on to Finish.
 const hasFeedback = o => o.at === 'feedback' || !!o.steps?.feedback || (Array.isArray(o.log) && o.log.some((e) => typeof e === 'string' && /^(bot:feedback|me:feedback\.)/.test(e)))

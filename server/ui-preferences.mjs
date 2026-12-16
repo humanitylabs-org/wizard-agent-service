@@ -90,7 +90,7 @@ const validators = {
 }
 const isPlainObject = v => !!v && typeof v === 'object' && !Array.isArray(v)
 const ONBOARDING_STEPS = ['welcome', 'importer', 'phone', 'messenger', 'feedback', 'finish', 'done']
-// The steps with an outcome (done/skipped). feedback: the dropped fourth step (wizard-ux#2920, gone in #3030), kept so a
+// The steps with an outcome (done/skipped). feedback: the dropped fourth step (wizard-ux#2920, gone in wizard-ux PR 3030), kept so a
 // box that showed it still validates.
 const ONBOARDING_STEP_IDS = ['importer', 'phone', 'messenger', 'feedback']
 const ONBOARDING_LINE = /^[a-z0-9][a-z0-9:._-]{0,47}(?![\s\S])/u
