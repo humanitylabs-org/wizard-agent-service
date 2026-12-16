@@ -106,15 +106,23 @@ export function createPrivateFirst({ on, registry, agentsDir, mainOptions, setDe
   const MAX_RETRY_MS = 10 * 60_000
   const retryDelay = (tries) => Math.min(MAX_RETRY_MS, Math.max(1, Number(retryMs) || 30_000) * 2 ** Math.max(0, Math.min(20, tries - 1)))
   const retryTimers = new Map()
+  let closed = false
+  /** The Service is closing: no more retries from this process (its writer lease is going away). */
+  function close() {
+    closed = true
+    for (const timer of retryTimers.values()) clearTimeout(timer)
+    retryTimers.clear()
+  }
   function followBuild(id, applied) {
     const run = Promise.resolve(applied).then((outcome) => outcome, () => ({ ok: false, error: 'runtime_failed' })).then((outcome) => {
       const ok = outcome?.ok === true
-      // A newer build of the same agent (restarted after this one) owns the record.
-      if (building.get(id) === run) {
+      // A newer build of the same agent (restarted after this one) owns the record. A closing Service leaves it
+      // `building`, so the next process applies it again.
+      if (building.get(id) === run && !closed) {
         const tries = ok ? 0 : (Number(buildOf(id)?.tries) || 0) + 1
         saveBuild(id, ok ? { state: 'ready' } : { state: 'failed', error: String(outcome?.error || 'runtime_failed').slice(0, 80), tries, retry_at: Date.now() + retryDelay(tries) })
         building.delete(id)
-        if (!ok) scheduleRetry(id, retryDelay(tries))
+        if (!ok && outcome?.error !== 'agent_stopped') scheduleRetry(id, retryDelay(tries))
       }
       log(`private agent ${id} ${ok ? 'ready' : `build failed: ${outcome?.error || 'runtime_failed'}`}`)
     })
@@ -130,7 +138,9 @@ export function createPrivateFirst({ on, registry, agentsDir, mainOptions, setDe
   /** Issue 979: a failed build of the default private agent, applied again (now, or when its wait is over). */
   function retryBuild(id, why) {
     clearTimeout(retryTimers.get(id)); retryTimers.delete(id)
-    if (!id || building.has(id) || !registry.reapply || !isOn() || !hasRuntime()) return false
+    if (closed || !id || building.has(id) || !registry.reapply || !isOn() || !hasRuntime()) return false
+    // The owner stopped it after the failure: leave it stopped (Codex review on PR 980).
+    try { if (registry.wantsRunning?.(id) === false) return false } catch { return false }
     const failed = buildOf(id)
     if (privateAgentId() !== id || failed?.state !== 'failed') return false
     saveBuild(id, { state: 'building', tries: Number(failed.tries) || 1 })
@@ -139,7 +149,7 @@ export function createPrivateFirst({ on, registry, agentsDir, mainOptions, setDe
     return true
   }
   function scheduleRetry(id, ms) {
-    if (retryTimers.has(id)) return
+    if (closed || retryTimers.has(id)) return
     const timer = setTimeout(() => { retryTimers.delete(id); retryBuild(id, 'retry') }, ms)
     timer.unref?.()
     retryTimers.set(id, timer)
@@ -334,5 +344,5 @@ export function createPrivateFirst({ on, registry, agentsDir, mainOptions, setDe
   // Issue 979: after a restart, a failed build is retried without waiting for a state read.
   try { const id = privateAgentId(); if (id) retryDue(id, { now: false }) } catch { /* no record yet */ }
 
-  return { on: isOn, optedIn, state, privateAgentId, ensurePrivateAgent, ensureStandardAgent, answerOffer }
+  return { close, on: isOn, optedIn, state, privateAgentId, ensurePrivateAgent, ensureStandardAgent, answerOffer }
 }

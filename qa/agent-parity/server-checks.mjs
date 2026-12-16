@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { tmpdir } from 'node:os'
 import { createServer } from 'node:http'
 import { cardTime } from '../../server/session-list-window.mjs'
 import assert from 'node:assert/strict'
@@ -18,6 +19,7 @@ import { createChannelStore } from '../../server/channel-store.mjs'
 import { createArchiveLog } from '../../server/archive-log.mjs'
 import { importInboxUploads } from '../../server/inbox-import.mjs'
 import { guardOwnedOpenWork } from '../../server/owned-open-work.mjs'
+import { createPrivateFirst } from '../../server/private-first.mjs'
 import { SUPERVISOR_SPELL, FINISH_REPORT_INSTRUCTIONS, CONCISE_REPLY_INSTRUCTIONS, STATUS_INSTRUCTIONS, STATUS_PROTOCOL_INSTRUCTIONS, OWNED_OPEN_WORK_INSTRUCTIONS } from '../../server/thread-status.mjs'
 
 const pluginRoot = join(dirname(fileURLToPath(import.meta.url)), '../../hermes-plugin/wizard-os')
@@ -3655,6 +3657,34 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
       assert.equal(options.wizard_attached_providers, undefined, 'routed agents are untouched')
       assert.equal((await refused.json()).error, 'model_not_allowed')
     }
+    // Issue 979: the private agent's build recovers the same way whichever kind answers the owner: a failed build is
+    // applied again after its wait (and again at once on a new Tinfoil hand-off), never for an agent the owner
+    // stopped, and never after the Service closed.
+    const dir = mkdtempSync(join(tmpdir(), `pf-retry-${s.kind}-`))
+    try {
+      const applies = [], desired = { private: 'running' }
+      const registry = {
+        list: () => [], read: id => id === 'private' ? { id, privacy: 'private', runtime: { kind: 'container' } } : null,
+        reapply: async id => { applies.push(id); return applies.length === 1 ? { ok: false, error: 'provider_not_configured' } : { ok: true } },
+        wantsRunning: id => desired[id] !== 'stopped',
+      }
+      const failedAt = Math.floor(Date.now() / 1000) - 3600
+      writeFileSync(join(dir, '.private-first.json'), JSON.stringify({ schema: 1, fresh: true, private_agent: 'private',
+        builds: { private: { state: 'failed', error: 'provider_not_configured', tries: 1, at: failedAt } } }))
+      const pf = createPrivateFirst({ on: () => true, registry, agentsDir: dir, mainOptions: async () => ({ model: '' }), setDefaultAgent: () => {}, retryMs: 20 })
+      const record = () => JSON.parse(readFileSync(join(dir, '.private-first.json'), 'utf8')).builds.private
+      for (let i = 0; i < 100 && record().state !== 'ready'; i++) await new Promise(r => setTimeout(r, 20))
+      assert.deepEqual(applies, ['private', 'private'], `${s.kind}: a failed private build is applied again until it is ready`)
+      assert.equal(pf.state().private_agent_ready, true)
+      pf.close()
+      desired.private = 'stopped'
+      writeFileSync(join(dir, '.private-first.json'), JSON.stringify({ schema: 1, fresh: true, private_agent: 'private',
+        builds: { private: { state: 'failed', error: 'runtime_failed', tries: 1, at: failedAt } } }))
+      const stopped = createPrivateFirst({ on: () => true, registry, agentsDir: dir, mainOptions: async () => ({ model: '' }), setDefaultAgent: () => {}, retryMs: 20 })
+      await new Promise(r => setTimeout(r, 150))
+      assert.equal(applies.length, 2, `${s.kind}: an agent the owner stopped is never started by a retry`)
+      stopped.close()
+    } finally { rmSync(dir, { recursive: true, force: true }) }
   },
   'graceful-restart-hold': async s => {
     // Issue 480: while a restart waits for running turns, a send is saved and held (never refused, never sent),

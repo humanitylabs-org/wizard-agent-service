@@ -60,7 +60,8 @@ async function box({ reuse = '', prepare = true, privateFirst = true, retryMs = 
     return { status: r.status, json: await r.json() as any }
   }
   const record = () => JSON.parse(readFileSync(join(dir, 'agents', '.private-first.json'), 'utf8'))
-  return { dir, calls, builds, state, handOff, record, close: () => new Promise((r) => svc.close(() => r(undefined))) }
+  const stop = async (id: string) => (await fetch(`${base}/wizard/v1/agents/${id}/stop`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status
+  return { dir, calls, builds, state, handOff, record, stop, close: () => new Promise((r) => svc.close(() => r(undefined))) }
 }
 
 describe('private agent ahead (issue 809, on for everyone)', () => {
@@ -176,5 +177,27 @@ describe('private agent ahead (issue 809, on for everyone)', () => {
     expect(await until(async () => b.calls.includes('apply:private'))).toBe(true)
     b.builds[0].resolve({ ok: true })
     expect(await until(async () => (await b.state()).private_agent_ready === true)).toBe(true)
+  })
+
+  it('an agent the owner stopped after a failed build is not started again by a retry', async () => {
+    const b = await box({ retryMs: 150 })
+    await b.handOff()
+    b.builds[0].resolve({ ok: false } as any)
+    expect(await until(async () => (await b.state()).private_agent_error === 'runtime_failed')).toBe(true)
+    expect([200, 202]).toContain(await b.stop('private'))
+    await new Promise((r) => setTimeout(r, 500))
+    expect(b.calls.filter((c) => c === 'apply:private')).toHaveLength(1)
+    expect((await b.handOff()).json).toMatchObject({ ok: true, agent: 'private', created: false })
+    expect((await b.handOff()).json.building).toBeUndefined()
+  })
+
+  it('a closed Service retries nothing', async () => {
+    const b = await box({ retryMs: 150 })
+    await b.handOff()
+    b.builds[0].resolve({ ok: false } as any)
+    expect(await until(async () => b.record().builds.private.state === 'failed')).toBe(true)
+    await b.close()
+    await new Promise((r) => setTimeout(r, 500))
+    expect(b.calls.filter((c) => c === 'apply:private')).toHaveLength(1)
   })
 })
