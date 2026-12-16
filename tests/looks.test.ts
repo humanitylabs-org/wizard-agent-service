@@ -63,16 +63,20 @@ describe('Looks routes', () => {
     look(b.files, 'garden')
     writeFileSync(join(b.files, 'secret.txt'), 'owner data')
     symlinkSync(join(b.files, 'secret.txt'), join(b.files, 'Look', 'looks', 'garden', 'link.txt'))
+    // A link to a dot file inside the folder: not in the hash, so never served either.
+    writeFileSync(join(b.files, 'Look', 'looks', 'garden', '.payload.js'), 'owner data')
+    symlinkSync('.payload.js', join(b.files, 'Look', 'looks', 'garden', 'code.js'))
     const page = await fetch(`${b.base}/wizard/v1/looks/garden/index.html`)
     expect(page.status).toBe(200)
     expect(page.headers.get('content-type')).toBe('text/html; charset=utf-8')
     expect(page.headers.get('content-security-policy')).toBe(LOOK_CSP)
     expect(LOOK_CSP.startsWith("default-src 'self' data: blob:; connect-src 'none'; frame-src 'none'")).toBe(true)
+    expect(LOOK_CSP.endsWith('; sandbox allow-scripts')).toBe(true) // opened directly, still an opaque origin
     expect(page.headers.get('x-content-type-options')).toBe('nosniff')
     const svg = await fetch(`${b.base}/wizard/v1/looks/garden/img/sheep.svg`)
     expect(svg.headers.get('content-type')).toBe('image/svg+xml')
     expect((await fetch(`${b.base}/wizard/v1/looks/garden/look-api.js`)).headers.get('content-type')).toBe('text/javascript; charset=utf-8')
-    for (const p of ['garden/link.txt', 'garden/..%2F..%2Fsecret.txt', 'garden/%2E%2E/look.json', 'garden/.hidden', 'Garden/index.html', 'garden/nope.html']) {
+    for (const p of ['garden/link.txt', 'garden/code.js', 'garden/..%2F..%2Fsecret.txt', 'garden/%2E%2E/look.json', 'garden/.hidden', 'Garden/index.html', 'garden/nope.html']) {
       const r = await fetch(`${b.base}/wizard/v1/looks/${p}`)
       expect([400, 404]).toContain(r.status)
       expect(await r.text()).not.toContain('owner data')

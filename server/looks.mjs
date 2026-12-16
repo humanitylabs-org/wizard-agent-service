@@ -16,7 +16,8 @@ import { fileURLToPath } from 'node:url'
 
 export const LOOK_FOLDER = 'Look'
 export const LOOK_API = 'wizard.look/1'
-export const LOOK_CSP = "default-src 'self' data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+// `sandbox allow-scripts` keeps a Look an opaque origin even when its page is opened directly, outside the shell's frame.
+export const LOOK_CSP = "default-src 'self' data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts"
 const ID = /^[a-z0-9][a-z0-9-]{0,47}$/u
 const PART = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$/u
 const LIMITS = { looks: 60, files: 300, depth: 6, file: 8 * 1024 * 1024, total: 40 * 1024 * 1024, manifest: 64 * 1024 }
@@ -120,8 +121,9 @@ export function createLooks({ root = '' } = {}) {
       const dir = join(looksDir, id)
       try { if (!lstatSync(dir).isDirectory()) return null } catch { return null }
       if (!inside(looksDir) || !inside(dir, looksDir) || !inside(dir)) return null
-      const real = inside(join(dir, ...rel.split('/')), dir)
-      if (!real || !inside(real)) return null
+      // No link anywhere on the way: the file is exactly <real folder>/<rel>, so what is served is what the hash covers.
+      const realDir = inside(dir), real = inside(join(dir, ...rel.split('/')), dir)
+      if (!real || !realDir || !inside(real) || real !== join(realDir, ...rel.split('/'))) return null
       let st; try { st = statSync(real) } catch { return null }
       if (!st.isFile() || st.size > LIMITS.file) return null
       return { path: real, size: st.size, type: LOOK_TYPES[extname(real).toLowerCase()] || 'application/octet-stream', mtimeMs: st.mtimeMs, ino: st.ino }
