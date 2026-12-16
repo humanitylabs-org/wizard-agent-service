@@ -640,13 +640,13 @@ class TinfoilKeyFromVolumeTest(unittest.TestCase):
     def test_a_key_file_still_wins_and_no_source_means_provider_not_configured(self):
         with tempfile.TemporaryDirectory() as d:
             f = Path(d) / "k.env"; f.write_text("TINFOIL_API_KEY=from-file\n")
-            with mock.patch.object(ar, "tinfoil_key_from_volume", lambda v: "from-volume"):
+            with mock.patch.object(ar, "tinfoil_key_from_volume", lambda v, b="": "from-volume"):
                 self.assertEqual(ar.Agents(Path(d), f, "vol").tinfoil_key(), "from-file")
                 self.assertEqual(ar.Agents(Path(d), None, "vol").tinfoil_key(), "from-volume")
             self.assertEqual(ar.Agents(Path(d), None).tinfoil_key(), "")
             home = Path(d) / "a" / "home"; home.mkdir(parents=True); (home / ".env").write_text("A=1\n")
             agent = {"id": "a", "model": {"provider": "tinfoil"}}
-            with mock.patch.object(ar, "tinfoil_key_from_volume", lambda v: "tk-vol"):
+            with mock.patch.object(ar, "tinfoil_key_from_volume", lambda v, b="": "tk-vol"):
                 ar.Agents(Path(d), None, "vol").add_provider_keys(agent)
             self.assertIn("TINFOIL_API_KEY=tk-vol", (home / ".env").read_text())
             with self.assertRaises(ar.RuntimeFailure) as raised:
@@ -655,6 +655,62 @@ class TinfoilKeyFromVolumeTest(unittest.TestCase):
 
     def test_the_flag_is_accepted(self):
         self.assertIn('"--tinfoil-key-volume"', Path(ar.__file__).read_text())
+
+
+class TinfoilKeyFromRuntipiBindTest(unittest.TestCase):
+    """Issue 979: a fresh Runtipi box keeps the Tinfoil volume as a bind under a root-only app-data/.../volumes/
+    folder, with no Docker volume of that name: the key file can't be opened and `--filter volume=<name>` finds
+    nothing. The helper finds the Tinfoil container by the bind's host folder and copies the key out of it."""
+
+    ROOT = "/home/wizard/runtipi/app-data/wizardapps/wizard-tinfoil/volumes/tinfoil-private-data"
+
+    def tar_of(self, data: bytes) -> bytes:
+        import io, tarfile
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tar:
+            info = tarfile.TarInfo("connection.json"); info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+        return buf.getvalue()
+
+    def run_with(self, matches: dict, mounts: list, key_file: str | None = None):
+        calls = []
+        def fake_docker(args, **kw):
+            calls.append(args)
+            if args[0] == "ps":
+                return type("R", (), {"stdout": matches.get(args[3], ""), "returncode": 0})()
+            return type("R", (), {"stdout": json.dumps(mounts), "returncode": 0})()
+        def fake_run(cmd, **kw):
+            calls.append(cmd)
+            return type("R", (), {"stdout": self.tar_of(b'{"key": "tk-bind-979"}'), "returncode": 0})()
+        key_file = key_file if key_file is not None else self.ROOT + "/private/connection.json"
+        with mock.patch.object(ar, "docker", fake_docker), mock.patch.object(ar.subprocess, "run", fake_run), \
+                mock.patch.object(ar, "docker_cmd", lambda a: ["docker", *a]):
+            agents = ar.Agents(Path("/nonexistent"), Path(key_file) if key_file else None, "wizard-tinfoil-private-data")
+            return agents.tinfoil_key(), calls
+
+    def test_the_bind_source_of_the_unreadable_key_file_finds_the_container(self):
+        bind = [{"Type": "bind", "Source": self.ROOT, "Destination": "/data"}]
+        key, calls = self.run_with({f"volume={self.ROOT}": "tin979\n"}, bind)
+        self.assertEqual(key, "tk-bind-979")
+        self.assertIn(["ps", "-a", "--filter", f"volume={self.ROOT}", "--format", "{{.ID}}"], calls)
+        self.assertIn(["docker", "cp", "tin979:/data/private/connection.json", "-"], calls)
+
+    def test_the_tinfoil_service_label_finds_it_when_the_paths_differ(self):
+        bind = [{"Type": "bind", "Source": "/srv/runtipi/app-data/wizardapps/wizard-tinfoil/volumes/tinfoil-private-data/",
+                 "Destination": "/data"}]
+        key, _ = self.run_with({"label=com.docker.compose.service=wizard-tinfoil": "tin979\n"}, bind, key_file="")
+        self.assertEqual(key, "tk-bind-979")
+
+    def test_another_bind_of_a_found_container_is_not_read(self):
+        other = [{"Type": "bind", "Source": "/home/wizard/runtipi/app-data/wizardapps/other/volumes/data", "Destination": "/data"}]
+        key, calls = self.run_with({"label=com.docker.compose.service=wizard-tinfoil": "tin979\n"}, other)
+        self.assertEqual(key, "")
+        self.assertFalse(any(c[:2] == ["docker", "cp"] for c in calls))
+
+    def test_bind_source_comes_only_from_the_tinfoil_connection_file(self):
+        self.assertEqual(ar.tinfoil_bind_source(Path(self.ROOT + "/private/connection.json")), self.ROOT)
+        self.assertEqual(ar.tinfoil_bind_source(Path("/etc/wizard/tinfoil-key.env")), "")
+        self.assertEqual(ar.tinfoil_bind_source(None), "")
 
 
 class RuntipiFirstInstallTest(unittest.TestCase):
