@@ -96,6 +96,14 @@ describe('private first (issue 545)', () => {
     expect((await b.call('GET', '/wizard/internal/private-first/state')).status).toBe(405)
   })
 
+  it('fresh box: the newest DeepSeek Flash snapshot Tinfoil hands over stays a private choice (wizard-tinfoil#54)', async () => {
+    const b = await box()
+    const r = await b.internal('private-agent', { provider: 'tinfoil', model: 'kimi-k3-1-pro', models: ['kimi-k3-1-pro', 'glm-5-3', 'deepseek-v4-1-flash-1214'] })
+    expect(r.status).toBe(200)
+    const priv = (await b.agents()).find((a) => a.id === 'private')
+    expect(priv.model).toMatchObject({ provider: 'tinfoil', model: 'glm-5-3', allowed_models: ['glm-5-3', 'deepseek-v4-1-flash-1214'] })
+  })
+
   it('fresh box, only Tinfoil: exactly one agent, private on Tinfoil, the default, with every app and the bindings', async () => {
     const b = await box()
     const r = await b.internal('private-agent', TINFOIL)
