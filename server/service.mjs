@@ -106,6 +106,7 @@ import { createPhotoProjection, createChatPhotoReconciler, readPhotoBytes } from
 import { createCanonicalChatPhotoResolver, photoAuthorityId, createPhotoRuntimeVerifier } from './chat-photo-authority.mjs'
 import { USER_FILES_TARGET, createUserFiles, normalizeFolder, parseDestination } from './user-files.mjs'
 import { MY_SKIN_MAX_BYTES, MySkinError, createMySkin } from './my-skin.mjs'
+import { LOOK_CSP, createLooks, lookFileRequest } from './looks.mjs'
 import { createSkins, SkinsError } from './skins.mjs'
 import { serveAppView, appViewFile } from './app-views.mjs'
 import { serveChatsView } from './chats-views.mjs'
@@ -8046,6 +8047,8 @@ function buildWizardServer(options, lifetime) {
   }
   const mySkin = options.mySkin === false ? null : createMySkin({ root: options.userFilesRoot || options.mediaRoot || '', path: options.mySkinPath || '' })
   if (mySkin && options.mySkinEnsure !== false) mySkin.ensure()
+  // Looks (looks.mjs, wizard-ux#3044): Files Look/looks/<id>/, read only when the shell asks (its switch is on).
+  const looks = options.looks === false ? null : createLooks({ root: options.userFilesRoot || options.mediaRoot || '' })
   const skins = options.mySkin === false ? null : createSkins({
     root: options.userFilesRoot || options.mediaRoot || '',
     stateDir: options.skinsStateDir || (options.mediaIndexPath ? join(dirname(options.mediaIndexPath), 'skins') : join(bridgeOsHome || wizardOsHome(), 'skins')),
@@ -8353,7 +8356,9 @@ function buildWizardServer(options, lifetime) {
       // owner's API, whatever credentials ride along (spec/PAGES.md, Security).
       // One exception with the browser boundary on: an own screen's files (GET/HEAD, never its api/ redirect), read by
       // its sandboxed window.
-      if ((url.pathname === '/wizard' || url.pathname.startsWith('/wizard/')) && String(request.headers.origin ?? '').trim().toLowerCase() === 'null' && !(browserBoundary.enabled && appViewFile(request.method, url.pathname))) {
+      // And a Look's own files (GET/HEAD /wizard/v1/looks/<id>/<file>, wizard-ux#3044): the shell's sandboxed Look frame
+      // reads them; a font or module script asks in CORS mode, so it carries Origin: null. Never the list or anything else.
+      if ((url.pathname === '/wizard' || url.pathname.startsWith('/wizard/')) && String(request.headers.origin ?? '').trim().toLowerCase() === 'null' && !(browserBoundary.enabled && appViewFile(request.method, url.pathname)) && !lookFileRequest(request.method, url.pathname)) {
         sendJson(response, 403, { error: 'opaque_origin', check: 'origin.null' }); return
       }
       // Release bytes are public on the tailnet origin: the Android updater has no session/auth headers.
@@ -9412,6 +9417,32 @@ function buildWizardServer(options, lifetime) {
           }
           sendJson(response, 200, output, { 'Cache-Control': 'no-store' })
         } catch (error) { sendJson(response, error instanceof SkinsError ? error.status : 503, { error: error instanceof SkinsError ? error.code : 'skins_unavailable' }) }
+        return
+      }
+      // Looks (looks.mjs, wizard-ux#3044): the owner's whole-window Looks. The list, then each file read-only with the
+      // Look CSP, for the owner only (the shell loads them into its sandboxed Look frame).
+      if (url.pathname === '/wizard/v1/looks' || url.pathname.startsWith('/wizard/v1/looks/')) {
+        if (requireAccess && !await accessVerified(request, accessVerifier)) { sendJson(response, 403, { error: 'access_required' }); return }
+        if (!ownerLike(principalOf(request))) { sendJson(response, 403, { error: 'owner_only' }); return }
+        if (!['GET', 'HEAD'].includes(request.method)) { sendJson(response, 405, { error: 'method_not_allowed' }, { Allow: 'GET, HEAD' }); return }
+        if (!looks) { sendJson(response, 404, { error: 'looks_unavailable' }); return }
+        if (url.pathname === '/wizard/v1/looks') {
+          looks.ensureGuide()
+          sendJson(response, 200, { api: 'wizard.look/1', looks: looks.list() }, { 'Cache-Control': 'no-store' })
+          return
+        }
+        // Access-Control-Allow-Origin: null lets the Look's own opaque-origin frame read a CORS-mode file (a font, a module).
+        const base = { 'Content-Security-Policy': LOOK_CSP, 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-cache', 'X-Frame-Options': 'SAMEORIGIN', 'Access-Control-Allow-Origin': 'null', Vary: 'Origin' }
+        let id = '', rel = ''
+        try { const rest = url.pathname.slice('/wizard/v1/looks/'.length).split('/').map(decodeURIComponent); id = rest[0]; rel = rest.slice(1).join('/') } catch { sendJson(response, 400, { error: 'invalid_path' }, base); return }
+        const file = looks.file(id, rel)
+        if (!file) { sendJson(response, 404, { error: 'not_found' }, base); return }
+        const tag = `"${file.ino.toString(16)}-${file.size.toString(16)}-${Math.floor(file.mtimeMs).toString(16)}"`
+        const headers = { ...base, 'Content-Type': file.type, ETag: tag }
+        if (String(request.headers['if-none-match'] ?? '') === tag) { response.writeHead(304, headers); response.end(); return }
+        response.writeHead(200, { ...headers, 'Content-Length': String(file.size) })
+        if (request.method === 'HEAD') response.end()
+        else createReadStream(file.path).on('error', () => response.destroy()).pipe(response)
         return
       }
       if (url.pathname === '/wizard/v1/my-skin/script') {
