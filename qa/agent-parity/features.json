@@ -190,6 +190,16 @@
       "policy_exemptions": []
     },
     {
+      "id": "paused-reply-capsule",
+      "description": "wizard-ux issue 3055 (switch wizard/paused-reply-capsule, off by default): in a full-screen phone Chats thread a paused voice reply folds into one capsule beside Reply (pause glyph, the take's time, the orb) 16 px above the Snooze / Mark done row, and tapping it opens Cancel, Resume and Attach on an arc over a scrim; Back or an outside tap closes only the fan. Shell only: no Agent Service change; every agent's thread is drawn by the same thread renderer and uses the same orb take, so main and routed threads behave the same.",
+      "layer": "ux",
+      "fixture": null,
+      "how_to_test": "In wizard-ux run node --test tests/paused-reply-capsule.test.mjs (the real web/app-arc.js in vm) and QA_PLAYWRIGHT=<playwright> node tests/qa-paused-reply-capsule.cjs: the phone shell on a synthetic box pauses a take in the main thread and in a host-profile, container and restricted agent's thread and requires the same capsule placement, fan, Back, Attach, Resume, Cancel and orb behaviour in each.",
+      "source_refs": ["wizard-ux/web/app-arc.js", "wizard-ux/web/app-back.js", "wizard-ux/web/tweaks/wizard/paused-reply-capsule/tweak.css"],
+      "reference_tests": ["wizard-ux/tests/paused-reply-capsule.test.mjs", "wizard-ux/tests/qa-paused-reply-capsule.cjs"],
+      "policy_exemptions": []
+    },
+    {
       "id": "in-flight-notice",
       "description": "Controller and live-lease execution outrank out-of-band notice attention while queued or steered owner messages arrive; notices can classify Ready only after the run ends.",
       "layer": "server",
