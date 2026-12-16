@@ -106,7 +106,7 @@ import { createPhotoProjection, createChatPhotoReconciler, readPhotoBytes } from
 import { createCanonicalChatPhotoResolver, photoAuthorityId, createPhotoRuntimeVerifier } from './chat-photo-authority.mjs'
 import { USER_FILES_TARGET, createUserFiles, normalizeFolder, parseDestination } from './user-files.mjs'
 import { MY_SKIN_MAX_BYTES, MySkinError, createMySkin } from './my-skin.mjs'
-import { LOOK_CSP, createLooks } from './looks.mjs'
+import { LOOK_CSP, createLooks, lookFileRequest } from './looks.mjs'
 import { createSkins, SkinsError } from './skins.mjs'
 import { serveAppView, appViewFile } from './app-views.mjs'
 import { serveChatsView } from './chats-views.mjs'
@@ -8353,7 +8353,9 @@ function buildWizardServer(options, lifetime) {
       // owner's API, whatever credentials ride along (spec/PAGES.md, Security).
       // One exception with the browser boundary on: an own screen's files (GET/HEAD, never its api/ redirect), read by
       // its sandboxed window.
-      if ((url.pathname === '/wizard' || url.pathname.startsWith('/wizard/')) && String(request.headers.origin ?? '').trim().toLowerCase() === 'null' && !(browserBoundary.enabled && appViewFile(request.method, url.pathname))) {
+      // And a Look's own files (GET/HEAD /wizard/v1/looks/<id>/<file>, wizard-ux#3044): the shell's sandboxed Look frame
+      // reads them; a font or module script asks in CORS mode, so it carries Origin: null. Never the list or anything else.
+      if ((url.pathname === '/wizard' || url.pathname.startsWith('/wizard/')) && String(request.headers.origin ?? '').trim().toLowerCase() === 'null' && !(browserBoundary.enabled && appViewFile(request.method, url.pathname)) && !lookFileRequest(request.method, url.pathname)) {
         sendJson(response, 403, { error: 'opaque_origin', check: 'origin.null' }); return
       }
       // Release bytes are public on the tailnet origin: the Android updater has no session/auth headers.
@@ -9426,7 +9428,8 @@ function buildWizardServer(options, lifetime) {
           sendJson(response, 200, { api: 'wizard.look/1', looks: looks.list() }, { 'Cache-Control': 'no-store' })
           return
         }
-        const base = { 'Content-Security-Policy': LOOK_CSP, 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-cache', 'X-Frame-Options': 'SAMEORIGIN' }
+        // Access-Control-Allow-Origin: null lets the Look's own opaque-origin frame read a CORS-mode file (a font, a module).
+        const base = { 'Content-Security-Policy': LOOK_CSP, 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-cache', 'X-Frame-Options': 'SAMEORIGIN', 'Access-Control-Allow-Origin': 'null', Vary: 'Origin' }
         let id = '', rel = ''
         try { const rest = url.pathname.slice('/wizard/v1/looks/'.length).split('/').map(decodeURIComponent); id = rest[0]; rel = rest.slice(1).join('/') } catch { sendJson(response, 400, { error: 'invalid_path' }, base); return }
         const file = looks.file(id, rel)

@@ -82,6 +82,17 @@ describe('Looks routes', () => {
     expect(existsSync(join(b.files, 'Look', 'looks', 'garden', 'index.html'))).toBe(true)
   })
 
+  it('the Look\'s own opaque-origin frame may read its files (fonts and modules ask in CORS mode), never the list', async () => {
+    const b = await box()
+    look(b.files, 'garden', {}, { 'font.woff2': 'wOF2' })
+    const font = await fetch(`${b.base}/wizard/v1/looks/garden/font.woff2`, { headers: { Origin: 'null' } })
+    expect(font.status).toBe(200)
+    expect(font.headers.get('access-control-allow-origin')).toBe('null')
+    expect(font.headers.get('content-type')).toBe('font/woff2')
+    expect((await fetch(`${b.base}/wizard/v1/looks`, { headers: { Origin: 'null' } })).status).toBe(403)
+    expect((await fetch(`${b.base}/wizard/v1/my-skin`, { headers: { Origin: 'null' } })).status).toBe(403)
+  })
+
   it('is the owner\'s only: refused without access when the box requires it', async () => {
     const b = await box({ requireAccess: true, accessVerifier: async () => false })
     look(b.files, 'garden')

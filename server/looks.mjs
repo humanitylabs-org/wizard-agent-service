@@ -30,6 +30,11 @@ export const LOOK_TYPES = Object.freeze({
 })
 const GUIDE = join(dirname(fileURLToPath(import.meta.url)), 'looks-guide.md')
 
+/** GET/HEAD of one Look file (never the list): the only Look request an opaque-origin document may make. */
+export function lookFileRequest(method, pathname) {
+  return (method === 'GET' || method === 'HEAD') && /^\/wizard\/v1\/looks\/[a-z0-9][a-z0-9-]{0,47}\/[^/]/u.test(String(pathname || ''))
+}
+
 /** A relative file path inside a Look folder: plain names only (no dot files, no `..`, no empty parts). */
 export function lookFileValid(rel) {
   const parts = String(rel || '').split('/')
@@ -53,13 +58,25 @@ export function createLooks({ root = '' } = {}) {
       const path = join(dir, name), r = rel ? `${rel}/${name}` : name
       let st; try { st = lstatSync(path) } catch { continue }
       if (st.isDirectory() && r.split('/').length < LIMITS.depth) walk(path, r, out)
-      else if (st.isFile()) out.push({ rel: r, path, size: st.size })
+      else if (st.isFile()) out.push({ rel: r, path, size: st.size, mtimeMs: st.mtimeMs })
       if (out.length > LIMITS.files) break
     }
     return out
   }
+  // The list is read whenever a shell opens Settings › Look: a folder's hash is kept until a file's name, size or time
+  // changes, so an unchanged Look is never read again.
+  const hashes = new Map()
   function hashOf(dir) {
-    const files = walk(dir), h = createHash('sha256')
+    const files = walk(dir), sig = JSON.stringify(files.map(f => [f.rel, f.size, f.mtimeMs]))
+    const kept = hashes.get(dir)
+    if (kept?.sig === sig) return kept.hash
+    const hash = hashFiles(files)
+    if (hashes.size > 200) hashes.clear()
+    hashes.set(dir, { sig, hash })
+    return hash
+  }
+  function hashFiles(files) {
+    const h = createHash('sha256')
     let total = 0
     for (const f of files) {
       total += f.size
