@@ -43,6 +43,14 @@ export const JOB_ASKS = {
     rule: 'Draft a message = save it with the app\'s draft tool (a draft in an existing chat, or start one for a new number, LINE ID or @username). Text in chat is not a draft.',
     tools: ['create_draft', 'start_draft', 'update_draft', 'list_chats', 'read_thread'],
   },
+  // The onboarding has no Feedback step (Miguel, 16 Dec 2026): an owner tells the agent about a bug or a wish, and the
+  // agent files it through the Feedback app; Feedback is where he follows its status.
+  feedback: {
+    ask: 'to report a bug or something broken in Wizard, or asks for a feature, an idea or how his feedback is doing; file it with the Feedback app, never only in chat',
+    map: 'feedback, reporting a bug or asking for a feature (file it there, never only in chat)',
+    rule: "Bug or feature = file it with the app's send tool (his words plus useful context, no private content), then tell the owner he can check its status in Feedback any time.",
+    tools: ['feedback_send', 'feedback_list', 'feedback_get'],
+  },
 }
 
 function clean(value, max) {

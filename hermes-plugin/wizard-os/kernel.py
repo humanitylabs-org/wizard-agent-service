@@ -34,6 +34,14 @@ JOB_ASKS = {
                 "number, LINE ID or @username). Text in chat is not a draft.",
         "tools": ["create_draft", "start_draft", "update_draft", "list_chats", "read_thread"],
     },
+    "feedback": {
+        "ask": "to report a bug or something broken in Wizard, or asks for a feature, an idea or how his feedback is doing; "
+               "file it with the Feedback app, never only in chat",
+        "map": "feedback, reporting a bug or asking for a feature (file it there, never only in chat)",
+        "rule": "Bug or feature = file it with the app's send tool (his words plus useful context, no private content), then "
+                "tell the owner he can check its status in Feedback any time.",
+        "tools": ["feedback_send", "feedback_list", "feedback_get"],
+    },
 }
 _CTRL = re.compile(r"[\u0000-\u001f\u007f]")
 _WS = re.compile(r"\s+")
