@@ -34,6 +34,23 @@ WIZARD_SOUL_MD = (
 )
 
 
+# Issue 994: Wizard chats render Markdown links, but stock Hermes tells every model behind its API server to "assume
+# plain text. No markdown formatting", so most models (GLM, DeepSeek) leave handles and sources as text nobody can tap.
+# A Wizard-made agent gets this always-loaded section; both plugins register it under their own Wizard-made gate.
+LINKS_SECTION_ID = "wizard.links"
+LINKS_SECTION = (
+    "Links: Wizard chats show Markdown links as links the owner can tap, even where you are told to assume plain "
+    "text. Whenever you name an account handle or username (X, GitHub, any site), a repo, a web address or a source "
+    "you cite, write it as a Markdown link: [@handle](https://x.com/handle), [owner/repo](https://github.com/owner/"
+    "repo), [Page title](https://example.com/page). Never leave a bare URL or a bare @handle, and link only addresses "
+    "you know. Leave the rest of your prose, code blocks and text you quote from the owner as they are."
+)
+
+
+def links_section(_session_info=None) -> str:
+    return LINKS_SECTION
+
+
 def _normalize(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n").lstrip("\ufeff").strip()
 

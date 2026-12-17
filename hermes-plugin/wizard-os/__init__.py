@@ -216,6 +216,13 @@ def register(ctx) -> None:
         logger.debug("wizard-os: Wizard persona skipped", exc_info=True)
     ctx.register_system_prompt_section(SECTION_ID, _section, position="after_memory", max_chars=2000)
     ctx.register_system_prompt_section("wizard-os.history", _history_section, position="after_memory", max_chars=400)
+    # Issue 994: the same tappable-links section the Service's own agents get, only on the main agent WizardOS made.
+    try:
+        if _wizard_made_home(_wizard_persona.hermes_home()):
+            ctx.register_system_prompt_section(_wizard_persona.LINKS_SECTION_ID, _wizard_persona.links_section,
+                                               position="after_memory", max_chars=800)
+    except Exception:  # noqa: BLE001 - never stops the plugin from loading
+        logger.debug("wizard-os: links section skipped", exc_info=True)
     ctx.register_tool(name="wizard_follow_up", toolset="wizard_os", schema=_FOLLOW_UP_SCHEMA,
                       handler=_follow_up_request, emoji="👁")
     # Bring my ChatGPT / Claude / Hermes: the owner's own exports become searchable files and

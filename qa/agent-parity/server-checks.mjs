@@ -3320,6 +3320,32 @@ export const serverChecks = {
       assert.equal(readFileSync(join(s.agentHome, 'SOUL.md'), 'utf8'), stock, `${s.kind}: host SOUL.md untouched`)
     }
   },
+  // Issue 994: Wizard-made agents (container, restricted) are told to write handles, repos, URLs and sources as Markdown
+  // links: the shipped plugins' register() runs against a recording ctx on each kind's home. A host Hermes (main,
+  // host-profile: unmarked supervisor copy, wizard-os plugin outside the hermes-agent app) never gets the section.
+  'wizard-links': async s => {
+    await s.server.agentHarnessesReady
+    const sections = (pluginDir, home) => JSON.parse(execFileSync('python3', ['-c', [
+      'import importlib.util, json, sys, types', 'sys.modules.setdefault("agent", types.ModuleType("agent"))',
+      's = types.ModuleType("agent.secret_scope"); s.get_secret = lambda k, d=None: None; sys.modules["agent.secret_scope"] = s',
+      'class Ctx:', '    def __init__(self): self.sections = {}', '    def register_tool(self, **kw): pass',
+      '    def register_hook(self, *a, **kw): pass',
+      '    def register_system_prompt_section(self, id, content, **kw): self.sections[id] = content({}) if callable(content) else content',
+      'spec = importlib.util.spec_from_file_location("wizard_links_parity", sys.argv[1] + "/__init__.py", submodule_search_locations=[sys.argv[1]])',
+      'm = importlib.util.module_from_spec(spec); sys.modules[spec.name] = m; spec.loader.exec_module(m)',
+      'c = Ctx(); m.register(c); print(json.dumps(c.sections))'].join('\n'), pluginDir],
+    { encoding: 'utf8', env: { ...process.env, HERMES_HOME: home } }).trim().split('\n').at(-1))
+    const folder = join(s.root, 'os', 'agents', s.id)
+    const rule = /^Links: Wizard chats show Markdown links[\s\S]*\[@handle\]\(https:\/\/x\.com\/handle\)[\s\S]*code blocks/u
+    if (['container', 'restricted'].includes(s.kind)) {
+      const copy = join(folder, s.kind === 'restricted' ? 'managed' : 'home', 'plugins', 'wizard-supervisor-tools')
+      assert.match(sections(copy, s.agentHome)['wizard.links'] ?? '', rule, `${s.kind}: the Service's own agent gets the links rule`)
+    } else {
+      const supervisorSource = join(pluginRoot, '..', 'wizard-supervisor-tools')
+      assert.equal(sections(supervisorSource, s.agentHome)['wizard.links'], undefined, `${s.kind}: an unmarked plugin copy adds no links rule`)
+      assert.equal(sections(pluginRoot, s.agentHome)['wizard.links'], undefined, `${s.kind}: an owner's own Hermes gets no links rule`)
+    }
+  },
   'file-large-copy': async s => {
     // Issue 464: a recording over the 25 MB inline cap reaches container agents as a stream with a matching hash.
     const bytes = Buffer.alloc(26 * 1024 * 1024 + 7, 'parity-recording-')

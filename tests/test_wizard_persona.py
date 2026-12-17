@@ -135,6 +135,35 @@ class SupervisorPluginGateTest(unittest.TestCase):
         self.plugin.register(ctx)
         self.assertIn('supervisor_report', ctx.tools)
 
+    # Issue 994: Wizard-made agents write handles, repos, URLs and sources as tappable Markdown links.
+    def _sections(self):
+        class Context:
+            def __init__(self): self.sections = {}
+            def register_tool(self, **kw): pass
+            def register_hook(self, *a, **kw): pass
+            def register_system_prompt_section(self, id, content, **kw): self.sections[id] = (content, kw)
+        ctx = Context()
+        with patch.dict(os.environ, {'HERMES_HOME': str(self.home)}):
+            self.plugin.links(ctx, self.copy)
+        return ctx.sections
+
+    def test_marked_agent_gets_the_links_section(self):
+        (self.copy / self.plugin.PERSONA_MARKER).write_text('{"persona":"wizard"}\n')
+        content, kw = self._sections()['wizard.links']
+        self.assertEqual(content({}), persona.LINKS_SECTION)
+        self.assertEqual(kw['position'], 'after_memory')
+        self.assertGreaterEqual(kw['max_chars'], len(persona.LINKS_SECTION))
+
+    def test_unmarked_copy_gets_no_links_section(self):
+        self.assertEqual(self._sections(), {})
+
+    def test_links_section_overrides_plain_text_and_spares_code_and_quotes(self):
+        text = persona.LINKS_SECTION
+        for want in ('[@handle](https://x.com/handle)', '[owner/repo](https://github.com/owner/repo)',
+                     'assume plain text', 'bare URL', 'code blocks', 'quote from the owner', 'link only addresses'):
+            self.assertIn(want, text)
+        self.assertLessEqual(len(text), 800)
+
 
 class WizardOsPluginGateTest(unittest.TestCase):
     """The main agent: only the hermes-agent app WizardOS installed (/opt/data + the App Manager's skills mount)."""
@@ -153,6 +182,29 @@ class WizardOsPluginGateTest(unittest.TestCase):
         self.assertFalse(made('/opt/data', skills + '/missing'))           # no App Manager mount: not WizardOS's app
         self.assertFalse(made(str(Path.home() / '.hermes'), skills))       # an owner's own Hermes (alongside)
         self.assertIn('_persona()', source[source.index('def register'):])
+
+    def test_links_section_only_on_the_wizard_app(self):
+        # Issue 994: the main agent WizardOS installed gets the links rule; an owner's own Hermes never does.
+        spec = importlib.util.spec_from_file_location('wizard_os_links_994', WIZARD_OS / '__init__.py',
+                                                      submodule_search_locations=[str(WIZARD_OS)])
+        plugin = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = plugin
+        spec.loader.exec_module(plugin)
+
+        class Context:
+            def __init__(self): self.sections = {}
+            def register_tool(self, **kw): pass
+            def register_hook(self, *a, **kw): pass
+            def register_system_prompt_section(self, id, content, **kw): self.sections[id] = content
+        for made in (True, False):
+            ctx = Context()
+            with patch.object(plugin, '_wizard_made_home', return_value=made), patch.object(plugin, '_persona'):
+                plugin.register(ctx)
+            self.assertIn('wizard-os.kernel', ctx.sections)
+            if made:
+                self.assertEqual(ctx.sections['wizard.links']({}), persona.LINKS_SECTION)
+            else:
+                self.assertNotIn('wizard.links', ctx.sections)
 
 
 if __name__ == '__main__':
