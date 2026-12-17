@@ -10,7 +10,8 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createWizardServer, listen } from '../server/service.mjs'
-import { SYSTEM, createLookup, parseLookup, completion, passageOf } from '../server/lookup.mjs'
+import { createLookup, parseLookup, completion, passageOf } from '../server/lookup.mjs'
+import { SYSTEM_RESEARCH } from '../server/lookup-research.mjs'
 import { fastModelRoutes, connectionProviderOf } from '../server/ai-usage.mjs'
 import { transientSocketError } from '../server/transient-socket.mjs'
 
@@ -100,7 +101,7 @@ test('the connected subscription\'s fast model answers: deltas then one validate
     const [call] = inferCalls(claude)
     assert.deepEqual(Object.keys(call.body).sort(), ['max_tokens', 'messages', 'model', 'system'])
     assert.equal(call.body.model, 'claude-haiku-4-5')
-    assert.equal(call.body.system, SYSTEM)
+    assert.equal(call.body.system, SYSTEM_RESEARCH)
     assert.equal(call.body.messages.length, 1)
     assert.equal(call.body.messages[0].role, 'user')
     assert.ok(call.body.messages[0].content.includes("The demiurge in Plato's Timaeus is a craftsman god."))
@@ -384,10 +385,9 @@ test('a word, a sentence and a full paragraph each reach the model whole with th
       assert.ok(content.includes(`Selected text:\n${text}`), 'the selection is sent whole')
       assert.ok(content.includes(`${before}${text}${after}`), 'with its passage')
     }
-    assert.match(SYSTEM, /word or short phrase, give its meaning here/)
-    assert.match(SYSTEM, /sentence or longer passage, say plainly what it is saying/)
-    assert.match(SYSTEM, /1–3 plain English sentences/)
-    assert.match(SYSTEM, /never exceeding 70 words/)
+    assert.match(SYSTEM_RESEARCH, /1–3 plain English sentences/)
+    assert.match(SYSTEM_RESEARCH, /never exceeding 70 words/)
+    assert.match(SYSTEM_RESEARCH, /Never say that the context, thread, passage or excerpt does not provide or explain it/)
     // Over the limit is still a plain 400 that names it, before any inference.
     const n = claude.calls.length
     const over = await post(t.port, { text: `${paragraph} ${'more '.repeat(60)}`.trim() })

@@ -4903,9 +4903,8 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
       } finally { s.setMainProvider('anthropic'); await new Promise(resolve => tinfoil.close(resolve)) }
     } finally { await new Promise(resolve => app.close(resolve)) }
   },
-  // Issue 988 (switch wizard/lookup-research): Look up reads the agent's own thread through this Service's proxy and,
-  // for a name the thread never mentions elsewhere, searches the installed Search app with the term only. Its scene reads
-  // the switch with no cache (featureScenes, lookupResearchTtlMs: 0).
+  // Issue 988 (on for everyone, switch removed): Look up reads the agent's own thread through this Service's proxy
+  // and, for a name the thread never mentions elsewhere, searches the installed Search app with the term only.
   'ai-lookup-research': async s => {
     const calls = [], searched = []
     const app = createServer((req, res) => {
@@ -4939,18 +4938,11 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
         { id: 'r1', role: 'user', content: 'Our parity vendor, which we call Quillmark, keeps the synthetic records.', timestamp: at - 50 },
         { id: 'r2', role: 'assistant', content: 'Noted, I will watch the vendor.', timestamp: at - 40 },
         { id: 'r3', role: 'user', content: "Quillmark was offline twelve days and the new hire is ex-Zephyrine.", timestamp: at - 30 }] })
-      const look = on => { const dir = join(s.root, 'files', 'Pages', 'wizard-look'); mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'look.json'), JSON.stringify({ version: 1, skin: null, tweaks: { 'wizard/lookup-research': { on, at: Date.now() } } })) }
       const ask = body => fetch(`${s.origin()}/wizard/v1/lookup/stream`, { method: 'POST', headers: { ...s.ownerHeaders, 'Content-Type': 'application/json' },
         body: JSON.stringify({ agent: s.id, session: 'wizard_research', frame: 'Parity call notes', ...body }) })
       const last = () => calls.filter(call => call.path === '/api/infer').at(-1).body.messages[0].content
-      // Switch off: one passage, as before; no search.
-      look(false)
-      const off = await ask({ text: 'Quillmark', after: ' was offline twelve days and the new hire is ex-Zephyrine.' })
-      assert.equal(off.status, 200, `${s.kind}: answered with the switch off`); await off.text()
-      assert.ok(!last().includes('which we call Quillmark'), `${s.kind}: switch off reads no thread`)
-      look(true)
       const a = await ask({ text: 'Quillmark', after: ' was offline twelve days and the new hire is ex-Zephyrine.' })
-      assert.equal(a.status, 200, `${s.kind}: answered with the switch on`)
+      assert.equal(a.status, 200, `${s.kind}: answered`)
       const doneA = (await a.text()).trim().split('\n').map(line => JSON.parse(line)).at(-1)
       assert.ok(last().includes('which we call Quillmark'), `${s.kind}: the earlier definition in this agent's thread is read`)
       assert.equal(searched.length, 0, `${s.kind}: a name the thread defines is not searched`)

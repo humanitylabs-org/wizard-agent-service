@@ -34,12 +34,9 @@ No usable route: `503` with a plain `detail` naming what is missing, never a sec
 (each connected route failed; the reasons are listed), `lookup_private_primary`, `lookup_primary_unknown`, `lookup_busy` (3 at once).
 Nothing is persisted or logged. A closed client aborts the upstream call.
 
-## Research: the wider thread and a quick web search (issue 988, switch `wizard/lookup-research`)
+## Research: the wider thread and a quick web search (issue 988, on for everyone)
 
-Off by default (reason personal-data, wizard-os DECISIONS no. 118: it sends more of the thread to the model and the term
-to a web search); with it off the request above is unchanged byte for byte. The owner turns it on in Try new features;
-the Service reads it from the synced Look file (`Pages/wizard-look/look.json`, `tweaks['wizard/lookup-research'].on`).
-While it is on (`server/lookup-research.mjs`):
+This is Look up's only behaviour now (`server/lookup-research.mjs`):
 - The Service reads the thread's own history for the `session` the shell sends (this Service's proxy,
   `/wizard/hermes/api/sessions/<id>/messages?order=latest&limit=100&view=wizard&agent=<agent>`, 1.5 s at most; only
   what the owner sees), finds the message the text was selected in, and sends the model the thread label, the nearest
