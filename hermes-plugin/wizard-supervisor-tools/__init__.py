@@ -73,24 +73,46 @@ def call(action, args, session_id=None, **kwargs):
 PERSONA_MARKER = 'wizard-agent.json'
 
 
-def persona(plugin_dir=None):
-    plugin_dir = Path(plugin_dir or Path(__file__).parent)
-    if not (plugin_dir / PERSONA_MARKER).is_file():
-        return 'not-wizard-made'
+def wizard_made(plugin_dir=None):
+    return (Path(plugin_dir or Path(__file__).parent) / PERSONA_MARKER).is_file()
+
+
+def _wizard_persona(plugin_dir=None):
     try:
         from . import wizard_persona
     except ImportError:  # loaded as a plain module (tests)
         import importlib.util
-        spec = importlib.util.spec_from_file_location('wizard_persona', plugin_dir / 'wizard_persona.py')
+        spec = importlib.util.spec_from_file_location('wizard_persona', Path(plugin_dir or Path(__file__).parent) / 'wizard_persona.py')
         wizard_persona = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(wizard_persona)
+    return wizard_persona
+
+
+def persona(plugin_dir=None):
+    if not wizard_made(plugin_dir):
+        return 'not-wizard-made'
+    wizard_persona = _wizard_persona(plugin_dir)
     return wizard_persona.ensure(wizard_persona.hermes_home())
+
+
+def links(ctx, plugin_dir=None):
+    """Issue 994: a Wizard-made agent writes handles, repos, URLs and sources as tappable Markdown links."""
+    if not wizard_made(plugin_dir) or not hasattr(ctx, 'register_system_prompt_section'):
+        return False
+    wizard_persona = _wizard_persona(plugin_dir)
+    ctx.register_system_prompt_section(wizard_persona.LINKS_SECTION_ID, wizard_persona.links_section,
+                                       position='after_memory', max_chars=800)
+    return True
 
 
 def register(ctx):
     try:
         persona()
     except Exception:  # noqa: BLE001 - the persona never stops the plugin's tools from loading
+        pass
+    try:
+        links(ctx)
+    except Exception:  # noqa: BLE001 - nor does the links section
         pass
     # Look up before installing (issue 463): the same guard as the wizard-os plugin, for every managed agent.
     try:
