@@ -18,6 +18,7 @@
 // falls back to a cloud subscription, and a primary that cannot be read sends nothing (the main agent might be private).
 import { StringDecoder } from 'node:string_decoder'
 import { SYSTEM_RESEARCH, citedSource, researchMessage, searchQuery, searchWeb, threadContext } from './lookup-research.mjs'
+import { transientSocketError } from './transient-socket.mjs'
 
 export const LOOKUP_MODEL = 'claude-haiku-4-5'
 export const LOOKUP_DEADLINE_MS = 30_000
@@ -48,7 +49,11 @@ const WHY = {
   no_model_route: (name) => `${name} cannot answer one-off questions yet`,
   invalid: (name) => `${name} gave an unusable answer`,
   provider_error: (name) => `${name} failed`,
+  no_grant: (name) => `${name} is not set up for Look up yet`,
 }
+// Skips that can never work on this box until something is installed or updated (issue 987): named only when nothing
+// else explains a failure, so they don't ride along on every failure message.
+const QUIET = new Set(['no_fast_model', 'no_grant'])
 const why = (code, name) => (WHY[code] || WHY.provider_error)(name)
 
 const compact = (text) => text.replace(/\s+/gu, '')
@@ -131,7 +136,10 @@ async function inferOnce(fetchImpl, route, input, signal, onDelta = () => {}, re
     upstream = await fetchImpl(route.url, { method: 'POST', signal, redirect: 'error',
       headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', ...(route.grant ? { 'X-Wizard-Grant': route.grant } : {}) },
       body: JSON.stringify(body) })
-  } catch { throw failed(signal.aborted ? 'timeout' : 'unreachable') }
+  } catch (error) {
+    // A refused or reset socket before any answer: the caller asks the same route once more (issue 987).
+    throw Object.assign(failed(signal.aborted ? 'timeout' : 'unreachable'), { transient: !signal.aborted && transientSocketError(error) })
+  }
   if (!upstream.ok || !upstream.body) {
     let code = upstream.status === 429 ? 'limit' : 'provider_error'
     try { const value = await upstream.json(); if (errorCode(value) !== 'provider_error') code = errorCode(value) } catch { /* plain status */ }
@@ -191,7 +199,7 @@ async function inferOnce(fetchImpl, route, input, signal, onDelta = () => {}, re
     // An abort (per-route deadline or a closed client) surfaces as AbortError, whose own `code` is not ours.
     if (signal.aborted) throw failed('timeout')
     if (error?.code && WHY[error.code]) throw error
-    throw failed('unreachable')
+    throw Object.assign(failed('unreachable'), { transient: !text && transientSocketError(error) })
   } finally { await upstream.body?.cancel?.().catch(() => undefined) }
   throw failed('invalid')
 }
@@ -261,7 +269,9 @@ export function createLookup({ routes = async () => ({ routes: [], skipped: [] }
         study = { context, search: { query: url ? query : '', results } }
       }
       const list = Array.isArray(found?.routes) ? found.routes : []
-      const reasons = (Array.isArray(found?.skipped) ? found.skipped : []).map((row) => why(row.code, row.name))
+      const skipped = Array.isArray(found?.skipped) ? found.skipped : []
+      const reasons = skipped.filter((row) => !QUIET.has(row.code)).map((row) => why(row.code, row.name))
+      const quiet = skipped.filter((row) => QUIET.has(row.code)).map((row) => why(row.code, row.name))
       let started = false
       const emit = (event) => { if (!response.writableEnded && !response.destroyed) response.write(`${JSON.stringify(event)}\n`) }
       const begin = () => {
@@ -278,7 +288,13 @@ export function createLookup({ routes = async () => ({ routes: [], skipped: [] }
         let shown = false
         try {
           // Deltas go out as they arrive (provisional); only the validated done is the answer.
-          const answer = await inferOnce(fetchImpl, route, input, step.signal, (text) => { begin(); shown = true; emit({ type: 'delta', text }) }, study)
+          const onDelta = (text) => { begin(); shown = true; emit({ type: 'delta', text }) }
+          let answer
+          try { answer = await inferOnce(fetchImpl, route, input, step.signal, onDelta, study) }
+          catch (error) {
+            if (!error?.transient || shown || step.signal.aborted) throw error
+            answer = await inferOnce(fetchImpl, route, input, step.signal, onDelta, study)
+          }
           const text = completion(answer.text, input.text)
           // Issue 988: an answer that used a web search carries its one source link.
           const source = study?.search.query ? citedSource(answer.text, study.search.results) : null
@@ -297,7 +313,7 @@ export function createLookup({ routes = async () => ({ routes: [], skipped: [] }
         }
       }
       if (response.destroyed || response.writableEnded) return true
-      const said = [...new Set(reasons)].slice(0, 4).join('; ')
+      const said = [...new Set(reasons.length ? reasons : quiet)].slice(0, 4).join('; ')
       if (!list.length && found?.primary === 'unknown') { sendJson(response, 503, { error: 'lookup_primary_unknown', detail: PRIMARY_UNKNOWN }); return true }
       if (found?.privatePrimary === true) {
         // A private primary only ever uses its own app (Tinfoil's fast model): say why it could not, never a cloud fallback.
@@ -306,7 +322,7 @@ export function createLookup({ routes = async () => ({ routes: [], skipped: [] }
         sendJson(response, 503, { error: list.length ? 'lookup_provider_failed' : 'lookup_private_primary', detail }); return true
       }
       if (started) { emit({ type: 'error', status: 503, error: `Look up could not get an answer: ${said}. Tap Retry to try again.` }); response.end(); return true }
-      if (!list.length && !reasons.length) { sendJson(response, 503, { error: 'lookup_no_provider', detail: NO_PROVIDER }); return true }
+      if (!list.length && !reasons.length && !quiet.length) { sendJson(response, 503, { error: 'lookup_no_provider', detail: NO_PROVIDER }); return true }
       sendJson(response, 503, { error: list.length ? 'lookup_provider_failed' : 'lookup_no_provider',
         detail: `Look up could not get an answer: ${said}. ${list.length ? 'Tap Retry to try again.' : 'Check the Claude, ChatGPT or Tinfoil app, then tap Retry.'}` })
     } finally {

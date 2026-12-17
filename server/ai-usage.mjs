@@ -15,6 +15,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, resolve } from 'node:path'
+import { transientSocketError } from './transient-socket.mjs'
 
 export const AI_USAGE_CACHE_MS = 60_000
 // Beyond this a failing provider stops showing its last good numbers at all:
@@ -585,6 +586,10 @@ export async function connectedProviderModels(appsJsonPath, provider, { address 
 }
 
 const PRIVATE_PRIMARIES = new Set(['tinfoil', 'local'])
+// How long a route check waits for an app's /api/connection (issue 987): a cold read makes the app's own live upstream
+// calls first (the Claude app's 60 s cache, 1.4 to 2.1 s measured on a box, its own upstream timeout 8 s), so a 2 s
+// budget dropped the owner's primary subscription on the first tap after a minute idle.
+export const ROUTE_READ_MS = 8_000
 
 /** The connection-app provider a Hermes provider slug belongs to: 'anthropic' -> 'claude', 'openai-codex' -> 'chatgpt'. */
 export function connectionProviderOf(slug) {
@@ -605,7 +610,7 @@ export function connectionProviderOf(slug) {
  * app's fast model (Tinfoil's /api/infer, wizard-tinfoil 0.3.23+).
  * Returns { routes: [{provider, name, url, model}], skipped: [{provider, name, code}], primary, privatePrimary }.
  */
-export async function fastModelRoutes(appsJsonPath, { primary = '', address = 'local', fetchImpl = fetch, timeoutMs = 2_000 } = {}) {
+export async function fastModelRoutes(appsJsonPath, { primary = '', address = 'local', fetchImpl = fetch, timeoutMs = ROUTE_READ_MS } = {}) {
   const path = trimmed(appsJsonPath)
   const registry = path ? readJsonFile(resolve(path)) : null
   const first = connectionProviderOf(primary)
@@ -615,7 +620,12 @@ export async function fastModelRoutes(appsJsonPath, { primary = '', address = 'l
   const privatePrimary = PRIVATE_PRIMARIES.has(first)
   if (privatePrimary) apps = apps.filter((app) => app.provider === first)
   const answers = await Promise.all(apps.map(async (app) => {
-    try { return await getJson(fetchImpl, app.url, { Accept: 'application/json' }, timeoutMs, { authFailureExpired: false }) } catch { return null }
+    // A refused or reset socket (the app restarting) is asked once more before the route is dropped (issue 987).
+    for (let attempt = 0; ; attempt += 1) {
+      try { return await getJson(fetchImpl, app.url, { Accept: 'application/json' }, timeoutMs, { authFailureExpired: false }) }
+      catch (error) { if (attempt || !transientSocketError(error)) return null }
+      await new Promise((resolve) => setTimeout(resolve, 200))
+    }
   }))
   const routes = []
   const skipped = []

@@ -12,6 +12,7 @@ import { dirname, join } from 'node:path'
 import { createWizardServer, listen } from '../server/service.mjs'
 import { SYSTEM, createLookup, parseLookup, completion, passageOf } from '../server/lookup.mjs'
 import { fastModelRoutes, connectionProviderOf } from '../server/ai-usage.mjs'
+import { transientSocketError } from '../server/transient-socket.mjs'
 
 const ANSWER = 'The Timaeus is a late dialogue in which Plato describes a divine craftsman shaping the cosmos from pre-existing chaos.'
 const MODELS = {
@@ -30,7 +31,7 @@ const good = (model) => (_call, res) => sse(res, [{ type: 'delta', text: 'The Ti
   { type: 'delta', text: 'in which Plato describes a divine craftsman shaping the cosmos from pre-existing chaos.' }, { type: 'done', model, usage: { output_tokens: 30 } }])
 
 /** A fake connection app: /api/connection reports `state`, /api/infer runs `infer(call, res)`. */
-function fakeApp(provider, infer, state = {}) {
+function fakeApp(provider, infer, state = {}, { connectionDelayMs = 0 } = {}) {
   const calls = []
   const server = http.createServer((req, res) => {
     let raw = ''
@@ -39,6 +40,8 @@ function fakeApp(provider, infer, state = {}) {
       const call = { path: req.url, method: req.method, headers: req.headers, body: raw ? JSON.parse(raw) : null }
       calls.push(call)
       if (req.url === '/api/connection') {
+        // A cold connection read: the real apps make live upstream calls before they answer (issue 987).
+        if (connectionDelayMs) await new Promise((r) => setTimeout(r, connectionDelayMs))
         res.writeHead(200, { 'Content-Type': 'application/json' })
         res.end(JSON.stringify({ contract: 'wizard.ai-connection/2', provider, status: 'connected', models: MODELS[provider], ...state }))
         return
@@ -458,4 +461,118 @@ test('completion rules', () => {
   for (const bad of ['', 'Too short', 'x'.repeat(701), 'line one\nline two here ok', '**bold** answer text here', 'See https://example.com for more', '- list item here ok ok']) {
     assert.throws(() => completion(bad, 'term'), undefined, bad)
   }
+})
+
+// Issue 987: Look up failed on the first tap after a minute idle ("Claude did not answer; ChatGPT offers no fast model;
+// Tinfoil failed"), and Retry worked.
+const hermesWith = async (provider) => {
+  const hermes = http.createServer((_q, res) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ provider, providers: [] })) })
+  await new Promise((r) => hermes.listen(0, '127.0.0.1', r))
+  return hermes
+}
+const grantFile = (t, outgoing) => {
+  mkdirSync(join(dirname(t.appsJsonPath), 'grants'), { recursive: true })
+  writeFileSync(join(dirname(t.appsJsonPath), 'grants', 'agent-service.json'), JSON.stringify({ outgoing }), { mode: 0o600 })
+}
+const STANDARD_ONLY = { models: [{ id: 'gpt-5.5', tier: 'standard', abilities: ['text'] }, { id: 'gpt-realtime-mini', tier: 'fast', abilities: ['realtime_voice'] }] }
+
+test('a cold primary connection read slower than 2 s still answers from the primary on the first tap', async () => {
+  // Like the Claude app after 60 s idle: connected, its usage read failed, and the answer took 2.3 s.
+  const claude = await fakeApp('claude', good('claude-haiku-4-5'), { error: { code: 'unreachable' } }, { connectionDelayMs: 2300 })
+  const chatgpt = await fakeApp('chatgpt', good('gpt-5.5'), STANDARD_ONLY)
+  const hermes = await hermesWith('anthropic')
+  const t = await boot([claude, chatgpt], { options: { lookupRoutes: undefined, upstreamOrigin: `http://127.0.0.1:${hermes.address().port}`, hermesKey: 'fixture-key-not-a-secret', lookupLimits: {} } })
+  try {
+    const r = await post(t.port, ok)
+    assert.equal(r.status, 200, r.text)
+    assert.deepEqual([lines(r.text).at(-1).provider, lines(r.text).at(-1).model], ['claude', 'claude-haiku-4-5'])
+  } finally { await t.close(); await new Promise((r) => hermes.close(r)) }
+})
+
+test('a refused or reset connection is asked once more on the same route, then the next route answers', async () => {
+  // One reset on /api/infer: the same route answers.
+  let resets = 1
+  const flaky = (_c, res) => { if (resets > 0) { resets -= 1; res.socket.destroy(); return } good('claude-haiku-4-5')(_c, res) }
+  const claude = await fakeApp('claude', flaky)
+  const chatgpt = await fakeApp('chatgpt', good('gpt-5.4-mini'))
+  const t = await boot([claude, chatgpt], { primary: 'anthropic' })
+  try {
+    const events = lines((await post(t.port, ok)).text)
+    assert.equal(events.at(-1).provider, 'claude')
+    assert.equal(inferCalls(claude).length, 2)
+    assert.equal(inferCalls(chatgpt).length, 0)
+    // Two resets in a row: only one retry on Claude, then ChatGPT answers.
+    resets = 2
+    const again = lines((await post(t.port, ok)).text)
+    assert.equal(again.at(-1).provider, 'chatgpt')
+    assert.equal(inferCalls(claude).length, 4)
+  } finally { await t.close() }
+  // The route check too: one refused /api/connection read is asked again before the route is dropped.
+  const app = await fakeApp('claude', good('claude-haiku-4-5'))
+  const u = await boot([app])
+  let refused = 1
+  const fetchImpl = async (url, init) => {
+    if (refused > 0) { refused -= 1; throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } }) }
+    return fetch(url, init)
+  }
+  try {
+    const found = await fastModelRoutes(u.appsJsonPath, { primary: 'anthropic', fetchImpl })
+    assert.deepEqual(found.routes.map((route) => route.model), ['claude-haiku-4-5'])
+    refused = 2
+    assert.deepEqual((await fastModelRoutes(u.appsJsonPath, { primary: 'anthropic', fetchImpl })).skipped.map((row) => row.code), ['unreachable'])
+  } finally { await u.close() }
+  assert.equal(transientSocketError(Object.assign(new Error('x'), { cause: { code: 'ECONNRESET' } })), true)
+  assert.equal(transientSocketError(Object.assign(new Error('x'), { name: 'AbortError' })), false)
+})
+
+test('a ChatGPT catalogue without a fast text model is left out of the failure message when another route explains it', async () => {
+  const claude = await fakeApp('claude', good('claude-haiku-4-5'), { status: 'not_connected', error: { code: 'signed_out' } })
+  const chatgpt = await fakeApp('chatgpt', good('gpt-5.5'), STANDARD_ONLY)
+  const t = await boot([claude, chatgpt], { primary: 'anthropic' })
+  try {
+    const body = JSON.parse((await post(t.port, ok)).text)
+    assert.match(body.detail, /Claude is signed out/)
+    assert.doesNotMatch(body.detail, /offers no fast model/)
+  } finally { await t.close() }
+  // When it is the only thing that explains the failure, it is still named.
+  const alone = await fakeApp('chatgpt', good('gpt-5.5'), STANDARD_ONLY)
+  const a = await boot([alone])
+  try { assert.match(JSON.parse((await post(a.port, ok)).text).detail, /ChatGPT offers no fast model/) } finally { await a.close() }
+})
+
+test('a Tinfoil route without its grant key is skipped, never called; with the key it answers as the fallback', async () => {
+  const GRANT = 'k'.repeat(64)
+  const claude = await fakeApp('claude', (_c, res) => { res.writeHead(502, { 'Content-Type': 'application/json' }); res.end('{"type":"error","code":"unreachable"}') })
+  const chatgpt = await fakeApp('chatgpt', good('gpt-5.5'), STANDARD_ONLY)
+  // Like wizard-tinfoil: /api/infer only for a caller whose grant it holds.
+  const tinfoil = await fakeApp('tinfoil', (call, res) => call.headers['x-wizard-grant'] !== GRANT
+    ? (res.writeHead(403, { 'Content-Type': 'application/json' }), res.end('{"type":"error","code":"provider_error","message":"Unknown caller grant."}'))
+    : good('deepseek-v4-1-flash')(call, res))
+  const hermes = await hermesWith('anthropic')
+  const t = await boot([claude, chatgpt, tinfoil], { options: { lookupRoutes: undefined, upstreamOrigin: `http://127.0.0.1:${hermes.address().port}`, hermesKey: 'fixture-key-not-a-secret' } })
+  try {
+    grantFile(t, { 'wizard-messenger': 'm'.repeat(64) })
+    const r = await post(t.port, ok)
+    assert.equal(r.status, 503)
+    const body = JSON.parse(r.text)
+    assert.equal(body.detail, 'Look up could not get an answer: Claude did not answer. Tap Retry to try again.')
+    assert.equal(inferCalls(tinfoil).length, 0, 'no call that could only be refused')
+    // The App Manager provisions the key: Tinfoil answers as the fallback, with the key.
+    grantFile(t, { 'wizard-messenger': 'm'.repeat(64), 'wizard-tinfoil': GRANT })
+    await new Promise((r) => setTimeout(r, 50))
+    const events = lines((await post(t.port, ok)).text)
+    assert.deepEqual([events.at(-1).type, events.at(-1).provider], ['done', 'tinfoil'])
+    assert.equal(inferCalls(tinfoil).at(-1).headers['x-wizard-grant'], GRANT)
+  } finally { await t.close(); await new Promise((r) => hermes.close(r)) }
+  // A Tinfoil primary with no key: a clear private reason, nothing sent anywhere.
+  const cloud = await fakeApp('claude', good('claude-haiku-4-5'))
+  const own = await fakeApp('tinfoil', good('deepseek-v4-1-flash'))
+  const h2 = await hermesWith('custom:wizard-tinfoil')
+  const u = await boot([cloud, own], { options: { lookupRoutes: undefined, upstreamOrigin: `http://127.0.0.1:${h2.address().port}`, hermesKey: 'fixture-key-not-a-secret' } })
+  try {
+    const r = await post(u.port, ok)
+    assert.equal(r.status, 503)
+    assert.match(JSON.parse(r.text).detail, /private subscription: Tinfoil is not set up for Look up yet\. Nothing was sent to a cloud model/)
+    assert.equal(inferCalls(cloud).length + inferCalls(own).length, 0)
+  } finally { await u.close(); await new Promise((r) => h2.close(r)) }
 })
