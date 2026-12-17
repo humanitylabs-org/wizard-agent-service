@@ -130,7 +130,7 @@ import { RETURN_RUN_PREFIX, Scheduler, handleSchedulesApi, importAgentHistorySch
 import { createAgentSocketGateway } from './agent-sockets.mjs'
 import { handleAgentNotesApi } from './agent-notes-http.mjs'
 import { createLookup } from './lookup.mjs'
-import { LOOKUP_RESEARCH_SWITCH, historyMessages } from './lookup-research.mjs'
+import { historyMessages } from './lookup-research.mjs'
 import { createChannelEmoji } from './channel-emoji-ask.mjs'
 import { loadAgentSessionRows, projectProfileSessions, decorateThreadAgent, decorateThreadAgentPayload, handleAgentsApi, handleAppBindingApi, isPrivateAgent, mayOpenAgent, proxyToAgent, resolveProxyAgent } from './agents-http.mjs'
 import { placeAgentFiles } from './agent-files.mjs'
@@ -8256,9 +8256,8 @@ function buildWizardServer(options, lifetime) {
   // (spec/PERMISSIONS.md layer 2, the same key file the MCP gateway uses). Claude's and ChatGPT's /api/infer refuse any
   // grant but the Connection Router's, so the key goes only to private routes.
   const lookupGrants = createGatewayGrants({ osHome: bridgeOsHome })
-  // Issue 988 (owner switch wizard/lookup-research, off by default): the wider thread, read through this service's own
-  // proxy for the session the shell names (main and routed agents alike), and the installed Search app's web search.
-  const lookupResearchOn = createChannelsSwitch({ id: LOOKUP_RESEARCH_SWITCH, readLook: () => pages?.read('wizard-look', 'look.json')?.text, ttlMs: options.lookupResearchTtlMs ?? 3000 })
+  // Issue 988 (on for everyone, switch removed): the wider thread, read through this service's own proxy for the
+  // session the shell names (main and routed agents alike), and the installed Search app's web search.
   const lookupThread = async ({ agent, session }) => {
     const scope = agent ? `&agent=${encodeURIComponent(agent)}` : ''
     const got = await deliverySession(`${PROXY_PREFIX}/api/sessions/${encodeURIComponent(session)}/messages?order=latest&limit=100&offset=0&view=wizard${scope}`)
@@ -8278,7 +8277,7 @@ function buildWizardServer(options, lifetime) {
     return route ? `${route.target}${route.strip ? '/' : route.path}api/web` : ''
   }
   const aiLookup = createLookup({ fetchImpl: rawFetchImpl, ...(options.lookupLimits || {}),
-    research: options.lookupResearch || lookupResearchOn, readThread: options.lookupThread || lookupThread,
+    readThread: options.lookupThread || lookupThread,
     searchUrl: options.lookupSearchUrl || lookupSearchUrl,
     routes: options.lookupRoutes || (async () => {
       let primary = ''
