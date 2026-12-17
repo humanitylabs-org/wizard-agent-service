@@ -4784,15 +4784,20 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
   // before any app is read. The route does not depend on the kind: the same synthetic passage gets the same answer.
   'ai-lookup-routes': async s => {
     const calls = []
+    // Issue 987: the first connection read is cold (slower than the old 2 s route check), and one infer socket resets.
+    let cold = true
+    let resetOnce = false
     const app = createServer((req, res) => {
       let raw = ''
       req.on('data', chunk => { raw += chunk })
-      req.on('end', () => {
+      req.on('end', async () => {
         calls.push({ path: req.url, body: raw ? JSON.parse(raw) : null })
         if (req.url === '/api/connection') {
+          if (cold) { cold = false; await new Promise(resolve => setTimeout(resolve, 2200)) }
           res.writeHead(200, { 'Content-Type': 'application/json' })
           return res.end(JSON.stringify({ contract: 'wizard.ai-connection/2', provider: 'claude', status: 'connected', models: [{ id: 'claude-haiku-4-5', label: 'Haiku', tier: 'fast', abilities: ['text'] }] }))
         }
+        if (resetOnce) { resetOnce = false; return req.socket.destroy() }
         res.writeHead(200, { 'Content-Type': 'text/event-stream' })
         res.write(`event: delta\ndata: ${JSON.stringify({ type: 'delta', text: 'A synthetic term explained in one plain parity sentence.' })}\n\n`)
         res.end(`event: done\ndata: ${JSON.stringify({ type: 'done', model: 'claude-haiku-4-5' })}\n\n`)
@@ -4807,7 +4812,7 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
       const ask = extra => fetch(`${s.origin()}/wizard/v1/lookup/stream`, { method: 'POST', headers: { ...s.ownerHeaders, 'Content-Type': 'application/json' },
         body: JSON.stringify({ text: 'synthetic term', before: 'Here a ', after: ' appears.', agent: s.id, session: 'wizard_parity', ...extra }) })
       const response = await ask({})
-      assert.equal(response.status, 200, `${s.kind}: answered`)
+      assert.equal(response.status, 200, `${s.kind}: answered after a cold connection read slower than 2 s`)
       const done = (await response.text()).trim().split('\n').map(line => JSON.parse(line)).at(-1)
       assert.deepEqual([done.type, done.model, done.provider], ['done', 'claude-haiku-4-5', 'claude'], `${s.kind}: the connection app's fast model answered`)
       const infer = calls.filter(call => call.path === '/api/infer')
@@ -4825,6 +4830,13 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
         const content = calls.filter(call => call.path === '/api/infer').at(-1).body.messages[0].content
         assert.ok(content.includes(`Selected text:\n${text}`) && content.includes(`Here a ${text} appears.`), `${s.kind}: the whole selection reaches inference`)
       }
+      // A reset socket is asked once more on the same route (issue 987).
+      resetOnce = true
+      const inferBefore = calls.filter(call => call.path === '/api/infer').length
+      const retried = await ask({})
+      assert.equal(retried.status, 200, `${s.kind}: answered after one reset`)
+      assert.equal((await retried.text()).trim().split('\n').map(line => JSON.parse(line)).at(-1).provider, 'claude')
+      assert.equal(calls.filter(call => call.path === '/api/infer').length, inferBefore + 2, `${s.kind}: same route asked twice`)
       // Incognito is refused before any app is read, on every kind.
       const before = calls.length
       const refused = await ask({ session: 'incog_parity' })
@@ -4852,9 +4864,15 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
       try {
         registry.apps.push({ id: 'wizard-tinfoil', name: 'Tinfoil', status: 'running', provides: ['ai-connection', 'tinfoil-api-key', 'private-inference'], view: { local: `http://127.0.0.1:${tinfoil.address().port}/` } })
         writeFileSync(appsPath, JSON.stringify(registry))
-        mkdirSync(join(s.root, 'os', 'grants'), { recursive: true })
-        writeFileSync(join(s.root, 'os', 'grants', 'agent-service.json'), JSON.stringify({ outgoing: { 'wizard-tinfoil': grant } }), { mode: 0o600 })
         s.setMainProvider('custom:wizard-tinfoil')
+        // No grant key for Tinfoil yet (issue 987): skipped with a plain reason, never called and refused.
+        mkdirSync(join(s.root, 'os', 'grants'), { recursive: true })
+        writeFileSync(join(s.root, 'os', 'grants', 'agent-service.json'), JSON.stringify({ outgoing: {} }), { mode: 0o600 })
+        const ungranted = await ask({})
+        assert.equal(ungranted.status, 503, `${s.kind}: Tinfoil without a key`)
+        assert.match((await ungranted.json()).detail, /private subscription: Tinfoil is not set up for Look up yet\. Nothing was sent to a cloud model/)
+        assert.equal(tinfoilCalls.filter(call => call.path === '/api/infer').length, 0, `${s.kind}: no call that could only be refused`)
+        writeFileSync(join(s.root, 'os', 'grants', 'agent-service.json'), JSON.stringify({ outgoing: { 'wizard-tinfoil': grant } }), { mode: 0o600 })
         const cloudBefore = calls.filter(call => call.path === '/api/infer').length
         const privately = await ask({})
         assert.equal(privately.status, 200, `${s.kind}: Tinfoil primary answered`)
