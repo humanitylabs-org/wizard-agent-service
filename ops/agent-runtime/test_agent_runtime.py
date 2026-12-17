@@ -1,5 +1,7 @@
 """Restricted runtime driver: env contract, no fallback, vendored files checked. Run: python3 -m unittest ops/agent-runtime/test_agent_runtime.py"""
 import hashlib
+import io
+import tarfile
 import json
 import re
 import shutil
@@ -784,6 +786,92 @@ class RuntipiFirstInstallTest(unittest.TestCase):
             driver.apply(agent)
         self.assertEqual(caught.exception.code, 'search_override_conflict')
         self.assertEqual(order, ['install','override','stop'])
+
+
+class StockRuntipiInstallTest(unittest.TestCase):
+    """Issue 979 (reopened): fresh boxes run stock Runtipi, whose wam installs only apps in its git store, so the
+    agent's local package was refused (wam.index.IndexError_ from stock_record) and no private agent was ever built."""
+
+    def fake_wam(self, stock: bool, calls: dict):
+        import types
+        class PrivateError(RuntimeError):
+            pass
+        private = types.SimpleNamespace(PrivateError=PrivateError, token=lambda: '', pull=lambda image, tok: None,
+                                        head_commit=lambda repo, tok: '', fetch=lambda repo, commit, dest, tok: None)
+        def prepare(root, store, repo):
+            # wam's private.prepare: fetch the package, write its recipe (with wam's own category) under root.
+            src = Path(tempfile.mkdtemp()) / 'src'
+            private.fetch(repo, private.head_commit(repo, private.token()), src, private.token())
+            cfg = json.loads((src / 'runtipi' / 'config.json').read_text())
+            cfg['categories'] = ['agent']
+            out = Path(root) / 'repos' / store / 'apps' / cfg['id']
+            out.mkdir(parents=True)
+            (out / 'config.json').write_text(json.dumps(cfg))
+            (out / 'docker-compose.yml').write_text((src / 'runtipi' / 'docker-compose.yml').read_text())
+            calls['prepare'] = (str(root), store, repo)
+            return {'id': cfg['id'], 'repo': repo, 'private': True, 'install': {'commit': 'c' * 40}}
+        private.prepare = prepare
+        cli = mock.Mock()
+        cli.Config.return_value.home = '/synthetic/.wizard-os'
+        def install(c, ref, given, wait=True, _record=None):
+            calls['install'] = (ref, _record)
+            if stock and _record is None:   # what wam's stock_record answers for a package outside the store
+                raise LookupError('no app from wizard-os-agents/agent-private in the Wizard store')
+            return {'id': 'agent-private', 'urn': 'agent-private:wizardapps', 'status': 'installing'}
+        cli.install.side_effect = install
+        stock_mod = types.ModuleType('wam.stock_runtipi'); stock_mod.on = lambda home: stock
+        pkg = types.ModuleType('wam'); pkg.stock_runtipi = stock_mod
+        return cli, private, {'wam': pkg, 'wam.stock_runtipi': stock_mod}
+
+    def install(self, stock: bool):
+        calls: dict = {}
+        cli, private, modules = self.fake_wam(stock, calls)
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(sys.modules, modules):
+            driver = object.__new__(ar.RuntipiDriver)
+            driver.agents = ar.Agents(Path(d), None)
+            driver.image, driver.proxy_image, driver.cli, driver.private = 'stock-hermes', ar.DEFAULT_PROXY_IMAGE, cli, private
+            driver._ensure_images = lambda a: None
+            driver._settle = lambda rt, a, want, timeout: 'running'
+            agent = {'id': 'private', 'label': 'Private', 'privacy': 'private', 'model': {'provider': 'tinfoil'},
+                     'runtime': {'app_id': 'agent-private', 'kind': 'container', 'port': 18650}}
+            real_run = subprocess.run
+            def run(cmd, *args, **kwargs):
+                if 'exec' in cmd and 'runtipi' in cmd:   # the copy into the store, through the Runtipi container
+                    calls['exec'] = cmd
+                    with tarfile.open(fileobj=io.BytesIO(kwargs['input'])) as tar:
+                        calls['recipe'] = json.loads(tar.extractfile('./config.json').read())
+                    return subprocess.CompletedProcess(cmd, 0, b'', b'')
+                return real_run(cmd, *args, **kwargs)
+            # docker_cmd may wrap the command in `sg docker -c ...` on a box without socket access: keep it a list.
+            with mock.patch.object(ar, 'docker_cmd', side_effect=lambda args: ['docker', *args]), \
+                    mock.patch.object(ar.subprocess, 'run', side_effect=run):
+                result = driver._install(agent)
+        return result, calls
+
+    def test_a_stock_box_installs_the_agent_from_its_store_with_a_category_stock_runtipi_accepts(self):
+        result, calls = self.install(stock=True)
+        self.assertEqual(result['status'], 'running')
+        self.assertEqual(calls['prepare'][1:], ('wizardapps', 'wizard-os-agents/agent-private'))
+        self.assertIn('/data/repos/wizardapps/apps/agent-private', calls['exec'])
+        self.assertEqual((calls['recipe']['categories'], calls['recipe']['wizard_type']), (['ai'], 'agent'))
+        ref, record = calls['install']
+        self.assertEqual((ref, record['id']), ('agent-private', 'agent-private'))
+
+    def test_a_fork_box_keeps_the_private_repo_install(self):
+        result, calls = self.install(stock=False)
+        self.assertEqual(result['status'], 'running')
+        self.assertEqual(calls['install'], ('wizard-os-agents/agent-private', None))
+        self.assertNotIn('exec', calls)
+
+    def test_a_failure_names_its_step_and_never_its_message(self):
+        def inner():
+            [][0]
+        try:
+            inner()
+        except IndexError as error:
+            where = ar.failure_where(error)
+        self.assertRegex(where, r'^test_agent_runtime\.py:\d+ inner < test_agent_runtime\.py:\d+ ')
+        self.assertNotIn('out of range', where)
 
 
 class PrepareAheadTest(unittest.TestCase):
