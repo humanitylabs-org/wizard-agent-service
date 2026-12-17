@@ -3687,6 +3687,16 @@
       "policy_exemptions": []
     },
     {
+      "id": "ai-lookup-own-context",
+      "description": "With the owner switch wizard/lookup-own-context on (issue 996, off by default, reason personal-data), Look up also reads the thread's own agent's notebook (notes_dir, else wiki, only where the Notes app shows it) and that agent's own recent threads (its home's state.db message index, last 30 days, owner-visible, never the current thread), at most 3 snippets each, alongside the thread read and a web search for any name-like term (possessive stripped); the done event's source names the one cited source with kind note, thread or web. Identical for main, host-profile, container and restricted agents (main has no Notes-app notebook, so it reads its earlier threads only). A private (Tinfoil) primary never searches; incognito, private agents and hidden threads are refused before any read.",
+      "layer": "server",
+      "fixture": "ai-lookup-own-context",
+      "how_to_test": "Through each agent kind's own fixture Service with the switch on, a fake Claude connection app, a synthetic notebook page and a synthetic state.db in that agent's home: looking up a possessive name sends that agent's earlier thread as [T1] (never the current thread) and its notebook page as [N1] (not main), and the done event carries {source: {kind: 'thread', session, title, date}}. tests/lookup-own-context.test.ts covers the switch-off request, the 3-snippet and 600-character bounds, hidden, cron, incognito, refused and 30-day-old threads, another agent's notes and chats never read, the bare web query and each source kind. Synthetic fixture evidence, not a real model.",
+      "source_refs": ["server/lookup.mjs", "server/lookup-own-context.mjs", "server/service.mjs"],
+      "reference_tests": ["tests/lookup-own-context.test.ts", "tests/lookup-own-context-parity.node.mjs", "qa/agent-parity/server-checks.mjs"],
+      "policy_exemptions": []
+    },
+    {
       "id": "channel-model-emoji",
       "description": "With the shell switch wizard/channel-model-emoji on, a channel made with New channel in Chats whose name has no emoji (and matches no keyword) asks POST /wizard/v1/channel-emoji for one emoji in the background and is renamed once if its name is unchanged, identically for main, host-profile, container and restricted agents; a private (Tinfoil) or recovery agent's channel name never reaches a cloud model (403 on the server, never asked by the shell).",
       "layer": "ux",

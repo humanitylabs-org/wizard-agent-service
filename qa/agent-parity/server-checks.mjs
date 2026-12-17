@@ -4982,6 +4982,56 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
       assert.deepEqual(doneB.source, { url: 'https://parity.example/', title: 'Parity result', host: 'parity.example' }, `${s.kind}: the source rides the answer`)
     } finally { await Promise.all([app, search].map(server => new Promise(resolve => server.close(resolve)))) }
   },
+  // Issue 996 (switch wizard/lookup-own-context, on in this scene): Look up also reads this agent's own notebook and its
+  // own recent threads (its home's state.db index), never the current thread. Main's notebook is not one the Notes app
+  // shows (agent-notes-http noteSources), so main reads its earlier threads only.
+  'ai-lookup-own-context': async s => {
+    const calls = []
+    const app = createServer((req, res) => {
+      let raw = ''
+      req.on('data', chunk => { raw += chunk })
+      req.on('end', () => {
+        calls.push({ path: req.url, body: raw ? JSON.parse(raw) : null })
+        if (req.url === '/api/connection') {
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          return res.end(JSON.stringify({ contract: 'wizard.ai-connection/2', provider: 'claude', status: 'connected', models: [{ id: 'claude-haiku-4-5', label: 'Haiku', tier: 'fast', abilities: ['text'] }] }))
+        }
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+        res.end(`event: done\ndata: ${JSON.stringify({ type: 'done', model: 'claude-haiku-4-5', text: 'The synthetic vendor from your earlier parity chat. [T1]' })}\n\n`)
+      })
+    })
+    await new Promise(resolve => app.listen(0, '127.0.0.1', resolve))
+    try {
+      const appsPath = join(s.root, 'apps.json')
+      const registry = JSON.parse(readFileSync(appsPath, 'utf8'))
+      registry.apps.push({ id: 'wizard-claude', name: 'Claude', status: 'running', provides: ['ai-connection', 'claude-subscription'], view: { local: `http://127.0.0.1:${app.address().port}/` } })
+      writeFileSync(appsPath, JSON.stringify(registry))
+      const home = s.kind === 'main' ? join(s.root, 'hermes') : s.agentHome
+      mkdirSync(join(home, 'wiki', 'vendors'), { recursive: true })
+      writeFileSync(join(home, 'wiki', 'vendors', 'quillmark.md'), '# Quillmark\n\nThe synthetic parity vendor that keeps the records.\n')
+      const db = new DatabaseSync(join(home, 'state.db'))
+      const at = Date.now() / 1000
+      db.exec(`CREATE TABLE sessions(id TEXT PRIMARY KEY, title TEXT, source TEXT, hidden INTEGER, parent_session_id TEXT);
+        CREATE TABLE messages(id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, timestamp REAL);
+        CREATE VIRTUAL TABLE messages_fts USING fts5(content, content='messages', content_rowid='id');`)
+      for (const [id, title, text, when] of [['wizard_own_now', 'Parity now', 'Quillmark is late again.', at - 30], ['wizard_own_before', 'Parity vendors', 'We picked Quillmark as the synthetic vendor.', at - 86400]]) {
+        db.prepare("INSERT INTO sessions VALUES(?, ?, 'wizard-mobile', 0, NULL)").run(id, title)
+        db.prepare("INSERT INTO messages(session_id, role, content, timestamp) VALUES(?, 'user', ?, ?)").run(id, text, when)
+      }
+      db.exec("INSERT INTO messages_fts(messages_fts) VALUES('rebuild')"); db.close()
+      s.sessions.set('wizard_own_now', { id: 'wizard_own_now', title: 'Parity now', source: 'wizard-mobile', created_at: at - 60, messages: [
+        { id: 'o1', role: 'user', content: 'Quillmark is late again.', timestamp: at - 30 }] })
+      const res = await fetch(`${s.origin()}/wizard/v1/lookup/stream`, { method: 'POST', headers: { ...s.ownerHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ agent: s.id, session: 'wizard_own_now', text: "Quillmark's", after: ' is late again.' }) })
+      assert.equal(res.status, 200, `${s.kind}: answered`)
+      const done = (await res.text()).trim().split('\n').map(line => JSON.parse(line)).at(-1)
+      const sent = calls.filter(call => call.path === '/api/infer').at(-1).body.messages[0].content
+      assert.ok(sent.includes('[T1] "Parity vendors"'), `${s.kind}: this agent's earlier thread is read`)
+      assert.ok(!sent.includes('[T2]'), `${s.kind}: the current thread is never an earlier one`)
+      assert.equal(sent.includes('[N1] Quillmark'), s.kind !== 'main', `${s.kind}: the notebook the Notes app shows is read`)
+      assert.deepEqual(done.source, { kind: 'thread', session: 'wizard_own_before', title: 'Parity vendors', date: new Date((at - 86400) * 1000).toISOString().slice(0, 10) }, `${s.kind}: the earlier thread is the source`)
+    } finally { await new Promise(resolve => app.close(resolve)) }
+  },
   // Issue 882: a main-chat run completed with its reply saved in the Wizard queue while Hermes wrote the transcript
   // elsewhere (another profile's state.db). Main shows the saved reply and flags the thread; routed agents read their
   // own runtime's history through their own queue, so the same synthetic turn changes nothing there.
