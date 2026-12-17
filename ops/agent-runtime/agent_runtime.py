@@ -43,6 +43,8 @@ import signal
 import stat
 import subprocess
 import tarfile
+import tempfile
+import traceback
 import importlib.util
 import sys
 import threading
@@ -119,6 +121,17 @@ class RuntimeFailure(Exception):
         super().__init__(code)
         self.code = code
         self.status = status
+
+
+def failure_where(error: BaseException, depth: int = 3) -> str:
+    """Issue 979: where an unexpected error was raised, as `file:line function` for the innermost frames, so the log
+    names the failing step. Only code locations: never the message or any value (they may hold a key)."""
+    every = traceback.extract_tb(error.__traceback__)
+    frames = every[-depth:]
+    own = [f for f in every if f.filename == __file__]
+    if own and own[-1] not in frames:   # the failure is deep in wam or a library: also name this helper's step
+        frames = [own[-1], *frames]
+    return " < ".join(f"{Path(f.filename).name}:{f.lineno} {f.name}" for f in reversed(frames))
 
 
 @contextmanager
@@ -1067,10 +1080,18 @@ class RuntipiDriver:
             f"git -C {shlex.quote(str(pkg))} archive {commit} | tar -x -C {shlex.quote(str(dest))}", shell=True, check=True))
         p.pull = lambda image, tok: None
         c = self.cli.Config()
+        app_id = agent["runtime"]["app_id"]
         try:
             # wait=False: wam's own wait only ends on running/stopped, so a failed install (Runtipi drops the app
             # row) would hold the runtime lock for 15 minutes. Wait here and treat `missing` as the failure.
-            result = self.cli.install(c, f"wizard-os-agents/{agent['runtime']['app_id']}", {}, wait=False)
+            if self._stock(c):
+                # Issue 979: a stock-Runtipi box installs only apps in its git store (wam refuses the agent's local
+                # package with "no app from wizard-os-agents/<id> in the Wizard store"). Put the checked recipe in
+                # that store's folder ourselves, as stock Runtipi wants it, and install that record.
+                rec = self._stock_recipe(c, app_id)
+                result = self.cli.install(c, app_id, {}, wait=False, _record=rec)
+            else:
+                result = self.cli.install(c, f"wizard-os-agents/{app_id}", {}, wait=False)
         finally:
             p.token, p.head_commit, p.fetch, p.pull = saved
         status = self._settle(c.runtipi(), agent, {"running", "stopped"}, timeout=900)
@@ -1078,6 +1099,44 @@ class RuntipiDriver:
         if status not in {"running", "stopped"}:
             raise RuntimeFailure(f"install_{status}"[:60])
         return {**result, "status": status}
+
+    def _stock(self, c) -> bool:
+        """The box runs stock Runtipi (wizard-os#822: fresh installs since the release turned it on), not the fork."""
+        try:
+            from wam import stock_runtipi  # noqa: PLC0415  (on sys.path via --wam; older wam has no stock mode)
+        except ImportError:
+            return False
+        return bool(stock_runtipi.on(Path(c.home)))
+
+    def _stock_recipe(self, c, app_id: str) -> dict:
+        """Issue 979: wam's own check and recipe for the local agent package (private.prepare, with the package
+        stand-ins `_install` set), written to a scratch root and then into stock Runtipi's store folder
+        (repos/<store>/apps/<id>, root's) through the Runtipi container, the way the stock store generator writes it:
+        stock Runtipi only accepts its own categories, so the agent type is category `ai` with `wizard_type: agent`.
+        Returns the record for cli.install."""
+        with tempfile.TemporaryDirectory(prefix="wizard-agent-recipe-") as tmp:
+            try:
+                rec = self.private.prepare(Path(tmp), STORE, f"wizard-os-agents/{app_id}")
+            except self.private.PrivateError as error:
+                raise SystemExit(f"{app_id}: {error}") from None
+            recipe = Path(tmp) / "repos" / STORE / "apps" / app_id
+            cfg_path = recipe / "config.json"
+            cfg = json.loads(cfg_path.read_text())
+            cfg["categories"], cfg["wizard_type"] = ["ai"], "agent"
+            cfg_path.write_text(json.dumps(cfg, indent=2) + "\n")
+            packed = io.BytesIO()
+            with tarfile.open(fileobj=packed, mode="w") as tar:
+                tar.add(recipe, arcname=".")
+        dst = f"/data/repos/{STORE}/apps/{app_id}"
+        run = subprocess.run(docker_cmd(["exec", "-i", "runtipi", "sh", "-c",
+                                         't="$1.tmp-$$"; rm -rf "$t"; mkdir -p "$t" && tar -x -C "$t" -f - '
+                                         '&& rm -rf "$1" && mv "$t" "$1" || { rm -rf "$t"; exit 1; }', "_", dst]),
+                             input=packed.getvalue(), capture_output=True, timeout=120)
+        if run.returncode:
+            sys.stderr.write(f"[agent-runtime] could not write the agent recipe into the store: "
+                             f"{(run.stderr or b'').decode(errors='replace').strip()[:200]}\n")
+            raise RuntimeFailure("store_recipe_failed")
+        return rec
 
     def _settle(self, rt, agent: dict, want: set[str], timeout: int) -> str:
         """Wait for one of `want`; `missing` after the app was seen (or after a short grace) means Runtipi gave up."""
@@ -2149,7 +2208,7 @@ def make_handler(token: str, agents: Agents, driver, main_container: str = "", r
             except RuntimeFailure as error:
                 result, code = {"error": error.code}, error.status
             except Exception as error:  # noqa: BLE001
-                sys.stderr.write(f"[agent-runtime] {action} {agent_id} failed: {type(error).__name__}\n")
+                sys.stderr.write(f"[agent-runtime] {action} {agent_id} failed: {type(error).__name__} at {failure_where(error)}\n")
                 result, code = {"error": "runtime_failed"}, 502
             # Read what the sender still sends, so it gets this answer instead of a broken pipe.
             body.drain()
@@ -2177,7 +2236,7 @@ def make_handler(token: str, agents: Agents, driver, main_container: str = "", r
             except RuntimeFailure as error:
                 self._json(error.status, {"error": error.code})
             except Exception as error:  # noqa: BLE001
-                sys.stderr.write(f"[agent-runtime] prepare {provider} failed: {type(error).__name__}\n")
+                sys.stderr.write(f"[agent-runtime] prepare {provider} failed: {type(error).__name__} at {failure_where(error)}\n")
                 self._json(502, {"error": "prepare_failed"})
 
         def do_GET(self):  # noqa: N802
@@ -2263,7 +2322,7 @@ def make_handler(token: str, agents: Agents, driver, main_container: str = "", r
             except RuntimeFailure as error:
                 self._json(error.status, {"error": error.code})
             except Exception as error:  # noqa: BLE001
-                sys.stderr.write(f"[agent-runtime] {action} {agent_id} failed: {type(error).__name__}\n")
+                sys.stderr.write(f"[agent-runtime] {action} {agent_id} failed: {type(error).__name__} at {failure_where(error)}\n")
                 self._json(502, {"error": "runtime_failed"})
 
     Handler.incognito_manager = incognito_manager
