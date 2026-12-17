@@ -842,7 +842,9 @@ class StockRuntipiInstallTest(unittest.TestCase):
                         calls['recipe'] = json.loads(tar.extractfile('./config.json').read())
                     return subprocess.CompletedProcess(cmd, 0, b'', b'')
                 return real_run(cmd, *args, **kwargs)
-            with mock.patch.object(ar.subprocess, 'run', side_effect=run):
+            # docker_cmd may wrap the command in `sg docker -c ...` on a box without socket access: keep it a list.
+            with mock.patch.object(ar, 'docker_cmd', side_effect=lambda args: ['docker', *args]), \
+                    mock.patch.object(ar.subprocess, 'run', side_effect=run):
                 result = driver._install(agent)
         return result, calls
 
