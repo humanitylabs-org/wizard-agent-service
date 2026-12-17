@@ -18,7 +18,7 @@ function fakeApp(tools = [{ name: 'wizard_time', description: 'Current UTC time.
     let body = ''
     for await (const c of req) body += c
     const msg = JSON.parse(body || '{}')
-    calls.push({ method: msg.method, session: req.headers['mcp-session-id'] || '', auth: req.headers.authorization || '', grant: req.headers['x-wizard-grant'] || '', agent: req.headers['x-wizard-agent'] || '', label: req.headers['x-wizard-agent-label'] || '' })
+    calls.push({ method: msg.method, session: req.headers['mcp-session-id'] || '', auth: req.headers.authorization || '', grant: req.headers['x-wizard-grant'] || '', agent: req.headers['x-wizard-agent'] || '', label: req.headers['x-wizard-agent-label'] || '', provider: req.headers['x-wizard-agent-provider'] || '' })
     const send = (result) => { res.writeHead(200, { 'Content-Type': 'application/json', 'Mcp-Session-Id': 'app-s1' }); res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result })) }
     if (msg.id === undefined) { res.writeHead(202); res.end(); return }
     if (msg.method === 'initialize') return send({ protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'fake' } })
@@ -448,6 +448,43 @@ describe('agent bridge: MCP gateway', () => {
     expect(callLogs[0]).toMatchObject({ app: 'hello-wizard', tool: 'wizard_echo', ok: true })
     expect(typeof callLogs[0].ms).toBe('number')
     expect(logs.join('\n')).not.toContain('secret-arg')
+  })
+
+  it('names the calling agent\'s AI provider with the grant key only (wizard-messenger issue 895)', async () => {
+    const keyed = fakeApp(); const plain = fakeApp()
+    servers.push(keyed.server, plain.server)
+    const dir = box([app('messenger', (await listen(keyed.server)).port), app('hello-wizard', (await listen(plain.server)).port)])
+    mkdirSync(join(dir, 'grants'))
+    writeFileSync(join(dir, 'grants', 'agent-service.json'), JSON.stringify({ outgoing: { messenger: 'b2'.repeat(32) } }), { mode: 0o600 })
+    let provider = 'claude'
+    const base = await start(dir, { options: { bridgeProviderOf: async (id) => (id === 'hermes' ? provider : '') } })
+    const init = await rpc(base, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })
+    await rpc(base, { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'messenger__wizard_time', arguments: {} } }, init.session)
+    await rpc(base, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'hello_wizard__wizard_time', arguments: {} } }, init.session)
+    expect(keyed.calls.find((c) => c.method === 'tools/call').provider).toBe('claude')
+    expect(plain.calls.every((c) => c.provider === '')).toBe(true) // no grant key: no agent headers at all
+    provider = 'Not a slug!'
+    await rpc(base, { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'messenger__wizard_time', arguments: {} } }, init.session)
+    expect(keyed.calls.filter((c) => c.method === 'tools/call').at(-1).provider).toBe('') // unreadable: nothing, never a guess
+  })
+
+  it('reads the main agent\'s provider from Hermes and names it as its connection (claude, chatgpt)', async () => {
+    const keyed = fakeApp()
+    let asks = 0
+    const hermes = createServer((req, res) => {
+      if (req.url === '/api/model/options') asks++
+      res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(req.url === '/api/model/options' ? { provider: 'openai-codex' } : {}))
+    })
+    servers.push(keyed.server, hermes)
+    const dir = box([app('messenger', (await listen(keyed.server)).port)])
+    mkdirSync(join(dir, 'grants'))
+    writeFileSync(join(dir, 'grants', 'agent-service.json'), JSON.stringify({ outgoing: { messenger: 'c3'.repeat(32) } }), { mode: 0o600 })
+    const base = await start(dir, { options: { upstreamOrigin: `http://127.0.0.1:${(await listen(hermes)).port}` } })
+    const init = await rpc(base, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })
+    await rpc(base, { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'messenger__wizard_time', arguments: {} } }, init.session)
+    await rpc(base, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'messenger__wizard_time', arguments: {} } }, init.session)
+    expect(keyed.calls.filter((c) => c.method === 'tools/call').map((c) => c.provider)).toEqual(['chatgpt', 'chatgpt'])
+    expect(asks).toBe(1) // kept a minute
   })
 
   it('sends the gateway grant key from grants/agent-service.json and names the calling agent only to that app', async () => {

@@ -48,7 +48,7 @@ import { createRoutedPresentation } from './routed-presentation.mjs'
 import { createRoutedQueues } from './routed-run-queue.mjs'
 import { Supervisor } from './supervisor.mjs'
 import { SubjectCatalog } from './thread-subjects.mjs'
-import { appApiOrigin, connectedProviderModels, createAiUsageReader, fastModelRoutes } from './ai-usage.mjs'
+import { appApiOrigin, connectedProviderModels, connectionProviderOf, createAiUsageReader, fastModelRoutes } from './ai-usage.mjs'
 import { confirmedClaudePoolExhaustion, CLAUDE_POOL_SAFE_ERROR } from './claude-cooldown-bridge.mjs'
 import { decorateReconnect } from './provider-reconnect.mjs'
 import { projectProviderSignInHistory, providerSignInEvents } from './run-provider-failure.mjs'
@@ -3474,6 +3474,23 @@ function buildWizardServer(options, lifetime) {
     statePath: options.capabilityStatePath ?? (bridgeOsHome ? join(bridgeOsHome, 'capabilities.json') : ''),
     log: (line) => process.stdout.write(`[capabilities] ${line}\n`),
   })
+  // wizard-messenger issue 895: the AI provider an agent runs on, sent with the app grant headers so an app can tell the
+  // people its owner talks to which kind of AI reads their chat. The main agent is the host's Hermes: its current
+  // provider, read the way AI Look up reads it and kept a minute; any other agent carries its own.
+  let mainProvider = { at: 0, value: '' }
+  const agentProviderOf = async (agentId) => {
+    if (agentId !== GATEWAY_MAIN_AGENT) {
+      try { return connectionProviderOf(gatewayAgents?.read?.(agentId)?.model?.provider || '') } catch { return '' }
+    }
+    if (Date.now() - mainProvider.at < 60_000) return mainProvider.value
+    let value = ''
+    try {
+      const info = await Promise.race([hermesJson('/api/model/options'), new Promise((_, reject) => setTimeout(() => reject(new Error('slow')), 2000).unref?.())])
+      value = typeof info?.provider === 'string' ? connectionProviderOf(info.provider) : ''
+    } catch { value = '' }
+    mainProvider = { at: Date.now(), value }
+    return value
+  }
   const bridge = appsJsonPath && options.agentBridge !== false
     ? createAgentBridge({
       builtins: {
@@ -3482,6 +3499,7 @@ function buildWizardServer(options, lifetime) {
       },
       capabilities: (agentId) => capabilities.jobs(agentId),
       appSkillOn: (appId) => (INTERFACE_MANUAL_APPS.has(appId) ? interfaceManualOn() : true),
+      providerOf: options.bridgeProviderOf || agentProviderOf,
       agents: () => gatewayAgents,
       agentForToken: (supplied) => gatewayAgents?.agentForGatewayToken(supplied) ?? '',
       appsFor: (agentId) => (gatewayAgents ? gatewayAgents.allowedApps(agentId) : null),

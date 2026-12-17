@@ -4296,6 +4296,49 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     assert.ok(!existsSync(join(skills, 'parity-video')), `${s.kind}: uninstall removes the copied app skill`)
     assert.doesNotMatch(after, /Synthetic Video/u)
   },
+  'agent-provider-header': async s => {
+    // wizard-messenger issue 895: an app holding the gateway's grant key learns which AI provider the CALLING agent runs
+    // on (X-Wizard-Agent-Provider), so Messenger can tell the other side of a chat. Main: the host Hermes' provider;
+    // every routed kind: its own agent.json model.provider, never the main agent's.
+    const osHome = join(s.root, 'os'), seen = []
+    const fake = createServer(async (req, res) => {
+      let body = ''
+      for await (const c of req) body += c
+      const msg = JSON.parse(body || '{}')
+      if (msg.method === 'tools/call') seen.push({ grant: req.headers['x-wizard-grant'] || '', agent: req.headers['x-wizard-agent'] || '', provider: req.headers['x-wizard-agent-provider'] || '' })
+      const send = result => { res.writeHead(200, { 'Content-Type': 'application/json', 'Mcp-Session-Id': 'parity-s1' }); res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result })) }
+      if (msg.id === undefined) { res.writeHead(202); res.end(); return }
+      if (msg.method === 'initialize') return send({ protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'parity-chat' } })
+      if (msg.method === 'tools/list') return send({ tools: [{ name: 'wizard_time', description: 'Current UTC time.', inputSchema: { type: 'object', properties: {} } }] })
+      return send({ content: [{ type: 'text', text: 'ok' }] })
+    })
+    await new Promise(r => fake.listen(0, '127.0.0.1', r))
+    try {
+      const app = { id: 'parity-chat', name: 'Synthetic Chat', status: 'running', mcp: { url: `http://127.0.0.1:${fake.address().port}/mcp` } }
+      const parityQa = { id: 'parity-qa', name: 'Synthetic Parity App', view: '/parity/', agent_binding: true }
+      writeFileSync(join(s.root, 'apps.json'), JSON.stringify({ schema: 1, apps: [parityQa, app] }))
+      mkdirSync(join(osHome, 'grants'), { recursive: true })
+      writeFileSync(join(osHome, 'grants', 'agent-service.json'), JSON.stringify({ outgoing: { 'parity-chat': 'd4'.repeat(32) } }), { mode: 0o600 })
+      if (s.kind === 'main') {
+        writeFileSync(join(osHome, 'agents', '.main-agent.json'), JSON.stringify({ schema: 1, wizard_apps: ['parity-qa', 'parity-chat'], agent_apps: [] }))
+        s.setMainProvider('openai-codex')
+      } else {
+        const file = join(osHome, 'agents', s.id, 'agent.json'), agent = JSON.parse(readFileSync(file, 'utf8'))
+        agent.permissions.wizard_apps = ['parity-qa', 'parity-chat']; agent.permissions.agent_apps = []
+        agent.model.provider = 'anthropic'
+        writeFileSync(file, JSON.stringify(agent))
+        s.setMainProvider('openai-codex') // the main agent runs elsewhere: a routed agent must never report it
+      }
+      await s.restart()
+      const r = await s.agentMcp('tools/call', { name: 'parity_chat__wizard_time', arguments: {} })
+      assert.equal(r.status, 200, 'gateway answers with this kind\'s own credential and transport')
+      assert.ok(!(await r.json()).result?.isError, 'the app call went through')
+      const call = seen.at(-1)
+      assert.ok(call, 'the app saw the call')
+      assert.equal(call.grant, 'd4'.repeat(32), 'only an app holding the grant key gets the agent headers')
+      assert.equal(call.provider, s.kind === 'main' ? 'chatgpt' : 'claude', 'the calling agent\'s own provider, as its connection name')
+    } finally { fake.close() }
+  },
   'agent-app-access': async s => {
     // Connections → Agents (Miguel, 29 Oct 2026): the owner turns one app off for this agent. Its tools leave this
     // agent's list and a call is refused in plain words at once, without a restart; on again, it is no longer refused.

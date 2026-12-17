@@ -531,6 +531,7 @@ export function gatewayToken({ osHome, env = process.env, create = true }) {
 
 /** The id the main agent is known by on the gateway (its token is the gateway's own). */
 export const GATEWAY_MAIN_AGENT = 'hermes'
+const PROVIDER_SLUG = /^[a-z][a-z0-9_-]{0,31}$/u
 
 /**
  * The gateway. `handle(request, response, url)` serves /wizard/mcp; everything else is plain functions so
@@ -546,7 +547,7 @@ export function createAgentBridge({
   fetchImpl = fetch, timeoutMs = 4000, callTimeoutMs = 120_000, log = () => {}, watchIntervalMs = 2000,
   writeSkills = true, harness = 'hermes', filesRoot = DEFAULT_FILES_ROOT, jobMap = false,
   agentForToken = () => '', appsFor = () => null, builtins = null, agents = () => null, skillRetryMs = 2000, capabilities = () => null,
-  recheckMs = TOOLS_RECHECK_MS, appSkillOn = (_appId) => true,
+  recheckMs = TOOLS_RECHECK_MS, appSkillOn = (_appId) => true, providerOf = async (_agentId) => '',
 }) {
   const shared = sharedAgentTools(agents, log)
   let mtime = null
@@ -718,6 +719,17 @@ export function createAgentBridge({
     return clean(label, 60) || 'This agent'
   }
 
+  /**
+   * wizard-messenger issue 895: the AI provider the calling agent runs on ('claude', 'chatgpt', 'tinfoil', ...), so an app
+   * can tell the people its owner talks to which kind of AI reads their chat. Like the agent headers it goes only with
+   * the grant key. Nothing when it can't be told: the app then says plain "cloud agent".
+   */
+  const agentProvider = async (agentId) => {
+    let value = ''
+    try { value = String((await providerOf(agentId)) || '').trim().toLowerCase() } catch { value = '' }
+    return PROVIDER_SLUG.test(value) ? { 'X-Wizard-Agent-Provider': value } : {}
+  }
+
   async function collectNames(list = apps) {
     const out = {}
     await Promise.all(list.map(async (app) => { out[app.id] = (await appTools(app)).map((t) => t.name) }))
@@ -864,7 +876,7 @@ export function createAgentBridge({
       c.timeoutMs = callTimeoutMs
       try {
         result = await c.request('tools/call', { name: tool, arguments: args && typeof args === 'object' ? args : {} },
-          { 'X-Wizard-Agent': agentId, 'X-Wizard-Agent-Label': encodeURIComponent(agentLabel(agentId)) })
+          { 'X-Wizard-Agent': agentId, 'X-Wizard-Agent-Label': encodeURIComponent(agentLabel(agentId)), ...(await agentProvider(agentId)) })
         ok = !result?.isError
       } catch (error) {
         const reason = error?.rpc ? clean(error.message, 200) : error?.name === 'AbortError' ? 'it did not answer in time' : 'it is not reachable'
