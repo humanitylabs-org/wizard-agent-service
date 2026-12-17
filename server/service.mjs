@@ -48,7 +48,7 @@ import { createRoutedPresentation } from './routed-presentation.mjs'
 import { createRoutedQueues } from './routed-run-queue.mjs'
 import { Supervisor } from './supervisor.mjs'
 import { SubjectCatalog } from './thread-subjects.mjs'
-import { connectedProviderModels, createAiUsageReader, fastModelRoutes } from './ai-usage.mjs'
+import { appApiOrigin, connectedProviderModels, createAiUsageReader, fastModelRoutes } from './ai-usage.mjs'
 import { confirmedClaudePoolExhaustion, CLAUDE_POOL_SAFE_ERROR } from './claude-cooldown-bridge.mjs'
 import { decorateReconnect } from './provider-reconnect.mjs'
 import { projectProviderSignInHistory, providerSignInEvents } from './run-provider-failure.mjs'
@@ -8274,8 +8274,13 @@ function buildWizardServer(options, lifetime) {
     let doc
     try { doc = JSON.parse(readFileSync(appsJsonPath, 'utf8')) } catch { return '' }
     const app = (Array.isArray(doc?.apps) ? doc.apps : []).find((row) => row?.status === 'running' && Array.isArray(row.provides) && row.provides.includes('web-search'))
-    const route = app ? localAppRoutes().find((row) => row.id === app.id) : null
-    return route ? `${route.target}${route.strip ? '/' : route.path}api/web` : ''
+    if (!app) return ''
+    const route = localAppRoutes().find((row) => row.id === app.id)
+    if (route) return `${route.target}${route.strip ? '/' : route.path}api/web`
+    // Real installs with gateway routes register the view as a same-origin path (`/wizard-search/`) and no loopback
+    // view.local, so the route table has no entry: reach the app's API at its own port like other app APIs (issue 991).
+    const origin = appApiOrigin(app, options.appsMcpAddress === 'internal' ? 'internal' : 'local')
+    return origin ? `${origin}/api/web` : ''
   }
   const aiLookup = createLookup({ fetchImpl: rawFetchImpl, ...(options.lookupLimits || {}),
     research: options.lookupResearch || lookupResearchOn, readThread: options.lookupThread || lookupThread,

@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { createWizardServer, listen } from '../server/service.mjs'
 import { SYSTEM } from '../server/lookup.mjs'
 import { SYSTEM_RESEARCH, EARLIER_CHARS, citedSource, historyMessages, searchQuery, threadContext } from '../server/lookup-research.mjs'
-import { fastModelRoutes } from '../server/ai-usage.mjs'
+import { appApiOrigin, fastModelRoutes } from '../server/ai-usage.mjs'
 
 const FAST = { claude: 'claude-haiku-4-5', tinfoil: 'deepseek-v4-1-flash' }
 function fakeApp(provider, answer) {
@@ -44,15 +44,25 @@ function fakeSearch(status = 200) {
 }
 const infers = (app) => app.calls.filter((c) => c.path === '/api/infer')
 
-async function boot(apps, { primary = 'anthropic', on = true, thread = [], search = null, options = {} } = {}) {
+// The Search app's row as a real install writes it once gateway routes are on (issue 991): the view is a same-origin
+// path with no loopback view.local; only health and mcp.url carry its loopback port.
+const boxSearchRow = (search) => {
+  const port = new URL(search.url).port
+  return { id: 'wizard-search', name: 'Search', status: 'running', provides: ['web-search', 'image-search'], view: { url: '/wizard-search/' },
+    health: `http://127.0.0.1:${port}/api/health`, mcp: { url: `http://127.0.0.1:${port}/mcp`, internal: 'http://wizard-search:9288/mcp', transport: 'streamable-http' } }
+}
+
+// registry: true puts the Search app in apps.json the real-box way and lets the Service find it itself (no URL override).
+async function boot(apps, { primary = 'anthropic', on = true, thread = [], search = null, registry = false, options = {} } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'lookup-research-'))
   const appsJsonPath = join(dir, 'apps.json')
-  writeFileSync(appsJsonPath, JSON.stringify({ schema: 1, apps: apps.map((app) => ({ id: `wizard-${app.provider}`, name: app.provider, status: 'running',
-    provides: app.provider === 'tinfoil' ? ['ai-connection', 'tinfoil-api-key'] : ['ai-connection', `${app.provider}-subscription`], view: { local: `${app.url}/` } })) }))
+  writeFileSync(appsJsonPath, JSON.stringify({ schema: 1, apps: [...apps.map((app) => ({ id: `wizard-${app.provider}`, name: app.provider, status: 'running',
+    provides: app.provider === 'tinfoil' ? ['ai-connection', 'tinfoil-api-key'] : ['ai-connection', `${app.provider}-subscription`], view: { local: `${app.url}/` } })),
+  ...(registry && search ? [boxSearchRow(search)] : [])] }))
   const reads = []
   const server = createWizardServer({ requireAccess: false, agentBridge: false, followThrough: false, appsJsonPath,
     lookupRoutes: () => fastModelRoutes(appsJsonPath, { primary }), lookupResearch: () => on,
-    lookupThread: async (scope) => { reads.push(scope); return historyMessages(thread) }, lookupSearchUrl: () => search?.url || '', ...options })
+    lookupThread: async (scope) => { reads.push(scope); return historyMessages(thread) }, ...(registry ? {} : { lookupSearchUrl: () => search?.url || '' }), ...options })
   const { port } = await listen(server)
   const ask = async (body) => {
     const r = await fetch(`http://127.0.0.1:${port}/wizard/v1/lookup/stream`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
@@ -147,6 +157,40 @@ test('Fixture B on a fresh box (Claude primary, Tinfoil connected as a fallback)
     assert.equal(r.events.at(-1).source.url, 'https://sierra.ai/')
     assert.equal(infers(tinfoil).length, 0)
   } finally { await t.close() }
+})
+
+test('a real install\'s Search app (relative view url, port in health) is found and searched: the answer carries a source', async () => {
+  const claude = await fakeApp('claude', 'Ex-Sierra most likely means she used to work at Sierra, the conversational AI company. [2]')
+  const search = await fakeSearch()
+  const t = await boot([claude], { search, registry: true })
+  try {
+    const r = await t.ask(SIERRA)
+    assert.equal(r.status, 200)
+    // Only the term reaches the app's own API on its loopback port.
+    assert.deepEqual(search.calls, ['/api/web?q=Sierra'])
+    assert.deepEqual(r.events.at(-1).source, { url: 'https://sierra.ai/', title: 'Sierra | The conversational AI platform', host: 'sierra.ai' })
+  } finally { await t.close() }
+})
+
+test('a real install\'s Search app with a Tinfoil primary: still never searched (privacy unchanged)', async () => {
+  const tinfoil = await fakeApp('tinfoil', 'Ex-Sierra most likely means a former employee of a company called Sierra.')
+  const search = await fakeSearch()
+  const t = await boot([tinfoil], { primary: 'tinfoil', search, registry: true })
+  try {
+    const r = await t.ask(SIERRA)
+    assert.equal(r.status, 200)
+    assert.equal(search.calls.length, 0)
+  } finally { await t.close() }
+})
+
+test('appApiOrigin: the Search app as real installs register it, alongside and in a container', () => {
+  const row = { id: 'wizard-search', view: { url: '/wizard-search/' }, health: 'http://127.0.0.1:19289/api/health',
+    mcp: { url: 'http://127.0.0.1:19289/mcp', internal: 'http://wizard-search:9288/mcp' } }
+  assert.equal(appApiOrigin(row), 'http://127.0.0.1:19289')
+  assert.equal(appApiOrigin(row, 'internal'), 'http://wizard-search:9288')
+  // Never a non-loopback health, or an internal host that is not the app itself.
+  assert.equal(appApiOrigin({ ...row, health: 'http://203.0.113.9:19289/api/health' }), '')
+  assert.equal(appApiOrigin({ ...row, mcp: { internal: 'http://evil:9288/mcp' } }, 'internal'), '')
 })
 
 test('a search failure still gives the most likely meaning, says nothing was found, and shows no source', async () => {
