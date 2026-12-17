@@ -4932,7 +4932,10 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
       const appsPath = join(s.root, 'apps.json')
       const registry = JSON.parse(readFileSync(appsPath, 'utf8'))
       registry.apps.push({ id: 'wizard-claude', name: 'Claude', status: 'running', provides: ['ai-connection', 'claude-subscription'], view: { local: `http://127.0.0.1:${app.address().port}/` } },
-        { id: 'wizard-search', name: 'Search', status: 'running', provides: ['web-search', 'image-search'], view: { local: `http://127.0.0.1:${search.address().port}/wizard-search/` } })
+        // Search as real installs register it once gateway routes are on (issue 991): a same-origin view path and no
+        // loopback view.local; only health and mcp.url carry its port.
+        { id: 'wizard-search', name: 'Search', status: 'running', provides: ['web-search', 'image-search'], view: { url: '/wizard-search/' },
+          health: `http://127.0.0.1:${search.address().port}/api/health`, mcp: { url: `http://127.0.0.1:${search.address().port}/mcp`, internal: 'http://wizard-search:9288/mcp', transport: 'streamable-http' } })
       writeFileSync(appsPath, JSON.stringify(registry))
       const at = Date.now() / 1000
       s.sessions.set('wizard_research', { id: 'wizard_research', title: 'Parity call notes', source: 'wizard-mobile', created_at: at - 60, messages: [
@@ -4957,7 +4960,7 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
       assert.equal(doneA.source, undefined)
       const b = await ask({ text: 'ex-Zephyrine', before: 'Quillmark was offline twelve days and the new hire is ', after: '.' })
       const doneB = (await b.text()).trim().split('\n').map(line => JSON.parse(line)).at(-1)
-      assert.deepEqual(searched, ['/wizard-search/api/web?q=Zephyrine'], `${s.kind}: only the term reaches the Search app`)
+      assert.deepEqual(searched, ['/api/web?q=Zephyrine'], `${s.kind}: only the term reaches the Search app at its own port`)
       assert.deepEqual(doneB.source, { url: 'https://parity.example/', title: 'Parity result', host: 'parity.example' }, `${s.kind}: the source rides the answer`)
     } finally { await Promise.all([app, search].map(server => new Promise(resolve => server.close(resolve)))) }
   },
