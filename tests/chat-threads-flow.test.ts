@@ -19,6 +19,7 @@ const needsYou = '[WIZARD_STATUS_V1]{"state":"needs_you","ask":"Decide whether t
 
 async function fakeHermes() {
   const rows = new Map<string, any>(), messages = new Map<string, any[]>(), outputs = new Map<string, string>(), bodies: any[] = []
+  const control = { bodies, reply: '' }
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? '/', 'http://x')
     const body = await readBody(req)
@@ -34,7 +35,7 @@ async function fakeHermes() {
       bodies.push(body)
       const id = body.session_id, t = Date.now() / 1000
       // Even a chat reply that (out of habit) writes a needs_you status line must not reach Inbox or Ready.
-      const out = `Lima is the capital of Peru.\n${needsYou}`
+      const out = control.reply || `Lima is the capital of Peru.\n${needsYou}`
       if (!rows.has(id)) rows.set(id, { id, title: 'Peru', source: 'api_server', archived: false, started_at: t })
       const list = messages.get(id) ?? []
       list.push({ id: list.length + 1, session_id: id, role: 'user', content: body.input, timestamp: t })
@@ -51,7 +52,7 @@ async function fakeHermes() {
   })
   await new Promise<void>(r => server.listen(0, '127.0.0.1', () => r()))
   servers.push(server)
-  return { origin: `http://127.0.0.1:${(server.address() as any).port}`, bodies }
+  return Object.assign(control, { origin: `http://127.0.0.1:${(server.address() as any).port}` })
 }
 
 async function box(extra: any = {}) {
@@ -104,6 +105,29 @@ describe('issue 1000: a chat thread files nothing', { timeout: 30_000 }, () => {
     expect(chatBody.instructions).not.toContain('WIZARD_STATUS_V1')
     expect(chatBody[CHAT_FIELD]).toBeUndefined()
     expect(plainBody.instructions).toContain('WIZARD_STATUS_V1')
+  })
+
+  it('"Catch me up" in a chat builds no catch-up (nothing marked shown); a chat history read files no tracker items', async () => {
+    let composed = 0
+    const { d, base, hermes } = await box({ chatTab: true, threadTracker: true, catchUpNow: () => { composed++; return Date.now() } })
+    const before = composed
+    expect((await send(base, 'wizard_chat_cu', 'chat-cu', { input: 'Catch me up', [CHAT_FIELD]: true })).status).toBe(202)
+    await until(async () => hermes.bodies.length, n => n >= 1)
+    expect(hermes.bodies[0].instructions).toContain(CHAT_NOTE)
+    expect(composed).toBe(before)
+    // The same words in a normal thread still build one (so the check above can see it).
+    expect((await send(base, 'wizard_plain_cu', 'plain-cu', { input: 'Catch me up' })).status).toBe(202)
+    await until(async () => hermes.bodies.length, n => n >= 2)
+    expect(composed).toBeGreaterThan(before)
+    // A history read of a chat whose reply carries tracker items files nothing; the same read of a normal thread does.
+    hermes.reply = `Pick one.\n[WIZARD_STATUS_V1]{"state":"needs_you","ask":"Pick one","items":[{"id":"pick","title":"Pick one","state":"needs_you"}]}[/WIZARD_STATUS_V1]`
+    expect((await send(base, 'wizard_chat_cu', 'chat-cu-2', { input: 'which one?' })).status).toBe(202)
+    expect((await send(base, 'wizard_plain_cu', 'plain-cu-2', { input: 'which one?' })).status).toBe(202)
+    await until(async () => hermes.bodies.length, n => n >= 4)
+    for (const id of ['wizard_chat_cu', 'wizard_plain_cu']) await fetch(`${base}/wizard/hermes/api/sessions/${id}/messages?order=latest&limit=50&view=wizard`)
+    const filed = await until(async () => existsSync(join(d, 'thread-items.json')) ? readFileSync(join(d, 'thread-items.json'), 'utf8') : '', t => t.includes('wizard_plain_cu'))
+    expect(filed).toContain('wizard_plain_cu')
+    expect(filed).not.toContain('wizard_chat_cu')
   })
 
   it('switch off: the mark is ignored and the thread is filed like any other', async () => {

@@ -4177,7 +4177,7 @@ function buildWizardServer(options, lifetime) {
       if (candidate) agentChatInputs.note(agent.id, sessionId, runId, body, candidate.admittedAt)
     },
     forgetAgentInput: (agent, sessionId) => agentChatInputs.forget(agent.id, sessionId),
-    ingestThreadItems: (agentId, sessionId, result) => trackerFor(agentId) ? ingestHistory(threadItems, agentId, sessionId, result, parseStatus, offersIngest()) : 0,
+    ingestThreadItems: (agentId, sessionId, result) => trackerFor(agentId) && !chatThreads.has(sessionId) ? ingestHistory(threadItems, agentId, sessionId, result, parseStatus, offersIngest()) : 0,
     expandReplyTo: (agentId, sessionId, input) => trackerFor(agentId) ? expandReplyToInput(input, id => threadItems.titleOf(agentId, sessionId, id)) : input,
     trackerOn: (agentId = MAIN_AGENT_ID) => trackerFor(agentId),
     responseStyle: () => readSettings(settingsPath).settings.response_style,
@@ -5550,7 +5550,8 @@ function buildWizardServer(options, lifetime) {
     return Buffer.from(JSON.stringify(on ? { ...rest, [CATCH_UP_FIELD]: true } : rest))
   }
   const catchUpForTurn = (sessionId, body) => {
-    if (!sessionId) return null
+    // Issue 1000: a chat turn never composes a catch-up (it would mark inbox records shown that the chat never gets).
+    if (!sessionId || chatTurn(sessionId, String(body ?? ''))) return null
     let text = ''
     try { text = ownerWords(parseJsonBody(body).input) } catch { return null }
     if (!startsCatchUp(text.trim())) return null
@@ -11379,7 +11380,7 @@ function buildWizardServer(options, lifetime) {
           // only for startup excerpts, so omissions are flagged without changing
           // the existing marker/media/shareability projection order.
           const historySource = result
-          if (messageHistory && !operator && trackerOn()) ingestHistory(threadItems, 'hermes', decodeURIComponent(upstreamPath.split('/')[3]), result, parseStatus, offersIngest())
+          if (messageHistory && !operator && trackerOn() && !chatThreads.has(decodeURIComponent(upstreamPath.split('/')[3]))) ingestHistory(threadItems, 'hermes', decodeURIComponent(upstreamPath.split('/')[3]), result, parseStatus, offersIngest())
           result = projectWizardFileMarkers(result, messageHistory)
           const scheduleRaw = !messageHistory && scheduleRawRead(request)
           if ((messageHistory || /^\/v1\/runs\/[^/]+$/.test(upstreamPath)) && !scheduleRaw) result = projectStatusMarkers(result)
