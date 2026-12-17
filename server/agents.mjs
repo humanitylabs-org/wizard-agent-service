@@ -1285,7 +1285,11 @@ export function createAgentRegistry(options = {}) {
     try { return { ok: true, ...(await runtime.prepare({ provider })) } } catch (error) { return { ok: false, error: runtimeError(error) } }
   }
 
-  async function update(id, body) {
+  /**
+   * `restart: false` writes the agent's files but never restarts it (issue 985: a provider adding a model must not cut
+   * a running chat; a container agent's Hermes reads its bind-mounted config.yaml again on its next turn).
+   */
+  async function update(id, body, { restart = true } = {}) {
     const agent = read(id)
     if (!agent) fail(404, 'agent_not_found', 'agent.id')
     if (!body || typeof body !== 'object' || Array.isArray(body)) fail(400, 'invalid_request', 'agent.body')
@@ -1382,7 +1386,7 @@ export function createAgentRegistry(options = {}) {
     if (JSON.stringify([...agentAppIds(agent)]) !== JSON.stringify([...agentAppIds(next)])) queueMicrotask(appsChanged)
     if (harnessChanged) writeHarnessFiles(next)
     writeJsonAtomic(join(folder(id), 'agent.json'), next, 0o600)
-    if (harnessChanged && runtime && serviceState(id).desired !== 'stopped') {
+    if (harnessChanged && restart && runtime && serviceState(id).desired !== 'stopped') {
       invalidateCatalog(id)
       writeServiceState(id, { started_at: now(), last_error: '' })
       try {

@@ -139,7 +139,8 @@ export function createPrivateFirst({ on, registry, agentsDir, mainOptions, setDe
   /**
    * Issue 985: the provider app hands over its current private picks again after each model refresh (Tinfoil adds
    * Kimi). An existing private agent on that provider gets the new ones added to its choices; its default model and
-   * the models it already has stay. Skipped while its build runs or after a failed one (the next hand-off adds them).
+   * the models it already has stay. Written without a restart, so a chat it is answering is never cut. Skipped while
+   * its build runs or after a failed one (the next hand-off adds them).
    */
   async function addHandedModels(id, provider, body) {
     const agent = registry.read(id)
@@ -150,7 +151,7 @@ export function createPrivateFirst({ on, registry, agentsDir, mainOptions, setDe
       .filter((m, at, all) => typeof m === 'string' && known.has(m) && !have.includes(m) && all.indexOf(m) === at)
     if (!add.length) return
     try {
-      await registry.update(id, { model: { model: agent.model.model, allowed_models: [...have, ...add] } })
+      await registry.update(id, { model: { model: agent.model.model, allowed_models: [...have, ...add] } }, { restart: false })
       log(`private agent ${id}: added ${add.join(', ')} to its models`)
     } catch (error) { log(`private agent ${id}: adding models failed: ${error?.code || error?.message}`) }
   }

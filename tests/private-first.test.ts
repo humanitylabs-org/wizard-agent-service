@@ -128,14 +128,15 @@ describe('private first (issue 545)', () => {
     const applied = b.applied.length
     expect((await b.internal('private-agent', { provider: 'tinfoil', model: tinfoil.picked[0], models: tinfoil.picked })).json).toMatchObject({ ok: true, agent: 'private', created: false })
     expect(await model()).toMatchObject({ provider: 'tinfoil', model: 'glm-5-3', allowed_models: ['glm-5-3', 'deepseek-v4-1-flash', 'kimi-k3-1-pro'] })
-    expect(b.applied.length).toBe(applied + 1)
+    // Never restarted for it: a chat the agent is answering goes on; its Hermes reads config.yaml on its next turn.
+    expect(b.applied.length).toBe(applied)
     expect(readFileSync(join(b.dir, 'agents', 'private', 'home', 'config.yaml'), 'utf8')).toContain('"kimi-k3-1-pro":\n      supports_reasoning: false')
     const picker = (await b.call('GET', '/wizard/hermes/api/model/options?agent=private')).json
     expect(picker.model).toBe('glm-5-3')
     expect(picker.providers[0].models).toEqual(['glm-5-3', 'deepseek-v4-1-flash', 'kimi-k3-1-pro'])
-    // Every later hand-off with the same picks changes nothing (no restart); the owner can edit the list again.
+    // A later hand-off with the same picks changes nothing; the owner can still edit the list.
     await b.internal('private-agent', { provider: 'tinfoil', model: tinfoil.picked[0], models: tinfoil.picked })
-    expect(b.applied.length).toBe(applied + 1)
+    expect(b.applied.length).toBe(applied)
     expect((await b.call('PATCH', '/wizard/v1/agents/private', { model: { allowed_models: ['glm-5-3', 'kimi-k3-1-pro', 'gpt-oss-120b'] } })).status).toBe(200)
   })
 
