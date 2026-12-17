@@ -173,6 +173,18 @@ test('a Tinfoil primary keeps its private route: thread to Tinfoil only, never t
   } finally { await t.close() }
 })
 
+test('an unreadable primary (maybe private) sends nothing: no search, no model', async () => {
+  const claude = await fakeApp('claude', 'Never used.')
+  const search = await fakeSearch()
+  const t = await boot([claude], { search, options: { lookupRoutes: async () => ({ routes: [], skipped: [], primary: 'unknown' }) } })
+  try {
+    const r = await t.ask(SIERRA)
+    assert.equal(r.status, 503)
+    assert.equal(search.calls.length, 0)
+    assert.equal(infers(claude).length, 0)
+  } finally { await t.close() }
+})
+
 test('an incognito thread is refused before any thread read, search or model call', async () => {
   const claude = await fakeApp('claude', 'Never used.')
   const search = await fakeSearch()
