@@ -5,7 +5,7 @@ const realDate = v => { const [y, m, d] = v.slice(0, 10).split('-').map(Number),
 import { existsSync, readFileSync, mkdirSync, writeFileSync, renameSync, unlinkSync, statSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { randomUUID } from 'node:crypto'
-export const DEFAULT_UI_PREFERENCES = Object.freeze({ archiveAfterDays: 7, compact: false, chatAfterAction: 'stay', chatLayout: 'day', readyOrder: 'newest', subjectOrder: [], pinnedChats: [], unpinnedChats: [], spaces: [], savedWizards: [] })
+export const DEFAULT_UI_PREFERENCES = Object.freeze({ archiveAfterDays: 7, compact: false, chatAfterAction: 'stay', chatLayout: 'day', readyOrder: 'newest', subjectOrder: [], pinnedChats: [], unpinnedChats: [], spaces: [], savedWizards: [], forgottenWizards: [] })
 // 50 spaces × 500 thread ids (up to 180 chars), plus existing preferences.
 export const UI_PREFERENCES_MAX_BYTES = 5 * 1024 * 1024
 const THREAD_ID = /^[A-Za-z0-9._:-]{1,180}$/
@@ -39,6 +39,12 @@ const validSavedWizard = w => isPlainObject(w) && Object.keys(w).length === 3 &&
   && typeof w.id === 'string' && WIZARD_ID.test(w.id) && text(w.name, 120) && !!wizardAddress(w.url)
 const validSavedWizards = v => Array.isArray(v) && v.length <= 100 && v.every(validSavedWizard)
   && new Set(v.map(w => w.id)).size === v.length && new Set(v.map(w => wizardAddress(w.url))).size === v.length
+// Wizards the owner removed (wizard-ux issue 3118), by origin: every device leaves them out of its switcher, whatever
+// remembered them (this list, the box's managed entries, a device's own list, the Android app's), and the Android app
+// forgets them too. One op from the owner's agent removes a Wizard from all of his devices; adding it again clears it.
+const FORGOTTEN_MAX = 200
+const forgottenOrigin = v => typeof v === 'string' && wizardAddress(v + '/') === v
+const validForgottenWizards = v => Array.isArray(v) && v.length <= FORGOTTEN_MAX && v.every(forgottenOrigin) && new Set(v).size === v.length
 const launcherValidators = {
   nativeLinks: v => Array.isArray(v) && v.length <= 50 && v.every(nativeLink) && new Set(v.map(a => a.id)).size === v.length,
   recents: ids, desktopQuick: ids, autoOpen: ids, hostedThreadApps: ids,
@@ -83,6 +89,7 @@ const validators = {
   chatOnboarding: v => validChatOnboarding(v),
   // Pinned Chats threads, in pin order, shared by every device of the owner.
   savedWizards: validSavedWizards,
+  forgottenWizards: validForgottenWizards,
   pinnedChats: v => Array.isArray(v) && v.length <= 300 && v.every(s => typeof s === 'string' && /^[A-Za-z0-9._:-]{1,180}$/.test(s)) && new Set(v).size === v.length,
   // The owner's Unpin of a chat the shell pins by itself (said urgent, critical, #priority, today's Daily; wizard-ux issue
   // 2326): the same on every device. A new urgent message in that chat takes it off again (service.mjs sentTagsApply).
@@ -124,7 +131,7 @@ export function validateUiPreferences(value) {
 // Lenient: the stored file may have been written by a newer or older service or shell.
 // Keep each known key whose value is valid here and default everything else, per key.
 export function sanitizeUiPreferences(stored) {
-  const out = { ...DEFAULT_UI_PREFERENCES, subjectOrder: [], pinnedChats: [], unpinnedChats: [], spaces: [], savedWizards: [] }
+  const out = { ...DEFAULT_UI_PREFERENCES, subjectOrder: [], pinnedChats: [], unpinnedChats: [], spaces: [], savedWizards: [], forgottenWizards: [] }
   if (!isPlainObject(stored)) return out
   for (const key of Object.keys(validators)) if (Object.hasOwn(stored, key) && validators[key](stored[key])) out[key] = stored[key]
   return out
@@ -197,6 +204,9 @@ export function mergeChatOnboarding(stored, next) {
 //   {op:'add', key:'savedWizards', item:{id,name,url}}  no-op when that id or that address's origin is already saved
 //   {op:'remove', key:'savedWizards', item:<id>}
 //   {op:'set', key:'savedWizards/<id>/name', item:<name>}  no-op when the entry is gone
+//   {op:'add', key:'forgottenWizards', item:'https://host[:port]'}  an origin; also drops savedWizards at that origin.
+//     The oldest entry goes when the list holds 200 (wizard-ux issue 3118).
+//   {op:'remove', key:'forgottenWizards', item:<origin>}  the Wizard was added again
 //   {op:'add'|'remove', key:'appFavorites'|'appRecentHidden', item:<app id>}  the phone Apps panel (wizard-ux issue 2047).
 //     add appends when absent; on a full list (100) Favorites stay as they are and Recent removals drop their oldest.
 //   {op:'move', key:'appFavorites', item:<app id>, items:[<app id>…], after?:[<app id>…]}  item goes right before the
@@ -307,6 +317,11 @@ export function applyUiPreferenceOps(prefs, ops) {
         if (!next.savedWizards.some(w => w.id === item.id || wizardAddress(w.url) === origin)) next.savedWizards = next.savedWizards.concat({ id: item.id, name: item.name.trim(), url: item.url })
       } else if (op === 'remove' && typeof item === 'string' && WIZARD_ID.test(item)) next.savedWizards = next.savedWizards.filter(w => w.id !== item)
       else badOps()
+    } else if (key === 'forgottenWizards') {
+      if (!(op === 'add' || op === 'remove') || !forgottenOrigin(item) || Object.hasOwn(o, 'items')) badOps()
+      const list = Array.isArray(next.forgottenWizards) ? next.forgottenWizards.filter(x => x !== item) : []
+      next.forgottenWizards = op === 'add' ? list.concat(item).slice(-FORGOTTEN_MAX) : list
+      if (op === 'add') next.savedWizards = next.savedWizards.filter(w => wizardAddress(w.url) !== item)
     } else if (WIZARD_KEY.test(key)) {
       if (op !== 'set' || !text(item, 120)) badOps()
       const id = WIZARD_KEY.exec(key)[1]
@@ -330,7 +345,9 @@ export function patchUiPreferences(path, body) {
   if (!isPlainObject(body) || Object.keys(body).some(k => k !== 'ops')) badOps()
   const stored = readStored(path) || {}
   const current = sanitizeUiPreferences(stored), next = applyUiPreferenceOps(current, body.ops)
-  const patch = Object.fromEntries([...new Set(body.ops.map(o => opField(o.key)))].map(k => [k, next[k]]))
+  // Forgetting a Wizard also drops its savedWizards entry (wizard-ux issue 3118), so both lists are written.
+  const keys = new Set(body.ops.map(o => opField(o.key))); if (keys.has('forgottenWizards')) keys.add('savedWizards')
+  const patch = Object.fromEntries([...keys].map(k => [k, next[k]]))
   validateUiPreferences(patch)
   return writePreferences(path, stored, { ...stored, ...patch }, patch)
 }

@@ -30,7 +30,7 @@ describe('box-wide UI preferences HTTP contract', () => {
     expect((await put(u, { archiveAfterDays: 0, compact: true })).status).toBe(200)
     expect((await put(u, { readyOrder: 'oldest' })).status).toBe(200)
     const u2 = await start(d)
-    expect(await (await fetch(u2)).json()).toEqual({ archiveAfterDays: 0, compact: true, chatAfterAction: 'stay', chatLayout: 'day', readyOrder: 'oldest', subjectOrder: [], pinnedChats: [], unpinnedChats: [], spaces: [], savedWizards: [] })
+    expect(await (await fetch(u2)).json()).toEqual({ archiveAfterDays: 0, compact: true, chatAfterAction: 'stay', chatLayout: 'day', readyOrder: 'oldest', subjectOrder: [], pinnedChats: [], unpinnedChats: [], spaces: [], savedWizards: [], forgottenWizards: [] })
     expect(readFileSync(join(d, 'settings.json'), 'utf8')).toBe(original)
     expect((await fetch(u2)).headers.get('cache-control')).toBe('no-store')
   })
@@ -155,7 +155,7 @@ describe('box-wide UI preferences HTTP contract', () => {
   it('reads leniently: an invalid stored value defaults only that key', async () => {
     const d = home(); writeFileSync(join(d, 'ui-preferences.json'), JSON.stringify({ archiveAfterDays: 9999, compact: true, readyOrder: 'chaos', subjectOrder: ['a', 'b'] }))
     const u = await start(d); const r = await fetch(u); expect(r.status).toBe(200)
-    expect(await r.json()).toEqual({ archiveAfterDays: 7, compact: true, chatAfterAction: 'stay', chatLayout: 'day', readyOrder: 'newest', subjectOrder: ['a', 'b'], pinnedChats: [], unpinnedChats: [], spaces: [], savedWizards: [] })
+    expect(await r.json()).toEqual({ archiveAfterDays: 7, compact: true, chatAfterAction: 'stay', chatLayout: 'day', readyOrder: 'newest', subjectOrder: ['a', 'b'], pinnedChats: [], unpinnedChats: [], spaces: [], savedWizards: [], forgottenWizards: [] })
     expect((await put(u, { archiveAfterDays: 9999 })).status).toBe(400)
   })
   it('unparseable stored state serves defaults without overwriting it until the next valid PUT', async () => {
@@ -169,7 +169,7 @@ describe('box-wide UI preferences HTTP contract', () => {
   })
   it('concurrent partial writes preserve all unrelated preferences', async () => {
     const u = await start(home()); await Promise.all([put(u, { compact: true }), put(u, { readyOrder: 'subject' }), put(u, { archiveAfterDays: 14 })])
-    expect(await (await fetch(u)).json()).toEqual({ compact: true, chatAfterAction: 'stay', chatLayout: 'day', readyOrder: 'subject', archiveAfterDays: 14, subjectOrder: [], pinnedChats: [], unpinnedChats: [], spaces: [], savedWizards: [] })
+    expect(await (await fetch(u)).json()).toEqual({ compact: true, chatAfterAction: 'stay', chatLayout: 'day', readyOrder: 'subject', archiveAfterDays: 14, subjectOrder: [], pinnedChats: [], unpinnedChats: [], spaces: [], savedWizards: [], forgottenWizards: [] })
   })
 })
 
@@ -258,6 +258,26 @@ describe('saved Wizards (box-wide switcher list)', () => {
     for (const savedWizards of [[w('a', 'https://a.example/'), w('a', 'https://b.example/')], [w('a', 'https://a.example/'), w('b', 'https://a.example/x')], {}, [null]])
       expect((await put(u, { savedWizards })).status).toBe(400)
     expect(readFileSync(join(d, 'ui-preferences.json'), 'utf8')).toBe(before)
+  })
+  // wizard-ux issue 3118: the owner's agent removes a dead Wizard from every device with one op.
+  it('forgetting a Wizard is one op on the box: it drops the saved entry, every device reads it, adding again clears it', async () => {
+    const d = home(), agent = await start(d), phone = await start(d)
+    await patch(agent, [{ op: 'add', key: 'savedWizards', item: w('from-forum', 'https://forum.example.ts.net/', 'forum') }, { op: 'add', key: 'savedWizards', item: w('keep', 'https://keep.example/') }])
+    expect((await patch(agent, [{ op: 'add', key: 'forgottenWizards', item: 'https://forum.example.ts.net' }, { op: 'add', key: 'forgottenWizards', item: 'http://old.example:8443' }])).status).toBe(200)
+    const seen = await (await fetch(phone)).json()
+    expect(seen.forgottenWizards).toEqual(['https://forum.example.ts.net', 'http://old.example:8443'])
+    expect(seen.savedWizards).toEqual([w('keep', 'https://keep.example/')])
+    // Forgetting twice keeps one entry; removing it (the Wizard was added again) clears it; restart keeps the list.
+    await patch(phone, [{ op: 'add', key: 'forgottenWizards', item: 'http://old.example:8443' }, { op: 'remove', key: 'forgottenWizards', item: 'https://forum.example.ts.net' }])
+    expect((await (await fetch(await start(d))).json()).forgottenWizards).toEqual(['http://old.example:8443'])
+    for (const item of ['https://forum.example/', 'https://forum.example/x', 'ftp://forum.example', 'https://me:pw@forum.example', 'forum', 42])
+      expect((await patch(agent, [{ op: 'add', key: 'forgottenWizards', item }])).status).toBe(400)
+    expect((await patch(agent, [{ op: 'set', key: 'forgottenWizards', item: 'https://a.example' }])).status).toBe(400)
+    // At most 200: the oldest goes.
+    for (let i = 0; i < 4; i++) await patch(agent, Array.from({ length: 60 }, (_, j) => ({ op: 'add', key: 'forgottenWizards', item: `https://w${i * 60 + j}.example` })))
+    const many = (await (await fetch(phone)).json()).forgottenWizards
+    expect(many).toHaveLength(200); expect(many.at(-1)).toBe('https://w239.example'); expect(many[0]).toBe('https://w40.example')
+    expect((await put(agent, { forgottenWizards: ['https://a.example', 'https://a.example'] })).status).toBe(400)
   })
 })
 
