@@ -182,9 +182,29 @@ class WizardOsPluginGateTest(unittest.TestCase):
         self.assertFalse(made('/opt/data', skills + '/missing'))           # no App Manager mount: not WizardOS's app
         self.assertFalse(made(str(Path.home() / '.hermes'), skills))       # an owner's own Hermes (alongside)
         self.assertIn('_persona()', source[source.index('def register'):])
-        register = source[source.index('def register'):]
-        self.assertIn('if _wizard_made_home(_wizard_persona.hermes_home()):', register)
-        self.assertIn('_wizard_persona.LINKS_SECTION_ID, _wizard_persona.links_section', register)
+
+    def test_links_section_only_on_the_wizard_app(self):
+        # Issue 994: the main agent WizardOS installed gets the links rule; an owner's own Hermes never does.
+        spec = importlib.util.spec_from_file_location('wizard_os_links_994', WIZARD_OS / '__init__.py',
+                                                      submodule_search_locations=[str(WIZARD_OS)])
+        plugin = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = plugin
+        spec.loader.exec_module(plugin)
+
+        class Context:
+            def __init__(self): self.sections = {}
+            def register_tool(self, **kw): pass
+            def register_hook(self, *a, **kw): pass
+            def register_system_prompt_section(self, id, content, **kw): self.sections[id] = content
+        for made in (True, False):
+            ctx = Context()
+            with patch.object(plugin, '_wizard_made_home', return_value=made), patch.object(plugin, '_persona'):
+                plugin.register(ctx)
+            self.assertIn('wizard-os.kernel', ctx.sections)
+            if made:
+                self.assertEqual(ctx.sections['wizard.links']({}), persona.LINKS_SECTION)
+            else:
+                self.assertNotIn('wizard.links', ctx.sections)
 
 
 if __name__ == '__main__':

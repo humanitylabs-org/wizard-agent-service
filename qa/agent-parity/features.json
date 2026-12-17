@@ -1778,6 +1778,23 @@
       "policy_exemptions": []
     },
     {
+      "id": "wizard-links",
+      "description": "Issue 994 (on for everyone): an agent WizardOS made for the owner is told in an always-loaded prompt section (wizard.links) to write account handles, repos, web addresses and cited sources as tappable Markdown links, overriding stock Hermes's plain-text hint; prose, code blocks and quoted owner text stay as they are. The marked wizard-supervisor-tools copy registers it on the Service's agents and the wizard-os plugin on the fresh box's hermes-agent app; an owner's own Hermes and unmarked copies never get it.",
+      "layer": "server",
+      "how_to_test": "Start the Service with a runtime that applies, then run each kind's shipped plugin register() against a recording context: container and restricted homes get the wizard.links section with the links rule; main and host-profile (unmarked supervisor copy, wizard-os plugin outside the hermes-agent app) get none.",
+      "source_refs": [
+        "server/supervisor-assets.mjs",
+        "hermes-plugin/wizard-supervisor-tools/wizard_persona.py",
+        "hermes-plugin/wizard-supervisor-tools/__init__.py",
+        "hermes-plugin/wizard-os/__init__.py"
+      ],
+      "reference_tests": [
+        "tests/test_wizard_persona.py"
+      ],
+      "fixture": "wizard-links",
+      "policy_exemptions": []
+    },
+    {
       "id": "queue-busy",
       "description": "Keep a run busy",
       "layer": "server",
