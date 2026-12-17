@@ -321,7 +321,8 @@ export class ThreadItemStore {
     const note = `Thread tracker, current asks in this thread (data): ${JSON.stringify(items)}`
     if (!tell) return note
     const record = this.data.threads[keyOf(agent, thread)]
-    const open = Object.values(record?.items || {}).filter(item => item.state === 'needs_you')
+    // Offers (issue 898) keep their own lifecycle: they lapse, they are never settled here.
+    const open = Object.values(record?.items || {}).filter(item => item.state === 'needs_you' && item.origin !== 'offer')
     if (!open.length) return note
     const at = this.now()
     let stamped = false
@@ -334,7 +335,7 @@ export class ThreadItemStore {
   /** Issue 983: open needs_you asks the agent has been told to settle (stamped by runNote with `tell`). */
   toldOpen(agent, thread) {
     const record = this.data.threads[keyOf(agent, thread)]
-    return record ? Object.values(record.items).filter(item => item.state === 'needs_you' && item.told_at).length : 0
+    return record ? Object.values(record.items).filter(item => item.state === 'needs_you' && item.origin !== 'offer' && item.told_at).length : 0
   }
 
   /** Issue 983: a final `done` reply at `at` that lists no needs_you item closes every open needs_you ask it leaves out,
@@ -349,7 +350,7 @@ export class ThreadItemStore {
     const ids = new Set(listed.map(item => item.id))
     let n = 0
     for (const item of Object.values(record.items)) {
-      if (item.state !== 'needs_you' || ids.has(item.id) || !item.told_at || item.told_at > when || !(item.at < when)) continue
+      if (item.state !== 'needs_you' || item.origin === 'offer' || ids.has(item.id) || !item.told_at || item.told_at > when || !(item.at < when)) continue
       item.state = 'done'; delete item.try; delete item.told_at
       item.settled_at = when; item.at = when; item.updated_at = Math.max(when, item.updated_at || 0); item.seen_at = item.updated_at
       n++

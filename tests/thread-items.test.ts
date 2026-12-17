@@ -465,3 +465,13 @@ describe('open asks the agent stops listing (issue 983)', () => {
     } finally { await s.close(); db.close() }
   }, 60_000)
 })
+describe('offers stay with offers lapse (issue 983 / 898)', () => {
+  it('an open offer is neither named for settling nor settled by a done reply', () => {
+    const store: any = new ThreadItemStore('', { now: () => 1_500_000 })
+    store.ingest('hermes', 't', { items: [{ id: 'draft', title: 'Want the draft?', state: 'needs_you', origin: 'offer' }], at: 1_000 })
+    expect(store.runNote('hermes', 't', { tell: true })).not.toContain('Open needs_you asks')
+    expect(store.toldOpen('hermes', 't')).toBe(0)
+    expect(store.settleUnlisted('hermes', 't', { at: 2_000, status: { state: 'done', ask: 'Done' } })).toBe(0)
+    expect(store.list('hermes', 't')[0].state).toBe('needs_you')
+  })
+})
