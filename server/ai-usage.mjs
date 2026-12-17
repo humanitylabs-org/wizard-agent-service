@@ -502,24 +502,33 @@ function originOf(value) {
 }
 
 /**
- * Where this service reaches an app's `/api/connection`. 'local' (the default,
- * and what alongside boxes need: the service runs with host networking) uses the
- * loopback origin of `view.local` or `health`. 'internal' (service in its own
- * container on the apps' network) uses the origin of `mcp.internal`, whose host
- * must be the app id. Anything else is refused rather than followed.
+ * The origin where this service reaches an installed app's own HTTP API ('' when
+ * none is safe to use). 'local' (the default, and what alongside boxes need: the
+ * service runs with host networking) uses the loopback origin of `view.local` or
+ * `health`; on a box whose gateway routes turn `view` into a same-origin path
+ * (`/wizard-search/`), `health` still names the app's loopback port (issue 991).
+ * 'internal' (service in its own container on the apps' network) uses the origin
+ * of `mcp.internal`, whose host must be the app id. Anything else is refused
+ * rather than followed.
  */
-export function aiConnectionUrl(app, address = 'local') {
+export function appApiOrigin(app, address = 'local') {
   const id = app?.id
   if (typeof id !== 'string' || !SLUG.test(id)) return ''
   if (address === 'internal') {
     const internal = originOf(app?.mcp?.internal)
-    return internal && internal.hostname === id ? `${internal.origin}/api/connection` : ''
+    return internal && internal.hostname === id ? internal.origin : ''
   }
   for (const candidate of [app?.view?.local, app?.health]) {
     const parsed = originOf(candidate)
-    if (parsed && LOOPBACK_HOSTS.has(parsed.hostname)) return `${parsed.origin}/api/connection`
+    if (parsed && LOOPBACK_HOSTS.has(parsed.hostname)) return parsed.origin
   }
   return ''
+}
+
+/** Where this service reaches an app's `/api/connection` (see appApiOrigin). */
+export function aiConnectionUrl(app, address = 'local') {
+  const origin = appApiOrigin(app, address)
+  return origin ? `${origin}/api/connection` : ''
 }
 
 // The provider row id comes from apps.json (`<provider>-subscription` or
