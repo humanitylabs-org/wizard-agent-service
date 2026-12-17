@@ -5,7 +5,7 @@ const realDate = v => { const [y, m, d] = v.slice(0, 10).split('-').map(Number),
 import { existsSync, readFileSync, mkdirSync, writeFileSync, renameSync, unlinkSync, statSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { randomUUID } from 'node:crypto'
-export const DEFAULT_UI_PREFERENCES = Object.freeze({ archiveAfterDays: 7, compact: false, chatAfterAction: 'stay', chatLayout: 'day', readyOrder: 'newest', subjectOrder: [], pinnedChats: [], unpinnedChats: [], spaces: [], savedWizards: [], forgottenWizards: [] })
+export const DEFAULT_UI_PREFERENCES = Object.freeze({ archiveAfterDays: 7, compact: false, chatAfterAction: 'stay', chatLayout: 'day', readyOrder: 'newest', subjectOrder: [], pinnedChats: [], unpinnedChats: [], spaces: [], savedWizards: [], forgottenWizards: [], wizardReach: {} })
 // 50 spaces × 500 thread ids (up to 180 chars), plus existing preferences.
 export const UI_PREFERENCES_MAX_BYTES = 5 * 1024 * 1024
 const THREAD_ID = /^[A-Za-z0-9._:-]{1,180}$/
@@ -45,6 +45,15 @@ const validSavedWizards = v => Array.isArray(v) && v.length <= 100 && v.every(va
 const FORGOTTEN_MAX = 200
 const forgottenOrigin = v => typeof v === 'string' && wizardAddress(v + '/') === v
 const validForgottenWizards = v => Array.isArray(v) && v.length <= FORGOTTEN_MAX && v.every(forgottenOrigin) && new Set(v).size === v.length
+// Whether each of the owner's other Wizards answered when a device last checked it (wizard-ux issue 3118): the Android
+// app checks them (a browser page can't), and every device's switcher reads the result, so the desktop also folds a
+// dead Wizard under "Not reachable". Per origin: ok / fail = when it last answered / failed, down = the first failure
+// since it last answered (ms since 1970). At most 200 origins; the oldest goes.
+const REACH_MAX = 200
+const stampMs = v => Number.isSafeInteger(v) && v > 0
+const validReachEntry = v => isPlainObject(v) && Object.keys(v).length > 0 && Object.entries(v).every(([k, t]) => ['ok', 'fail', 'down'].includes(k) && stampMs(t))
+const validWizardReach = v => isPlainObject(v) && Object.keys(v).length <= REACH_MAX && Object.entries(v).every(([k, e]) => forgottenOrigin(k) && validReachEntry(e))
+const reachLatest = e => Math.max(e.ok || 0, e.fail || 0)
 const launcherValidators = {
   nativeLinks: v => Array.isArray(v) && v.length <= 50 && v.every(nativeLink) && new Set(v.map(a => a.id)).size === v.length,
   recents: ids, desktopQuick: ids, autoOpen: ids, hostedThreadApps: ids,
@@ -90,6 +99,7 @@ const validators = {
   // Pinned Chats threads, in pin order, shared by every device of the owner.
   savedWizards: validSavedWizards,
   forgottenWizards: validForgottenWizards,
+  wizardReach: validWizardReach,
   pinnedChats: v => Array.isArray(v) && v.length <= 300 && v.every(s => typeof s === 'string' && /^[A-Za-z0-9._:-]{1,180}$/.test(s)) && new Set(v).size === v.length,
   // The owner's Unpin of a chat the shell pins by itself (said urgent, critical, #priority, today's Daily; wizard-ux issue
   // 2326): the same on every device. A new urgent message in that chat takes it off again (service.mjs sentTagsApply).
@@ -131,7 +141,7 @@ export function validateUiPreferences(value) {
 // Lenient: the stored file may have been written by a newer or older service or shell.
 // Keep each known key whose value is valid here and default everything else, per key.
 export function sanitizeUiPreferences(stored) {
-  const out = { ...DEFAULT_UI_PREFERENCES, subjectOrder: [], pinnedChats: [], unpinnedChats: [], spaces: [], savedWizards: [], forgottenWizards: [] }
+  const out = { ...DEFAULT_UI_PREFERENCES, subjectOrder: [], pinnedChats: [], unpinnedChats: [], spaces: [], savedWizards: [], forgottenWizards: [], wizardReach: {} }
   if (!isPlainObject(stored)) return out
   for (const key of Object.keys(validators)) if (Object.hasOwn(stored, key) && validators[key](stored[key])) out[key] = stored[key]
   return out
@@ -207,6 +217,7 @@ export function mergeChatOnboarding(stored, next) {
 //   {op:'add', key:'forgottenWizards', item:'https://host[:port]'}  an origin; also drops savedWizards at that origin.
 //     The oldest entry goes when the list holds 200 (wizard-ux issue 3118).
 //   {op:'remove', key:'forgottenWizards', item:<origin>}  the Wizard was added again
+//   {op:'set', key:'wizardReach', item:{origin, ok:<bool>, at:<ms>}}  one check's result; an older one changes nothing
 //   {op:'add'|'remove', key:'appFavorites'|'appRecentHidden', item:<app id>}  the phone Apps panel (wizard-ux issue 2047).
 //     add appends when absent; on a full list (100) Favorites stay as they are and Recent removals drop their oldest.
 //   {op:'move', key:'appFavorites', item:<app id>, items:[<app id>…], after?:[<app id>…]}  item goes right before the
@@ -322,6 +333,16 @@ export function applyUiPreferenceOps(prefs, ops) {
       const list = Array.isArray(next.forgottenWizards) ? next.forgottenWizards.filter(x => x !== item) : []
       next.forgottenWizards = op === 'add' ? list.concat(item).slice(-FORGOTTEN_MAX) : list
       if (op === 'add') next.savedWizards = next.savedWizards.filter(w => wizardAddress(w.url) !== item)
+    } else if (key === 'wizardReach') {
+      if (op !== 'set' || Object.hasOwn(o, 'items') || !isPlainObject(item) || Object.keys(item).length !== 3 || !forgottenOrigin(item.origin)
+        || typeof item.ok !== 'boolean' || !stampMs(item.at) || item.at > Date.now() + 60_000) badOps()
+      const all = isPlainObject(next.wizardReach) ? { ...next.wizardReach } : {}, cur = all[item.origin] || {}, e = { ...cur }
+      if (item.at > (item.ok ? cur.ok || 0 : cur.fail || 0)) {
+        if (item.ok) { e.ok = item.at; if (e.ok >= (e.fail || 0)) delete e.down }
+        else { e.fail = item.at; if (!e.down || (e.ok || 0) > (cur.fail || 0)) e.down = item.at }
+        all[item.origin] = e
+        next.wizardReach = Object.fromEntries(Object.entries(all).sort((a, b) => reachLatest(b[1]) - reachLatest(a[1])).slice(0, REACH_MAX))
+      }
     } else if (WIZARD_KEY.test(key)) {
       if (op !== 'set' || !text(item, 120)) badOps()
       const id = WIZARD_KEY.exec(key)[1]

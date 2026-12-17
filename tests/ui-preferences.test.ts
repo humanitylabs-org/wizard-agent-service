@@ -30,7 +30,7 @@ describe('box-wide UI preferences HTTP contract', () => {
     expect((await put(u, { archiveAfterDays: 0, compact: true })).status).toBe(200)
     expect((await put(u, { readyOrder: 'oldest' })).status).toBe(200)
     const u2 = await start(d)
-    expect(await (await fetch(u2)).json()).toEqual({ archiveAfterDays: 0, compact: true, chatAfterAction: 'stay', chatLayout: 'day', readyOrder: 'oldest', subjectOrder: [], pinnedChats: [], unpinnedChats: [], spaces: [], savedWizards: [], forgottenWizards: [] })
+    expect(await (await fetch(u2)).json()).toEqual({ archiveAfterDays: 0, compact: true, chatAfterAction: 'stay', chatLayout: 'day', readyOrder: 'oldest', subjectOrder: [], pinnedChats: [], unpinnedChats: [], spaces: [], savedWizards: [], forgottenWizards: [], wizardReach: {} })
     expect(readFileSync(join(d, 'settings.json'), 'utf8')).toBe(original)
     expect((await fetch(u2)).headers.get('cache-control')).toBe('no-store')
   })
@@ -155,7 +155,7 @@ describe('box-wide UI preferences HTTP contract', () => {
   it('reads leniently: an invalid stored value defaults only that key', async () => {
     const d = home(); writeFileSync(join(d, 'ui-preferences.json'), JSON.stringify({ archiveAfterDays: 9999, compact: true, readyOrder: 'chaos', subjectOrder: ['a', 'b'] }))
     const u = await start(d); const r = await fetch(u); expect(r.status).toBe(200)
-    expect(await r.json()).toEqual({ archiveAfterDays: 7, compact: true, chatAfterAction: 'stay', chatLayout: 'day', readyOrder: 'newest', subjectOrder: ['a', 'b'], pinnedChats: [], unpinnedChats: [], spaces: [], savedWizards: [], forgottenWizards: [] })
+    expect(await r.json()).toEqual({ archiveAfterDays: 7, compact: true, chatAfterAction: 'stay', chatLayout: 'day', readyOrder: 'newest', subjectOrder: ['a', 'b'], pinnedChats: [], unpinnedChats: [], spaces: [], savedWizards: [], forgottenWizards: [], wizardReach: {} })
     expect((await put(u, { archiveAfterDays: 9999 })).status).toBe(400)
   })
   it('unparseable stored state serves defaults without overwriting it until the next valid PUT', async () => {
@@ -169,7 +169,7 @@ describe('box-wide UI preferences HTTP contract', () => {
   })
   it('concurrent partial writes preserve all unrelated preferences', async () => {
     const u = await start(home()); await Promise.all([put(u, { compact: true }), put(u, { readyOrder: 'subject' }), put(u, { archiveAfterDays: 14 })])
-    expect(await (await fetch(u)).json()).toEqual({ compact: true, chatAfterAction: 'stay', chatLayout: 'day', readyOrder: 'subject', archiveAfterDays: 14, subjectOrder: [], pinnedChats: [], unpinnedChats: [], spaces: [], savedWizards: [], forgottenWizards: [] })
+    expect(await (await fetch(u)).json()).toEqual({ compact: true, chatAfterAction: 'stay', chatLayout: 'day', readyOrder: 'subject', archiveAfterDays: 14, subjectOrder: [], pinnedChats: [], unpinnedChats: [], spaces: [], savedWizards: [], forgottenWizards: [], wizardReach: {} })
   })
 })
 
@@ -278,6 +278,18 @@ describe('saved Wizards (box-wide switcher list)', () => {
     const many = (await (await fetch(phone)).json()).forgottenWizards
     expect(many).toHaveLength(200); expect(many.at(-1)).toBe('https://w239.example'); expect(many[0]).toBe('https://w40.example')
     expect((await put(agent, { forgottenWizards: ['https://a.example', 'https://a.example'] })).status).toBe(400)
+  })
+  // wizard-ux issue 3118: the phone app's checks reach every device, so the desktop folds a dead Wizard too.
+  it('one check per op lands in wizardReach; an older result changes nothing; bad ones are 400', async () => {
+    const d = home(), phone = await start(d), desktop = await start(d), o = 'https://forum.example.ts.net', t = Date.now() - 60_000
+    expect((await (await fetch(desktop)).json()).wizardReach).toEqual({})
+    await patch(phone, [{ op: 'set', key: 'wizardReach', item: { origin: o, ok: false, at: t } }, { op: 'set', key: 'wizardReach', item: { origin: o, ok: false, at: t + 1000 } }])
+    expect((await (await fetch(desktop)).json()).wizardReach).toEqual({ [o]: { fail: t + 1000, down: t } })
+    await patch(phone, [{ op: 'set', key: 'wizardReach', item: { origin: o, ok: true, at: t + 2000 } }, { op: 'set', key: 'wizardReach', item: { origin: o, ok: true, at: t + 1500 } }])
+    expect((await (await fetch(await start(d))).json()).wizardReach).toEqual({ [o]: { fail: t + 1000, ok: t + 2000 } })
+    for (const item of [{ origin: o, ok: true }, { origin: o + '/', ok: true, at: t }, { origin: o, ok: 'yes', at: t }, { origin: o, ok: true, at: Date.now() + 3_600_000 }, { origin: o, ok: true, at: t, extra: 1 }])
+      expect((await patch(phone, [{ op: 'set', key: 'wizardReach', item }])).status).toBe(400)
+    expect((await put(phone, { wizardReach: { 'https://a.example/': { ok: 1 } } })).status).toBe(400)
   })
 })
 
