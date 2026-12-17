@@ -3684,6 +3684,22 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
       await new Promise(r => setTimeout(r, 150))
       assert.equal(applies.length, 2, `${s.kind}: an agent the owner stopped is never started by a retry`)
       stopped.close()
+      // Issue 985: a model the provider adds later (Kimi) joins an existing private agent's choices on the next
+      // hand-off, written without a restart; the default model and the earlier choices stay, a repeat adds nothing.
+      const agent = { id: 'private', privacy: 'private', runtime: { kind: 'container' }, model: { provider: 'tinfoil', model: 'glm-5-3', allowed_models: ['glm-5-3'] } }
+      const updates = []
+      const models = { ...registry, read: id => id === 'private' ? agent : null,
+        agentOptions: async () => ({ providers: [{ id: 'tinfoil', models: [{ id: 'glm-5-3' }, { id: 'kimi-k3-1-pro' }] }] }),
+        update: async (id, body, opts) => { updates.push({ id, body, opts }); agent.model = { ...agent.model, ...body.model } } }
+      writeFileSync(join(dir, '.private-first.json'), JSON.stringify({ schema: 1, fresh: true, private_agent: 'private', builds: { private: { state: 'ready' } } }))
+      const handed = createPrivateFirst({ on: () => true, registry: models, agentsDir: dir, mainOptions: async () => ({ model: '' }), setDefaultAgent: () => {}, runtime: () => true })
+      const hand = () => handed.ensurePrivateAgent({ provider: 'tinfoil', model: 'kimi-k3-1-pro', models: ['kimi-k3-1-pro', 'glm-5-3', 'not-served'] })
+      assert.deepEqual(await hand(), { ok: true, agent: 'private', created: false })
+      assert.deepEqual(updates, [{ id: 'private', body: { model: { model: 'glm-5-3', allowed_models: ['glm-5-3', 'kimi-k3-1-pro'] } }, opts: { restart: false } }],
+        `${s.kind}: the new model is added, the default stays, nothing restarts`)
+      await hand()
+      assert.equal(updates.length, 1, `${s.kind}: the same picks again change nothing`)
+      handed.close()
     } finally { rmSync(dir, { recursive: true, force: true }) }
   },
   'graceful-restart-hold': async s => {

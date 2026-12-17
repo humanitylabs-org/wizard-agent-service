@@ -559,7 +559,7 @@ const CONNECTION_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/u
  * or it answers anything else. Read-only: the same `/api/connection` the usage
  * reader uses, at the address apps.json pins; never a token.
  */
-export async function connectedProviderModels(appsJsonPath, provider, { address = 'local', fetchImpl = fetch, timeoutMs = 2_000 } = {}) {
+export async function connectedProviderModels(appsJsonPath, provider, { address = 'local', fetchImpl = fetch, timeoutMs = 2_000, limit = 12 } = {}) {
   const path = trimmed(appsJsonPath)
   if (!path) return []
   const registry = readJsonFile(resolve(path))
@@ -572,12 +572,14 @@ export async function connectedProviderModels(appsJsonPath, provider, { address 
   if (authCode === SIGNED_OUT || authCode === EXPIRED) return []
   const seen = new Set()
   const models = []
-  for (const model of arrayOf(payload.models)) {
+  // The app's own private picks (Tinfoil `privateModels`, its best first) lead, so a cap never drops them (issue 985).
+  const lead = arrayOf(payload.privateModels).filter((id) => typeof id === 'string').map((id) => ({ id, label: id }))
+  for (const model of [...lead, ...arrayOf(payload.models)]) {
     const id = typeof model?.id === 'string' ? model.id : ''
     if (!CONNECTION_MODEL_ID.test(id) || seen.has(id)) continue
     seen.add(id)
     models.push({ id, label: text(model.label, 60) || id })
-    if (models.length >= 12) break
+    if (models.length >= limit) break
   }
   return models
 }

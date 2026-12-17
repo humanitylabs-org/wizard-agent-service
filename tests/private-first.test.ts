@@ -104,6 +104,42 @@ describe('private first (issue 545)', () => {
     expect(priv.model).toMatchObject({ provider: 'tinfoil', model: 'glm-5-3', allowed_models: ['glm-5-3', 'deepseek-v4-1-flash-1214'] })
   })
 
+  // Issue 985: Tinfoil adds a model (Kimi) after the private agent was made. The Tinfoil app advertises it and hands its
+  // new picks over again after its refresh: the agent gets it as a choice, its default stays.
+  it('a model Tinfoil adds later becomes a private choice on the next hand-off; the default stays (issue 985)', async () => {
+    const tinfoil = { models: ['glm-5-3', 'deepseek-v4-1-flash', 'gpt-oss-120b'], picked: ['glm-5-3', 'deepseek-v4-1-flash'] }
+    const app = createServer((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ contract: 'wizard.ai-connection/2', provider: 'tinfoil', status: 'connected', error: null, privateModels: tinfoil.picked,
+        models: tinfoil.models.map((id) => ({ id, label: id, tier: 'standard', abilities: ['text', 'streaming'] })) }))
+    })
+    servers.push(app)
+    const port = (await listen(app) as import('node:net').AddressInfo).port
+    const b = await box({ apps: [...APPS, { id: 'wizard-tinfoil', name: 'Tinfoil', status: 'running', provides: ['ai-connection', 'tinfoil-api-key', 'private-inference'], view: { local: `http://127.0.0.1:${port}/` } }] })
+    expect((await b.internal('private-agent', { provider: 'tinfoil', model: 'glm-5-3', models: tinfoil.picked })).status).toBe(200)
+    const model = async () => (await b.agents()).find((a) => a.id === 'private').model
+    expect(await model()).toMatchObject({ model: 'glm-5-3', allowed_models: ['glm-5-3', 'deepseek-v4-1-flash'] })
+    // The owner cannot add a model Tinfoil does not serve.
+    expect((await b.call('PATCH', '/wizard/v1/agents/private', { model: { allowed_models: ['glm-5-3', 'kimi-k3-1-pro'] } })).json).toMatchObject({ error: 'invalid_allowed_models' })
+    tinfoil.models = ['kimi-k3-1-pro', ...tinfoil.models]
+    tinfoil.picked = ['kimi-k3-1-pro', 'glm-5-3', 'deepseek-v4-1-flash']
+    const options = (await b.call('GET', '/wizard/v1/agent-options')).json.providers.find((p: any) => p.id === 'tinfoil').models.map((m: any) => m.id)
+    expect(options).toEqual(['glm-5-3', 'deepseek-v4-1-flash', 'deepseek-v4-1-flash-1214', 'kimi-k3-1-pro', 'gpt-oss-120b'])
+    const applied = b.applied.length
+    expect((await b.internal('private-agent', { provider: 'tinfoil', model: tinfoil.picked[0], models: tinfoil.picked })).json).toMatchObject({ ok: true, agent: 'private', created: false })
+    expect(await model()).toMatchObject({ provider: 'tinfoil', model: 'glm-5-3', allowed_models: ['glm-5-3', 'deepseek-v4-1-flash', 'kimi-k3-1-pro'] })
+    // Never restarted for it: a chat the agent is answering goes on; its Hermes reads config.yaml on its next turn.
+    expect(b.applied.length).toBe(applied)
+    expect(readFileSync(join(b.dir, 'agents', 'private', 'home', 'config.yaml'), 'utf8')).toContain('"kimi-k3-1-pro":\n      supports_reasoning: false')
+    const picker = (await b.call('GET', '/wizard/hermes/api/model/options?agent=private')).json
+    expect(picker.model).toBe('glm-5-3')
+    expect(picker.providers[0].models).toEqual(['glm-5-3', 'deepseek-v4-1-flash', 'kimi-k3-1-pro'])
+    // A later hand-off with the same picks changes nothing; the owner can still edit the list.
+    await b.internal('private-agent', { provider: 'tinfoil', model: tinfoil.picked[0], models: tinfoil.picked })
+    expect(b.applied.length).toBe(applied)
+    expect((await b.call('PATCH', '/wizard/v1/agents/private', { model: { allowed_models: ['glm-5-3', 'kimi-k3-1-pro', 'gpt-oss-120b'] } })).status).toBe(200)
+  })
+
   it('fresh box, only Tinfoil: exactly one agent, private on Tinfoil, the default, with every app and the bindings', async () => {
     const b = await box()
     const r = await b.internal('private-agent', TINFOIL)

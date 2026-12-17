@@ -108,3 +108,34 @@ describe('agent builder providers (issue 409)', () => {
     })
   }
 })
+
+// Issue 985: the Tinfoil row also offers what the connected Tinfoil app serves (a Kimi added after setup).
+describe('Tinfoil row from the Tinfoil app (issue 985)', () => {
+  it('reads the app picks first, then its other chat models, up to the limit', async () => {
+    const tinfoil = { contract: 'wizard.ai-connection/2', provider: 'tinfoil', status: 'connected', error: null, privateModels: ['kimi-k3-1-pro', 'glm-5-3'],
+      models: ['glm-5-3', 'gpt-oss-120b', 'kimi-k3-1-pro'].map((id) => ({ id, label: id, tier: 'standard', abilities: ['text'] })) }
+    const origin = await serve((path) => (path === '/api/connection' ? tinfoil : undefined))
+    const dir = mkdtempSync(join(tmpdir(), 'tinfoil-models-'))
+    writeFileSync(join(dir, 'apps.json'), JSON.stringify({ schema: 1, apps: [
+      { id: 'wizard-tinfoil', name: 'Tinfoil', status: 'running', provides: ['ai-connection', 'tinfoil-api-key', 'private-inference'], view: { local: `${origin}/` } }] }))
+    const ids = async (limit?: number) => (await connectedProviderModels(join(dir, 'apps.json'), 'tinfoil', limit ? { limit } : {})).map((m) => m.id)
+    expect(await ids()).toEqual(['kimi-k3-1-pro', 'glm-5-3', 'gpt-oss-120b'])
+    expect(await ids(1)).toEqual(['kimi-k3-1-pro'])
+  })
+
+  it('adds the advertised models after the built-in ones and keeps the last good list when the app is down', async () => {
+    let answer: unknown = [{ id: 'kimi-k3-1-pro', label: 'kimi-k3-1-pro' }, { id: 'glm-5-3', label: 'GLM' }, { id: 'bad id!', label: 'x' }]
+    const registry = createAgentRegistry({ agentsDir: mkdtempSync(join(tmpdir(), 'agents-')), mainProviders: async () => [],
+      tinfoilModels: async () => { if (answer instanceof Error) throw answer; return answer } })
+    const row = async () => (await registry.providers()).find((p: any) => p.id === 'tinfoil')
+    const expected = ['glm-5-3', 'deepseek-v4-1-flash', 'deepseek-v4-1-flash-1214', 'kimi-k3-1-pro']
+    expect((await row()).models.map((m: any) => m.id)).toEqual(expected)
+    expect((await row()).models[0]).toEqual({ id: 'glm-5-3', label: 'GLM 5.3', images: false })
+    answer = new Error('down')
+    expect((await row()).models.map((m: any) => m.id)).toEqual(expected)
+    answer = []
+    expect((await row()).models.map((m: any) => m.id)).toEqual(expected)
+    const plain = createAgentRegistry({ agentsDir: mkdtempSync(join(tmpdir(), 'agents-')), mainProviders: async () => [] })
+    expect((await plain.providers())[0].models.map((m: any) => m.id)).toEqual(expected.slice(0, 3))
+  })
+})

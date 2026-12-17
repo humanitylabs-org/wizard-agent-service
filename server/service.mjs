@@ -3566,6 +3566,9 @@ function buildWizardServer(options, lifetime) {
       if (!result.ok) return []
       return (await result.json())?.providers ?? []
     },
+    // Issue 985: the Tinfoil row also offers every chat model the connected Tinfoil app advertises (a new Kimi).
+    tinfoilModels: () => connectedProviderModels(appsJsonPath, 'tinfoil', {
+      address: options.aiConnectionAddress || (options.appsMcpAddress === 'internal' ? 'internal' : 'local'), fetchImpl, limit: 24 }),
     // Switch WIZARD_AGENT_CLAUDE_FROM_APP (issue 409): the Claude row comes from the connected Claude app.
     ...(options.agentClaudeFromApp === true ? { claudeConnectionModels: () => connectedProviderModels(appsJsonPath, 'claude', {
       address: options.aiConnectionAddress || (options.appsMcpAddress === 'internal' ? 'internal' : 'local'), fetchImpl }) } : {}),
