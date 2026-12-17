@@ -1812,6 +1812,11 @@ export const serverChecks = {
         ['done', 'Synthetic report done'], ['needs_you', 'Synthetic two names. Pick A or B'], ['done', 'Synthetic list sorted'], ['fyi', 'Synthetic page updated'],
         ['done', 'Synthetic photos tagged'], ['needs_you', 'Synthetic flights compared. Pick one']]
       for (const [i, [state, ask]] of asks.entries()) await thread(`wizard_att_${String(i + 1).padStart(2, '0')}`, { state, ask, at: clock.at - 3600_000 + i * 60_000 })
+      // Issue 1000: a chat thread (the shell's Chat view, wizard/chat-tab) is never ranked, even with a needs_you reply.
+      const runs = () => s.seen.filter(r => r.method === 'POST' && r.path.endsWith('/v1/runs')).length, before = runs()
+      assert.equal((await s.request('/v1/runs', post({ session_id: 'wizard_att_chat', input: 'Synthetic chat ask', wizard_chat: true }))).status, 202)
+      for (let n = 0; n < 100 && runs() === before; n++) await new Promise(r => setTimeout(r, 20))
+      await thread('wizard_att_chat', { state: 'needs_you', ask: 'Synthetic chat habit ask', at: clock.at - 30 * 60_000 })
       // The Chats list catches up with new threads within a moment (the shared list snapshot); read until it has them.
       let list = null
       for (let n = 0; n < 100 && list?.count !== 12; n++) { list = (await get('/wizard/v1/attention')).body; if (list.count !== 12) await new Promise(r => setTimeout(r, 50)) }

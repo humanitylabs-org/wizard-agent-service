@@ -55,7 +55,7 @@ const featureScenes = {
   'attention-votes': kind => scene(kind, ({ root }) => ({ agentInboxStatePath: join(root, 'agent-inbox.json') })),
   'attention-triage': kind => scene(kind, ({ root }) => ({ canonicalSessionListing: true, canonicalSessionCacheMs: 0, agentInboxStatePath: join(root, 'agent-inbox.json'),
     pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false, attentionTriageTtlMs: 0, attentionTriageTimer: false,
-    attentionTriageNow: () => attentionClockOf(kind).at ?? Date.now(), attentionTriageNotifier: attentionNotifier(kind), attentionTriageTimezone: 'UTC' })),
+    attentionTriageNow: () => attentionClockOf(kind).at ?? Date.now(), attentionTriageNotifier: attentionNotifier(kind), attentionTriageTimezone: 'UTC', chatTab: true })),
   'first-chat-goals': kind => scene(kind, ({ root }) => ({ pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false, schedulerStatePath: join(root, 'schedules.sqlite3'), schedulerTimezone: 'UTC', schedulerEnabled: true, schedulerIntervalMs: 3_600_000, agentBridge: true, bridgeWriteSkills: false, mcpToken: 'parity-main-gateway', agentGatewayUrl: 'http://gateway/wizard/mcp' })),
   'catch-me-up': kind => scene(kind, ({ root }) => ({ archiveLogPath: join(root, 'archive-log.jsonl'), agentInboxStatePath: join(root, 'agent-inbox.json'), pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false, agentBridge: true, bridgeWriteSkills: false, mcpToken: 'parity-main-gateway', agentGatewayUrl: 'http://gateway/wizard/mcp' })),
   // Issue 710: the main agent's Sent log holds four threads he sent into (seeded before the Service starts).

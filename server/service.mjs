@@ -5525,7 +5525,8 @@ function buildWizardServer(options, lifetime) {
       canonicalSessionCache.expiresAt = 0
       try { await backgroundResults?.dismiss(id, '') } catch { /* nothing saved to dismiss */ }
     },
-    skipThreads: () => fixedChannelThreads(resolve(bridgeOsHome || wizardOsHome(), 'channels.sqlite'), MAIN_AGENT_ID),
+    // Issue 1000: chat threads are never in a catch-up (not as finished, not as waiting).
+    skipThreads: () => [...fixedChannelThreads(resolve(bridgeOsHome || wizardOsHome(), 'channels.sqlite'), MAIN_AGENT_ID), ...chatThreads.list()],
     // Issue 710: the threads the Sent tab shows, any age (the Sent log's threads; with Smart inbox on, every other listed
     // thread too), with what the shell keys off: archived, snoozed (unless he sent after the snooze), running. On for
     // everyone (the wizard/catch-up-sent switch was removed) wherever the agent inbox keeps the Sent log.
@@ -7973,7 +7974,7 @@ function buildWizardServer(options, lifetime) {
   const attentionTriageSwitchOn = createChannelsSwitch({ id: ATTENTION_TRIAGE_SWITCH, readLook: () => pages?.read('wizard-look', 'look.json')?.text, ttlMs: options.attentionTriageTtlMs ?? 3000 })
   const attentionTriageOn = () => channelPart(options.attentionTriage, attentionTriageSwitchOn)
   // The same projected rows the Chats list serves (shared list cache when it is on).
-  const attentionRows = async () => {
+  const attentionRowsAll = async () => {
     if (!canonicalSessionReader) return []
     if (listCache.mode() === 'on') {
       try { return await listCache.served(true) } catch (error) { listCache.fellBack(error) }
@@ -7983,6 +7984,8 @@ function buildWizardServer(options, lifetime) {
     for (let i = 0; i < all.length; i += 100) rows.push(...JSON.parse((await projectSessionList(Buffer.from(JSON.stringify({ data: all.slice(i, i + 100) })), false, true, i === 0)).toString('utf8')).data)
     return rows
   }
+  // Issue 1000: a chat thread is never ranked, counted or pinged by attention triage.
+  const attentionRows = async () => (await attentionRowsAll()).filter(row => !chatThreads.has(String(row?.id ?? '')))
   attentionTriage = createAttentionTriage({
     statePath: options.attentionTriageStatePath ? resolve(String(options.attentionTriageStatePath))
       : options.agentInboxStatePath ? join(dirname(resolve(String(options.agentInboxStatePath))), 'attention-triage.json') : '',

@@ -59,6 +59,8 @@ export function createChatThreads({ path = '', on = () => false, now = Date.now 
     on: switchOn,
     /** Is this thread a chat (switch on and marked)? */
     has,
+    /** Every chat thread (none while the switch is off). */
+    list: () => threads.size && switchOn() ? [...threads.keys()] : [],
     /** Remember a thread as a chat (switch on only). True when it is one now. */
     mark(sessionId) {
       if (typeof sessionId !== 'string' || !SESSION.test(sessionId) || !switchOn()) return false

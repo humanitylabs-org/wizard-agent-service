@@ -130,6 +130,18 @@ describe('issue 1000: a chat thread files nothing', { timeout: 30_000 }, () => {
     expect(filed).not.toContain('wizard_chat_cu')
   })
 
+  it('a catch-up in a normal thread never lists a chat thread (neither finished nor waiting)', async () => {
+    const { base, hermes } = await box({ chatTab: true })
+    expect((await send(base, 'wizard_chat_cu2', 'chat-cu2', { [CHAT_FIELD]: true })).status).toBe(202)
+    expect((await send(base, 'wizard_plain_other', 'plain-other')).status).toBe(202)
+    await until(() => list(base), r => r.wizard_plain_other?.wizard_attention?.state === 'needs_you' && !!r.wizard_chat_cu2?.latest_message)
+    expect((await send(base, 'wizard_plain_cu2', 'plain-cu2', { input: 'Catch me up' })).status).toBe(202)
+    await until(async () => hermes.bodies.length, n => n >= 3)
+    const note = hermes.bodies.find(b => b.session_id === 'wizard_plain_cu2').instructions
+    expect(note).toContain('wizard_plain_other')
+    expect(note).not.toContain('wizard_chat_cu2')
+  })
+
   it('switch off: the mark is ignored and the thread is filed like any other', async () => {
     const { base } = await box({ chatTab: false })
     expect((await send(base, 'wizard_chat_off', 'chat-off', { [CHAT_FIELD]: true })).status).toBe(202)
