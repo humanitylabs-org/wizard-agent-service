@@ -1,5 +1,5 @@
-// AI Look up research (issue 988, owner switch wizard/lookup-research, off by default): the wider thread and one quick
-// web search through the installed Search app. Synthetic text only; the Claude, Tinfoil and Search apps are local fakes.
+// AI Look up research (issue 988, on for everyone): the wider thread and one quick web search through the
+// installed Search app. Synthetic text only; the Claude, Tinfoil and Search apps are local fakes.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
@@ -7,7 +7,6 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createWizardServer, listen } from '../server/service.mjs'
-import { SYSTEM } from '../server/lookup.mjs'
 import { SYSTEM_RESEARCH, EARLIER_CHARS, citedSource, historyMessages, searchQuery, threadContext } from '../server/lookup-research.mjs'
 import { appApiOrigin, fastModelRoutes } from '../server/ai-usage.mjs'
 
@@ -53,7 +52,7 @@ const boxSearchRow = (search) => {
 }
 
 // registry: true puts the Search app in apps.json the real-box way and lets the Service find it itself (no URL override).
-async function boot(apps, { primary = 'anthropic', on = true, thread = [], search = null, registry = false, options = {} } = {}) {
+async function boot(apps, { primary = 'anthropic', thread = [], search = null, registry = false, options = {} } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'lookup-research-'))
   const appsJsonPath = join(dir, 'apps.json')
   writeFileSync(appsJsonPath, JSON.stringify({ schema: 1, apps: [...apps.map((app) => ({ id: `wizard-${app.provider}`, name: app.provider, status: 'running',
@@ -61,7 +60,7 @@ async function boot(apps, { primary = 'anthropic', on = true, thread = [], searc
   ...(registry && search ? [boxSearchRow(search)] : [])] }))
   const reads = []
   const server = createWizardServer({ requireAccess: false, agentBridge: false, followThrough: false, appsJsonPath,
-    lookupRoutes: () => fastModelRoutes(appsJsonPath, { primary }), lookupResearch: () => on,
+    lookupRoutes: () => fastModelRoutes(appsJsonPath, { primary }),
     lookupThread: async (scope) => { reads.push(scope); return historyMessages(thread) }, ...(registry ? {} : { lookupSearchUrl: () => search?.url || '' }), ...options })
   const { port } = await listen(server)
   const ask = async (body) => {
@@ -85,22 +84,6 @@ const THREAD_A = [
 ]
 const PRINCIPAL = { text: 'Principal', before: '', after: ' was offline about twelve days.', frame: 'Wizard · Call notes · 16 Dec', agent: 'hermes', session: 'wizard_a' }
 const SIERRA = { text: 'ex-Sierra', before: "Met the new hire today, she's ", after: '.', frame: 'Wizard · Hiring', session: 'wizard_b' }
-
-test('switch off: the request is exactly today\'s (fixed prompt, one passage, no thread read, no search)', async () => {
-  const claude = await fakeApp('claude', 'Principal here is a word used as a name for something in this one message.')
-  const search = await fakeSearch()
-  const t = await boot([claude], { on: false, thread: THREAD_A, search })
-  try {
-    const r = await t.ask(PRINCIPAL)
-    assert.equal(r.status, 200)
-    const [call] = infers(claude)
-    assert.equal(call.body.system, SYSTEM)
-    assert.equal(call.body.messages[0].content, 'Explain the selected text as used in this passage, compactly. The passage is a chat message in the thread "Wizard · Call notes · 16 Dec".\n\nSelected text:\nPrincipal\n\nPassage:\nPrincipal was offline about twelve days.')
-    assert.equal(t.reads.length, 0)
-    assert.equal(search.calls.length, 0)
-    assert.equal(r.events.at(-1).source, undefined)
-  } finally { await t.close() }
-})
 
 test('Fixture A: a name defined earlier in the thread reaches the model with the title; no web search', async () => {
   const claude = await fakeApp('claude', 'Principal is your CRM vendor: the thread calls it Principal, and it was offline for about twelve days.')

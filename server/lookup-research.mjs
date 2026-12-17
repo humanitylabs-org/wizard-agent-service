@@ -1,12 +1,10 @@
-// AI Look up research (issue 988, owner switch `wizard/lookup-research`, off by default, reason personal-data): Look up
-// says what a selected term actually refers to. While the switch is on, the model reads the wider thread (its title,
+// AI Look up research (issue 988, on for everyone since switch-default: James approved it and asked for it shipped
+// with no gate): Look up says what a selected term actually refers to. The model reads the wider thread (its title,
 // the nearest earlier messages first, then a little of what follows) instead of one message, and, when the term looks
 // like a name the thread never mentions elsewhere, one quick web search through the installed Search app
 // (`provides: web-search`, its `GET /api/web?q=`). Only the term goes to the search, never the passage or the thread.
 // A private (Tinfoil) primary keeps its private route and never searches: the Search app's engines are not private.
-// With the switch off lookup.mjs sends exactly what it sent before.
 
-export const LOOKUP_RESEARCH_SWITCH = 'wizard/lookup-research'
 // The thread the model reads: the nearest earlier messages first, then a little of what follows, each one bounded.
 export const EARLIER_CHARS = 6000
 export const LATER_CHARS = 1500
