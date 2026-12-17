@@ -6,7 +6,7 @@ import http from 'node:http'
 import { readFileSync } from 'node:fs'
 import { createWizardServer, listen } from '../server/service.mjs'
 import { SYSTEM, oneEmoji, parseChannelEmoji } from '../server/channel-emoji-ask.mjs'
-import { SYSTEM as LOOKUP_SYSTEM } from '../server/lookup.mjs'
+import { SYSTEM_RESEARCH as LOOKUP_SYSTEM } from '../server/lookup-research.mjs'
 
 const TOKEN = 'fixture-token-not-a-secret-0123456789'
 const ndjson = (res, events) => { res.writeHead(200, { 'Content-Type': 'application/x-ndjson' }); for (const e of events) res.write(`${JSON.stringify(e)}\n`); res.end() }
