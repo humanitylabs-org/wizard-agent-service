@@ -4530,7 +4530,7 @@ function buildWizardServer(options, lifetime) {
   const trackerNote = (agent, thread) => {
     if (!trackerFor(agent)) return ''
     const offers = offersOn()
-    return [ITEMS_INSTRUCTIONS, offers ? OFFERS_INSTRUCTIONS : '', threadItems.runNote(agent, thread, { offers })].filter(Boolean).join('\n')
+    return [ITEMS_INSTRUCTIONS, offers ? OFFERS_INSTRUCTIONS : '', threadItems.runNote(agent, thread, { offers, tell: true })].filter(Boolean).join('\n')
   }
   // Agent inbox (issue 549): on for everyone (wizard-ux issue 1778, the wizard/agent-inbox switch is gone); only a box's
   // env WIZARD_AGENT_INBOX=0 turns it off. One record per background task, updated from every finished run on its thread.
@@ -5580,7 +5580,9 @@ function buildWizardServer(options, lifetime) {
     if (typeof sessionId !== 'string' || !sessionId || itemsInFlight.has(sessionId) || typeof output !== 'string') return
     // Offers lapse (issue 898): a reply with no items can still lapse this thread's open offers.
     const lapse = offersOn() && threadItems.openOffers('hermes', sessionId).length > 0 && !!parseStatus(output)
-    if (!lapse && (!output.includes('"items"') || !parseStatus(output)?.items)) return
+    // Issue 983: a done reply with no items can still settle the open asks the run was told about.
+    const settle = threadItems.toldOpen('hermes', sessionId) > 0 && parseStatus(output)?.state === 'done'
+    if (!lapse && !settle && (!output.includes('"items"') || !parseStatus(output)?.items)) return
     itemsInFlight.add(sessionId)
     hermesJson(`/api/sessions/${encodeURIComponent(sessionId)}/messages?order=latest&limit=12`)
       .then(page => ingestHistory(threadItems, 'hermes', sessionId, Buffer.from(JSON.stringify(page)), parseStatus, offersIngest()))
@@ -6891,7 +6893,9 @@ function buildWizardServer(options, lifetime) {
       if (!session || typeof session.id !== 'string') return session
       session = ownerDone.project('hermes', session) // Mark done (wizard-ux issue 2166): his done asks leave the row
       // Offers lapse (issue 898): no Needs you on a lapsed offer or an ask he marked done.
+      // Issue 983: nor on an open ask the agent was told to settle and a later done reply left out (tracker on).
       if (offersOn()) session = projectClosedAsks(session, threadItems.list('hermes', session.id))
+      else if (trackerOn()) session = projectClosedAsks(session, threadItems.list('hermes', session.id).filter(item => item.settled_at))
       const guarded = heavyStatus('hermes', session.id, session.wizard_attention, heavyJobs)
       if (guarded !== session.wizard_attention) session = { ...session, wizard_attention: guarded, status: 'running', wizard_waiting_on: 'heavy' }
       session = projectOwnedOpenWork(session, ownedOpenWork?.evidenceFor(session.id))

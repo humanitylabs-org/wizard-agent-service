@@ -1,6 +1,7 @@
 // Thread tracker (owner tweak, off by default): item ledger, counts, seen marks, and quote-reply expansion.
 import { afterEach, describe, expect, it } from 'vitest'
 import { mkdtempSync, rmSync, readFileSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { scene, post, owner, kinds } from '../qa/agent-parity/fixture.mjs'
@@ -383,5 +384,106 @@ describe('quote reply', () => {
     expect(ITEMS_INSTRUCTIONS).toContain('at most 16')
     expect(ITEMS_INSTRUCTIONS).toContain('list the open asks first')
     expect(ITEMS_INSTRUCTIONS).toContain('asks answered earlier need not be repeated')
+  })
+})
+
+// Issue 983 (James, 17 Dec 2026): old needs_you asks the agent stopped listing kept a thread on Needs you under a done
+// "Nothing needed from you" reply. Every run is told which open asks to settle; a done reply after that which lists no
+// needs_you and leaves one out closes it.
+describe('open asks the agent stops listing (issue 983)', () => {
+  const ASK = 'Accept the GitHub invite to open the repo'
+  const invite = (id: string, state = 'needs_you') => ({ id, title: `Accept ${id} invite`, state, ask: ASK })
+  const opened = (clock: { t: number }) => {
+    const store = new ThreadItemStore('', { now: () => clock.t })
+    store.ingest('hermes', 't', { items: [invite('korean'), invite('astra')], at: 1_000 })
+    return store
+  }
+  const state = (store: any) => Object.fromEntries(store.list('hermes', 't').map((i: any) => [i.id, i.state]))
+  it('names the open asks in the run note and stamps them told; a plain note stamps nothing', () => {
+    const clock = { t: 1_500_000 }, store: any = opened(clock)
+    expect(store.runNote('hermes', 't')).not.toContain('Open needs_you asks')
+    expect(store.toldOpen('hermes', 't')).toBe(0)
+    const note = store.runNote('hermes', 't', { tell: true })
+    expect(note).toContain('Open needs_you asks in this thread')
+    expect(note).toContain('"id":"korean"')
+    expect(note).toContain('"id":"astra"')
+    expect(store.toldOpen('hermes', 't')).toBe(2)
+  })
+  it('a later done reply that leaves them out closes them (done and seen); one that re-lists one keeps both open', () => {
+    const clock = { t: 1_500_000 }, store: any = opened(clock)
+    store.runNote('hermes', 't', { tell: true })
+    expect(store.settleUnlisted('hermes', 't', { at: 2_000, status: { state: 'done', ask: 'Nothing needed', items: [item('astra', 'needs_you')] } })).toBe(0)
+    expect(store.settleUnlisted('hermes', 't', { at: 2_000, status: { state: 'fyi', ask: 'Still going' } })).toBe(0)
+    expect(state(store)).toEqual({ korean: 'needs_you', astra: 'needs_you' })
+    expect(store.settleUnlisted('hermes', 't', { at: 2_000, status: { state: 'done', ask: 'Deck search is live', items: [item('deck', 'done')] } })).toBe(2)
+    expect(state(store)).toEqual({ korean: 'done', astra: 'done' })
+    expect(store.counts('hermes', 't')).toMatchObject({ needs_you: 0, acknowledged: 2 })
+    expect(store.list('hermes', 't').every((i: any) => i.settled_at === 2_000_000 && i.seen)).toBe(true)
+    // an older reply read again never reopens it; a newer one asking again does
+    store.ingest('hermes', 't', { items: [invite('korean')], at: 1_000 })
+    expect(state(store).korean).toBe('done')
+    store.ingest('hermes', 't', { items: [invite('korean')], at: 3_000 })
+    expect(state(store).korean).toBe('needs_you')
+  })
+  it('leaves an ask the agent was never told about, or raised after the told run, alone', () => {
+    const clock = { t: 1_500_000 }, store: any = opened(clock)
+    expect(store.settleUnlisted('hermes', 't', { at: 2_000, status: { state: 'done', ask: 'Done' } })).toBe(0)
+    clock.t = 2_500_000
+    store.runNote('hermes', 't', { tell: true })
+    expect(store.settleUnlisted('hermes', 't', { at: 2_000, status: { state: 'done', ask: 'Done' } })).toBe(0)
+    store.ingest('hermes', 't', { items: [invite('signal')], at: 2_600 })
+    expect(store.settleUnlisted('hermes', 't', { at: 2_700, status: { state: 'done', ask: 'Done' } })).toBe(2)
+    expect(state(store)).toEqual({ korean: 'done', astra: 'done', signal: 'needs_you' })
+  })
+  it('on a box: the run is told, the done reply settles the ledger and the chat row drops its Needs you', async () => {
+    const d = tmp(), path = join(d, 'state.db'), db = new DatabaseSync(path)
+    db.exec(`CREATE TABLE sessions(id TEXT PRIMARY KEY,started_at REAL,model TEXT,model_config TEXT);
+      CREATE TABLE session_turn_leases(conversation_id TEXT,expires_at REAL);
+      CREATE TABLE messages(id INTEGER PRIMARY KEY,session_id TEXT,role TEXT,content TEXT,timestamp REAL,active INT DEFAULT 1,display_kind TEXT,tool_calls TEXT,finish_reason TEXT DEFAULT 'stop');`)
+    const sid = 'wizard_983_fixture', start = Math.floor(Date.now() / 1000) - 3600, messages: any[] = []
+    const add = (role: string, content: string, at: number) => { const id = Number(db.prepare('INSERT INTO messages(session_id,role,content,timestamp) VALUES(?,?,?,?)').run(sid, role, content, at).lastInsertRowid); messages.push({ id, role, content, timestamp: at }) }
+    db.prepare('INSERT INTO sessions(id,started_at) VALUES(?,?)').run(sid, start - 60)
+    add('user', 'set up the Korean and Astra repos', start)
+    add('assistant', `Repos made.\n${tag({ state: 'needs_you', ask: ASK, items: [invite('korean'), invite('astra')] })}`, start + 100)
+    const opts = { threadItemsStatePath: join(d, 'items.json'), threadTracker: true, hermesStatePath: path, sessionDbPath: path, followThrough: false, archivedSessionReader: () => [] }
+    const open = async () => { const s: any = await scene('main', opts); s.sessions.set(sid, { id: sid, source: 'wizard-mobile', title: 'Language apps', created_at: start - 60, status: 'completed', messages }); return s }
+    const attention = async (s: any) => { await s.request(`/api/sessions/${sid}/messages?view=wizard&limit=50`); return ((await (await s.request('/api/sessions?limit=20')).json()).data.find((r: any) => r.id === sid))?.wizard_attention }
+    let s = await open()
+    try {
+      expect((await attention(s))?.state).toBe('needs_you')
+      expect((await s.request('/v1/runs', post({ session_id: sid, input: '[Wizard schedule] watch gate wake' }))).status).toBe(202)
+      const sent = s.seen.filter((r: any) => r.method === 'POST' && r.path.endsWith('/v1/runs')).at(-1)
+      expect(sent.body.instructions).toContain('Open needs_you asks in this thread')
+      expect(sent.body.instructions).toContain('"id":"korean"')
+    } finally { await s.close() }
+    add('assistant', `Deck search is live in Thai.\n\nNothing needed from you.\n${tag({ state: 'done', ask: 'Deck search is live in Thai', items: [item('deck', 'done')] })}`, Math.floor(Date.now() / 1000) + 5)
+    s = await open()
+    try {
+      expect((await attention(s))?.state).not.toBe('needs_you')
+      const ledger = JSON.parse(readFileSync(join(d, 'items.json'), 'utf8')).threads[`hermes/${sid}`].items
+      expect([ledger.korean.state, ledger.astra.state]).toEqual(['done', 'done'])
+    } finally { await s.close(); db.close() }
+  }, 60_000)
+})
+describe('offers stay with offers lapse (issue 983 / 898)', () => {
+  it('an open offer is neither named for settling nor settled by a done reply', () => {
+    const store: any = new ThreadItemStore('', { now: () => 1_500_000 })
+    store.ingest('hermes', 't', { items: [{ id: 'draft', title: 'Want the draft?', state: 'needs_you', origin: 'offer' }], at: 1_000 })
+    expect(store.runNote('hermes', 't', { tell: true })).not.toContain('Open needs_you asks')
+    expect(store.toldOpen('hermes', 't')).toBe(0)
+    expect(store.settleUnlisted('hermes', 't', { at: 2_000, status: { state: 'done', ask: 'Done' } })).toBe(0)
+    expect(store.list('hermes', 't')[0].state).toBe('needs_you')
+  })
+})
+describe('only the asks a run is shown are settled (issue 983, Codex)', () => {
+  it('names and stamps at most 16 open asks, newest first; the rest are never settled', () => {
+    const clock = { t: 9_000_000 }, store: any = new ThreadItemStore('', { now: () => clock.t })
+    for (let i = 0; i < 20; i++) store.ingest('hermes', 't', { items: [{ id: `ask-${i}`, title: `Ask ${i}`, state: 'needs_you' }], at: 1_000 + i })
+    const note = store.runNote('hermes', 't', { tell: true })
+    expect(store.toldOpen('hermes', 't')).toBe(16)
+    expect(note).toContain('"id":"ask-19"')
+    expect(note.slice(note.indexOf('Open needs_you asks'))).not.toContain('"id":"ask-3"')
+    expect(store.settleUnlisted('hermes', 't', { at: 10_000, status: { state: 'done', ask: 'Done' } })).toBe(16)
+    expect(store.list('hermes', 't').filter((i: any) => i.state === 'needs_you').map((i: any) => i.id).sort()).toEqual(['ask-0', 'ask-1', 'ask-2', 'ask-3'])
   })
 })

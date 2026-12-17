@@ -23,9 +23,10 @@ const clip = (value, max) => {
   return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text
 }
 
-/** Ledger items the owner is done with: offers that lapsed and asks he marked done, both still done in the ledger. */
+/** Ledger items the owner is done with: offers that lapsed, asks he marked done and asks a done reply settled (issue
+ *  983), all still done in the ledger. */
 export function closedAsks(ledgerItems = []) {
-  return (Array.isArray(ledgerItems) ? ledgerItems : []).filter(item => item && item.state === 'done' && (item.lapsed_at || item.owner_done_at))
+  return (Array.isArray(ledgerItems) ? ledgerItems : []).filter(item => item && item.state === 'done' && (item.lapsed_at || item.owner_done_at || item.settled_at))
 }
 
 /** The row as the lists and the thread header show it once lapsed offers and owner-done asks are applied: a

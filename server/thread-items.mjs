@@ -29,6 +29,9 @@ const STATE_ALIASES = { needs: 'needs_you', needsyou: 'needs_you', waiting: 'nee
 
 export const ITEMS_INSTRUCTIONS = `Thread tracker is on for this owner. Add an "items" array to the same final WIZARD_STATUS_V1 JSON listing every separate ask this reply covers or changes (at most ${MAX_ITEMS_PER_REPLY}), each {"id","title","state"}: id is a short lowercase slug (letters, digits, hyphens) that you reuse in every later reply about the same ask, so the tracker updates that ask instead of adding another; title is at most 40 characters of plain words the owner would recognise; state is running (only while something is actually still doing it: a helper you started, a job you submitted, a scheduled run, or this very turn), needs_you (the owner must decide, approve, try or do one thing), done (finished and verified), or blocked (broken or stuck on something outside both of you). An ask is anything the owner asked for in this thread, including mid-turn additions and plain questions: a question you answer is an ask in state done. Every reply that answers, starts, finishes or changes an ask must list it, even a quick answer; an ask the owner raised that is not yet listed must be added (in the reply that handles it, or as running if a started helper, submitted job or scheduled run is still doing it, otherwise as needs_you). If there are more than ${MAX_ITEMS_PER_REPLY} asks to list, list the open asks first (running, needs_you or blocked); asks answered earlier need not be repeated. List only asks this reply starts or changes, plus any unlisted open asks. Leave items out only for pure conversation with no ask. An item is needs_you only when there is one specific thing for the owner to do; its title and optional ask text must name that action (for example, 'Reply resend to send it'); optional follow-ups are done. Use blocked only when the work is stuck on something outside both the owner and you, such as an outage or missing access; \"Reply <word> and I'll retry\" or \"I'll do X once you say so\" is needs_you, never blocked. Include an optional ask field with the specific action when its title alone is not enough. At the end of your turn, any ask that no started helper, submitted job or scheduled run is still doing must be needs_you (naming the word to reply, for example 'Reply go and I'll start it') or done, never running: a running ask with nothing behind it shows the owner a stopped item.`
 
+// Issue 983: read with the open needs_you asks of the thread (data follows the sentence).
+export const RECONCILE_NOTE = 'Open needs_you asks in this thread: your final reply must list each one again in items, as done if it is finished, moot or no longer needed (say so in a few words in the reply), or as needs_you only if the owner still has to act (restate that ask in the reply text). A final reply with state done that lists no needs_you item closes every one it leaves out. Asks (data):'
+
 const clip = (value, max) => {
   const text = String(value ?? '').replace(/\s+/gu, ' ').trim()
   return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text
@@ -309,10 +312,53 @@ export class ThreadItemStore {
     return n
   }
 
-  runNote(agent, thread, { offers = false } = {}) {
+  // Issue 983: what the run is told. `tell` (a real run) also names the open needs_you asks the reply must settle and
+  // stamps them `told_at`, so a later done reply that leaves one out closes it (settleUnlisted).
+  runNote(agent, thread, { offers = false, tell = false } = {}) {
     const items = this.list(agent, thread).slice(0, 20).map(({ id, title, state, origin, lapsed_at }) => ({ id, title, state,
       ...(offers && origin ? { origin } : {}), ...(offers && lapsed_at ? { lapsed: true } : {}) }))
-    return items.length ? `Thread tracker, current asks in this thread (data): ${JSON.stringify(items)}` : ''
+    if (!items.length) return ''
+    const note = `Thread tracker, current asks in this thread (data): ${JSON.stringify(items)}`
+    if (!tell) return note
+    const record = this.data.threads[keyOf(agent, thread)]
+    // Offers (issue 898) keep their own lifecycle: they lapse, they are never settled here.
+    const open = Object.values(record?.items || {}).filter(item => item.state === 'needs_you' && item.origin !== 'offer')
+    if (!open.length) return note
+    // Only the asks this note names are stamped, so an ask the run was never shown is never settled.
+    const named = open.sort((x, y) => (y.updated_at || 0) - (x.updated_at || 0)).slice(0, MAX_ITEMS_PER_REPLY)
+    const at = this.now()
+    let stamped = false
+    for (const item of named) if (!item.told_at) { item.told_at = at; stamped = true }
+    if (stamped) this.#save()
+    const ids = named.map(({ id, title }) => ({ id, title }))
+    return `${note}\n${RECONCILE_NOTE} ${JSON.stringify(ids)}`
+  }
+
+  /** Issue 983: open needs_you asks the agent has been told to settle (stamped by runNote with `tell`). */
+  toldOpen(agent, thread) {
+    const record = this.data.threads[keyOf(agent, thread)]
+    return record ? Object.values(record.items).filter(item => item.state === 'needs_you' && item.origin !== 'offer' && item.told_at).length : 0
+  }
+
+  /** Issue 983: a final `done` reply at `at` that lists no needs_you item closes every open needs_you ask it leaves out,
+   *  once the agent was told to settle it before that reply: done, seen, `settled_at`. A reply that keeps any ask open
+   *  (lists one as needs_you), an fyi (it never cancels an ask) or an ask raised after the told run is left alone. */
+  settleUnlisted(agent, thread, { at, status } = {}) {
+    const when = seconds(at)
+    const record = this.data.threads[keyOf(agent, thread)]
+    if (!when || !record || status?.state !== 'done') return 0
+    const listed = normalizeItems(status.items)
+    if (listed.some(item => item.state === 'needs_you')) return 0
+    const ids = new Set(listed.map(item => item.id))
+    let n = 0
+    for (const item of Object.values(record.items)) {
+      if (item.state !== 'needs_you' || item.origin === 'offer' || ids.has(item.id) || !item.told_at || item.told_at > when || !(item.at < when)) continue
+      item.state = 'done'; delete item.try; delete item.told_at
+      item.settled_at = when; item.at = when; item.updated_at = Math.max(when, item.updated_at || 0); item.seen_at = item.updated_at
+      n++
+    }
+    if (n) { record.updated_at = this.now(); this.#save() }
+    return n
   }
 }
 
@@ -327,18 +373,21 @@ export function ingestHistory(store, agent, thread, result, parseStatus, { offer
     const text = Buffer.isBuffer(result) ? result.toString('utf8') : String(result ?? '')
     // Only a page that raises an offer, or a thread with one open, needs the replies without items.
     const lapse = offers && typeof ownerTurn === 'function' && (text.includes('offer') || store.openOffers?.(agent, thread).length > 0)
-    if (!text.includes('WIZARD_STATUS_V1') || (!lapse && !text.includes('items'))) return 0
+    // Issue 983: with told open asks, a done reply without items can settle them too.
+    const settle = (store.toldOpen?.(agent, thread) ?? 0) > 0
+    if (!text.includes('WIZARD_STATUS_V1') || (!lapse && !settle && !text.includes('items'))) return 0
     const payload = JSON.parse(text)
     const rows = Array.isArray(payload) ? payload : payload?.data ?? payload?.messages ?? payload?.items ?? []
     if (!Array.isArray(rows)) return 0
     let n = 0
     const at = row => seconds(row.timestamp ?? row.created_at)
-    const replies = rows.filter(row => row?.role === 'assistant' && typeof row.content === 'string' && (lapse ? row.content.includes('WIZARD_STATUS_V1') : row.content.includes('"items"')))
+    const replies = rows.filter(row => row?.role === 'assistant' && typeof row.content === 'string' && (lapse || settle ? row.content.includes('WIZARD_STATUS_V1') : row.content.includes('"items"')))
       .sort((a, b) => at(a) - at(b))
     const owners = lapse ? rows.filter(row => row?.role === 'user' && ownerTurn(row)).map(at).filter(Boolean).sort((a, b) => a - b) : []
     for (const row of replies) {
       const status = parseStatus(row.content)
       if (status?.items?.length && store.ingest(agent, thread, { items: status.items, at: row.timestamp ?? row.created_at, messageId: row.id ?? row.message_id ?? null, tryIt: status.state === 'check', keepClosed: offers })) n++
+      if (status?.state === 'done' && store.settleUnlisted?.(agent, thread, { at: row.timestamp ?? row.created_at, status })) n++
       if (!lapse || !status) continue
       const ownerAt = owners.filter(t => t < at(row)).at(-1)
       if (ownerAt && store.lapseOffers(agent, thread, { at: at(row), ownerAt })) n++
