@@ -89,8 +89,21 @@ export function agentVisionHelper(agent) {
   return TINFOIL.models.find((model) => model.images && allowed.has(model.id))?.id ?? null
 }
 // Hermes must leave its default reasoning effort off these Tinfoil models' requests: DeepSeek V4.1 Flash on Tinfoil
-// rejects "medium" (HTTP 400 chat_template_kwargs). Written into the agent's config.yaml as model_overrides.
-export const TINFOIL_NO_REASONING = new Set(['deepseek-v4-1-flash', 'deepseek-v4-1-flash-1214'])
+// rejects "medium" (HTTP 400 chat_template_kwargs), and Kimi K3 takes only low/high/max (its own default is high;
+// wizard-tinfoil provider.py maps it the same way). Written into the agent's config.yaml as model_overrides. Matches
+// every DeepSeek V4.1 Flash snapshot (deepseek-v4-1-flash-1214) and every Kimi K3 (kimi-k3, kimi-k3-1-pro).
+const TINFOIL_NO_REASONING = /^(?:deepseek-v4-1-flash(?:-\d{4})?|kimi-k3(?:[.-][a-z0-9.-]*)?)$/u
+export const tinfoilNoReasoning = (id) => TINFOIL_NO_REASONING.test(String(id))
+/**
+ * The Tinfoil row: the built-in models (they carry the per-model facts) plus every chat model the connected Tinfoil
+ * app advertises, its own private picks first (issue 985: Tinfoil added Kimi and no agent could pick it).
+ */
+export function tinfoilRow(advertised = []) {
+  const known = new Set(TINFOIL.models.map((model) => model.id))
+  const extra = (Array.isArray(advertised) ? advertised : []).map((m) => ({ id: String(m?.id ?? ''), label: String(m?.label || m?.id || '') }))
+    .filter((m) => /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/u.test(m.id) && !known.has(m.id) && known.add(m.id))
+  return extra.length ? { ...TINFOIL, models: [...TINFOIL.models, ...extra] } : TINFOIL
+}
 export const LOCAL = { id: 'local', label: 'This box (local model)', confidential: true, models: [] }
 // Providers that the AI Accounts app signs in. Offered for standard agents only.
 const AI_ACCOUNTS = new Map([['anthropic', 'Claude (AI Accounts)'], ['openai-codex', 'ChatGPT (AI Accounts)']])
@@ -475,7 +488,7 @@ export function hermesConfigYaml(agent, { tinfoilUrl = '', contextLength = 0, ga
   }
   // Per-model capability patches for the agent's own (custom) Tinfoil route, only for models it may use.
   const overrides = agent.model.provider === TINFOIL.id
-    ? [...TINFOIL_NO_REASONING].filter((id) => (agent.model.allowed_models ?? [agent.model.model]).includes(id)) : []
+    ? [...new Set(agent.model.allowed_models ?? [agent.model.model])].filter(tinfoilNoReasoning) : []
   if (overrides.length) {
     lines.push('model_overrides:', '  custom:', ...overrides.flatMap((id) => [`    ${yamlString(id)}:`, '      supports_reasoning: false']))
   }
@@ -937,8 +950,16 @@ export function createAgentRegistry(options = {}) {
     return probe(agent, { fresh })
   }
 
+  // The Tinfoil app's last good model list: a moment it can't be reached never takes a model away (issue 985).
+  let tinfoilAdvertised = []
   async function providers() {
-    const out = [TINFOIL]
+    if (typeof options.tinfoilModels === 'function') {
+      try {
+        const models = await options.tinfoilModels()
+        if (Array.isArray(models) && models.length) tinfoilAdvertised = models
+      } catch { /* keep the last good list */ }
+    }
+    const out = [tinfoilRow(tinfoilAdvertised)]
     if (Array.isArray(options.localModels) && options.localModels.length) out.push({ ...LOCAL, models: options.localModels.map((id) => ({ id, label: id })) })
     let main = []
     try { main = await mainProviders() } catch { main = [] }

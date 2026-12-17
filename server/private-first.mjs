@@ -136,6 +136,25 @@ export function createPrivateFirst({ on, registry, agentsDir, mainOptions, setDe
     followBuild(id, registry.reapply(id))
   }
   /** Issue 979: a failed build of the default private agent, applied again (now, or when its wait is over). */
+  /**
+   * Issue 985: the provider app hands over its current private picks again after each model refresh (Tinfoil adds
+   * Kimi). An existing private agent on that provider gets the new ones added to its choices; its default model and
+   * the models it already has stay. Skipped while its build runs or after a failed one (the next hand-off adds them).
+   */
+  async function addHandedModels(id, provider, body) {
+    const agent = registry.read(id)
+    if (!agent || agent.model?.provider !== provider || building.has(id) || buildOf(id)?.state === 'failed') return
+    const known = new Set(((await registry.agentOptions()).providers ?? []).find((item) => item.id === provider)?.models?.map((m) => m.id) ?? [])
+    const have = agent.model.allowed_models ?? [agent.model.model]
+    const add = [body?.model, ...(Array.isArray(body?.models) ? body.models : [])]
+      .filter((m, at, all) => typeof m === 'string' && known.has(m) && !have.includes(m) && all.indexOf(m) === at)
+    if (!add.length) return
+    try {
+      await registry.update(id, { model: { model: agent.model.model, allowed_models: [...have, ...add] } })
+      log(`private agent ${id}: added ${add.join(', ')} to its models`)
+    } catch (error) { log(`private agent ${id}: adding models failed: ${error?.code || error?.message}`) }
+  }
+
   function retryBuild(id, why) {
     clearTimeout(retryTimers.get(id)); retryTimers.delete(id)
     if (closed || !id || building.has(id) || !registry.reapply || !isOn() || !hasRuntime()) return false
@@ -234,7 +253,10 @@ export function createPrivateFirst({ on, registry, agentsDir, mainOptions, setDe
       if (!isConfidentialProvider(provider)) throw refusal(400, 'confidential_provider_required')
       const existing = privateAgentId()
       // Issue 979: Tinfoil connected again after the build failed (the key may be there now): apply it again at once.
-      if (existing) return { ok: true, agent: existing, created: false, ...(retryBuild(existing, 'Tinfoil connected again') ? { building: true } : {}) }
+      if (existing) {
+        await addHandedModels(existing, provider, body)
+        return { ok: true, agent: existing, created: false, ...(retryBuild(existing, 'Tinfoil connected again') ? { building: true } : {}) }
+      }
       if (!hasRuntime()) {
         noRuntime('private agent refused')
         throw refusal(503, 'runtime_unavailable', 'this box has no agent runtime')
@@ -245,7 +267,10 @@ export function createPrivateFirst({ on, registry, agentsDir, mainOptions, setDe
         // answers; with none, a plain private agent is added (the private preset's own app rules apply).
         const mine = otherAgents().filter((agent) => agent.privacy === 'private' && agent.model?.provider === provider)
           .sort((a, b) => (Number(a.created_at) || 0) - (Number(b.created_at) || 0) || String(a.id).localeCompare(String(b.id)))[0]
-        if (mine) return { ok: true, agent: mine.id, created: false }
+        if (mine) {
+          await addHandedModels(mine.id, provider, body)
+          return { ok: true, agent: mine.id, created: false }
+        }
       }
       const known = ((await registry.agentOptions()).providers ?? []).find((item) => item.id === provider)?.models?.map((m) => m.id) ?? []
       if (!known.length) throw refusal(409, 'provider_has_no_models')
