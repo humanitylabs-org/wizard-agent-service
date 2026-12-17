@@ -214,3 +214,10 @@ test('citedSource: the cited result, else the first; none without results', () =
   assert.equal(citedSource('It is [9].', rows).url, 'https://a.example/')
   assert.equal(citedSource('It is A.', []), null)
 })
+
+test('historyMessages: newest-first pages come back oldest first, by seconds or ISO stamps, without machine blocks', () => {
+  assert.deepEqual(historyMessages([{ role: 'user', text: 'b', timestamp: 2 }, { role: 'assistant', text: 'a [WIZARD_TWEAK_V1]{"x":1}[/WIZARD_TWEAK_V1]', timestamp: 1 }, { role: 'tool', text: 'x', timestamp: 3 }]),
+    [{ role: 'assistant', text: 'a' }, { role: 'user', text: 'b' }])
+  assert.deepEqual(historyMessages([{ role: 'user', text: 'old', timestamp: '2026-12-16T10:00:00Z' }, { role: 'user', text: 'new', timestamp: '2026-12-17T10:00:00Z' }]).map((m) => m.text), ['old', 'new'])
+  assert.deepEqual(historyMessages([{ role: 'user', text: 'newest' }, { role: 'user', text: 'oldest' }]).map((m) => m.text), ['oldest', 'newest'])
+})

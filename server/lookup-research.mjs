@@ -22,7 +22,7 @@ const clip = (text, max) => (text.length > max ? `${text.slice(0, max - 1).trimE
 
 /**
  * A Hermes history page (`/api/sessions/<id>/messages?order=latest`, newest first) as chronological {role, text}.
- * `rows` carry {role, text, timestamp}: service.mjs keeps only what the owner sees (session-truth.mjs) and reads each
+ * `rows` carry {role, text, timestamp (seconds or ISO)}: service.mjs keeps only what the owner sees (session-truth.mjs) and reads each
  * row's text with its own history helpers.
  */
 export function historyMessages(rows) {
@@ -30,7 +30,9 @@ export function historyMessages(rows) {
   for (const row of Array.isArray(rows) ? rows : []) {
     if (!row || typeof row !== 'object' || !['user', 'assistant'].includes(row.role)) continue
     const text = String(row.text ?? '').replace(/\[WIZARD_[A-Z_]+_V1\][\s\S]*?\[\/WIZARD_[A-Z_]+_V1\]/gu, ' ').trim()
-    if (text) out.push({ role: row.role, text, at: Number(row.timestamp) || 0 })
+    // Hermes stamps rows in seconds (`timestamp`); an ISO `created_at` counts too.
+    const at = Number(row.timestamp) || (typeof row.timestamp === 'string' ? Date.parse(row.timestamp) / 1000 : 0) || 0
+    if (text) out.push({ role: row.role, text, at: Number.isFinite(at) ? at : 0 })
   }
   // order=latest pages are newest first; timestamps decide when every row has one.
   if (out.every((m) => m.at > 0)) out.sort((a, b) => a.at - b.at)

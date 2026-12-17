@@ -8264,7 +8264,7 @@ function buildWizardServer(options, lifetime) {
       const text = stripStatus(historyContentStrings(row?.content ?? row?.text).join('\n'))
       const seen = row?.role === 'user' ? visibleUserRequest(text, row?.display_kind, row?.display_metadata)
         : row?.role === 'assistant' && !['hidden', 'failed_turn', 'internal_notification'].includes(String(row?.display_kind || ''))
-      return seen ? { role: row.role, text, timestamp: row?.timestamp } : null
+      return seen ? { role: row.role, text, timestamp: row?.timestamp ?? row?.created_at } : null
     }))
   }
   const lookupSearchUrl = () => {
