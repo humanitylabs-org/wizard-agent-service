@@ -134,6 +134,21 @@ test('Fixture B: an unknown hyphenated name is searched with the term only, and 
   } finally { await t.close() }
 })
 
+test('Fixture B on a fresh box (Claude primary, Tinfoil connected as a fallback): the term is still searched', async () => {
+  const claude = await fakeApp('claude', 'Ex-Sierra most likely means she used to work at Sierra, the conversational AI company. [2]')
+  const tinfoil = await fakeApp('tinfoil', 'Never used here.')
+  const search = await fakeSearch()
+  const t = await boot([claude, tinfoil], { search })
+  try {
+    const r = await t.ask(SIERRA)
+    assert.equal(r.status, 200)
+    assert.deepEqual(search.calls, ['/wizard-search/api/web?q=Sierra'])
+    assert.equal(r.events.at(-1).provider, 'claude')
+    assert.equal(r.events.at(-1).source.url, 'https://sierra.ai/')
+    assert.equal(infers(tinfoil).length, 0)
+  } finally { await t.close() }
+})
+
 test('a search failure still gives the most likely meaning, says nothing was found, and shows no source', async () => {
   const claude = await fakeApp('claude', 'Ex-Sierra most likely means she used to work at a company called Sierra; the thread does not say which, and a web search found nothing.')
   const search = await fakeSearch(503)

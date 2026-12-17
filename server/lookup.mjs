@@ -258,10 +258,11 @@ export function createLookup({ routes = async () => ({ routes: [], skipped: [] }
       let study = null
       if (deep) {
         const context = threadContext(thread, input)
-        // Search only when a known, non-private primary has a cloud route to answer: a private (or unreadable, so maybe
-        // private) primary keeps its private route, and the Search app's engines are not private.
+        // Search only when the primary is known and not private and some route can answer: a private (or unreadable, so
+        // maybe private) primary keeps its private route, since the Search app's engines are not private. A private app
+        // that is only a fallback (Tinfoil connected next to a Claude primary) does not stop it: only the term is searched.
         const routesNow = Array.isArray(found.routes) ? found.routes : []
-        const searchable = found.privatePrimary !== true && found.primary !== 'unknown' && routesNow.length > 0 && !routesNow.some((route) => route?.private)
+        const searchable = found.privatePrimary !== true && found.primary !== 'unknown' && routesNow.length > 0
         const query = searchable ? searchQuery(input, context) : ''
         let url = ''
         try { url = query ? String(searchUrl() || '') : '' } catch { url = '' }
