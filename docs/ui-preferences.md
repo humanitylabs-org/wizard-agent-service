@@ -7,7 +7,7 @@ bypass that check. The API serves no secrets and sends `Cache-Control: no-store`
 The response is a flat JSON object:
 
 ```json
-{"archiveAfterDays":7,"compact":false,"chatLayout":"day","readyOrder":"newest","subjectOrder":[],"pinnedChats":[],"unpinnedChats":[],"spaces":[],"savedWizards":[]}
+{"archiveAfterDays":7,"compact":false,"chatLayout":"day","readyOrder":"newest","subjectOrder":[],"pinnedChats":[],"unpinnedChats":[],"spaces":[],"savedWizards":[],"forgottenWizards":[]}
 ```
 
 PUT accepts a **partial** object and merges only the specified fields. Unknown fields,
@@ -51,6 +51,11 @@ arrays at the root, wrong types and invalid values are rejected (400). Send
   never grants access to that Wizard, whose own sign-in decides. Default: empty. Separate from the
   `devices.json` registry (the owner-proof record), which this route never reads or writes. Clients that
   get no `savedWizards` key back (older services) keep their list on the device.
+- `forgottenWizards`: Wizards the owner removed (wizard-ux issue 3118), as origins (`https://host[:port]`,
+  what `new URL(x).origin` gives), at most 200, unique. Every device leaves them out of its switcher whatever
+  remembered them (`savedWizards`, the `devices.json` managed entries, a device's own list, the Android app's
+  list), and the Android app forgets them too. The owner's agent removes a dead Wizard from all his devices with
+  `{"op":"add","key":"forgottenWizards","item":"<origin>"}`. Default: empty.
 
 ## Item operations (PATCH)
 
@@ -70,6 +75,8 @@ synchronous read/merge/atomic rename as PUT and answers with the full preference
   is already saved (two devices uploading the same Wizard keep one entry).
 - `{"op":"remove","key":"savedWizards","item":"<id>"}` and
   `{"op":"set","key":"savedWizards/<id>/name","item":"<name>"}`: no-op when the entry no longer exists.
+- `{"op":"add"|"remove","key":"forgottenWizards","item":"<origin>"}`: add appends when absent (the oldest goes
+  at 200) and also removes any `savedWizards` entry at that origin; remove is for a Wizard added again.
 - `{"op":"add"|"remove","key":"appFavorites"|"appRecentHidden","item":"<app id>"}` (the phone Apps panel,
   wizard-ux issue 2047): add appends when absent; on a full list (100) Favorites stay as they are and
   Recent removals drop their oldest.
