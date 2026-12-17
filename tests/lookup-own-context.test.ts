@@ -81,8 +81,22 @@ describe('own-context helpers', () => {
       { id: 'incog_x', title: 'Incognito', at: at - DAY, text: 'Shaheed incognito canary' },
       { id: 'old', title: 'Old', at: at - 40 * DAY, text: 'Shaheed old canary' },
     ])
+    // Codex review: hidden machinery and failed replies in a visible thread are not something the owner discussed, and
+    // a match deep inside a long message still shows the words that matched.
+    const raw = new DatabaseSync(db)
+    raw.exec("ALTER TABLE messages ADD COLUMN display_kind TEXT; ALTER TABLE messages ADD COLUMN finish_reason TEXT")
+    raw.prepare("INSERT INTO sessions VALUES('machinery','Machinery','wizard-mobile',?,0,NULL)").run(at - DAY)
+    raw.prepare("INSERT INTO messages(session_id, role, content, timestamp, display_kind) VALUES('machinery','assistant','Shaheed failed canary',?,'failed_turn')").run(at - DAY)
+    raw.prepare("INSERT INTO messages(session_id, role, content, timestamp) VALUES('machinery','user','[System: Continue now. Execute the required tool calls for Shaheed internal canary',?)").run(at - DAY)
+    raw.prepare("INSERT INTO messages(session_id, role, content, timestamp, finish_reason) VALUES('machinery','assistant','Shaheed tool-call canary',?,'tool_calls')").run(at - DAY)
+    raw.prepare("INSERT INTO sessions VALUES('long','Long read','wizard-mobile',?,0,NULL)").run(at - 2 * DAY)
+    raw.prepare("INSERT INTO messages(session_id, role, content, timestamp) VALUES('long','assistant',?,?)").run('Preamble. '.repeat(3000) + 'Then Shaheed appears late.', at - 2 * DAY)
+    raw.exec("INSERT INTO messages_fts(messages_fts) VALUES('rebuild')"); raw.close()
     const threads = threadSnippets(db, 'Shaheed', { exclude: ['current'], skip: (id: string) => id === 'refused', now: () => NOW })
-    expect(threads).toEqual([{ session: 'dec16', title: 'Freedom of thought', date: '2026-12-16', text: 'We read Ahmed Shaheed, the former UN rapporteur, on freedom of thought.' }])
+    expect(threads.map((t: any) => t.session)).toEqual(['dec16', 'long'])
+    expect(threads[0]).toEqual({ session: 'dec16', title: 'Freedom of thought', date: '2026-12-16', text: 'We read Ahmed Shaheed, the former UN rapporteur, on freedom of thought.' })
+    expect(threads[1].text).toContain('Then Shaheed appears late.')
+    expect(JSON.stringify(threads)).not.toMatch(/canary/)
     expect(threadSnippets(join(dir, 'missing.db'), 'Shaheed')).toEqual([])
   })
 

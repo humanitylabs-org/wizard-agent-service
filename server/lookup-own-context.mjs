@@ -13,6 +13,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { stateList, stateText } from './agent-bridge.mjs'
 import { withHistory } from './standard-chats.mjs'
+import { visibleAssistantReply, visibleUserRequest } from './session-truth.mjs'
 
 export const LOOKUP_OWN_CONTEXT_SWITCH = 'wizard/lookup-own-context'
 export const MAX_SNIPPETS = 3
@@ -110,15 +111,23 @@ export function threadSnippets(dbPath, key, { exclude = [], skip = () => false, 
         columns.has('source') ? "COALESCE(s.source,'') NOT IN ('cron','subagent','title','system','internal')" : '1',
       ].join(' AND ')
       const since = now() / 1000 - days * 86400
-      const rows = db.prepare(`SELECT m.session_id, ${columns.has('title') ? 's.title' : "''"} AS title, m.timestamp, substr(m.content,1,20000) AS content
+      // Only what the owner saw counts (the same rules as the thread read): no internal requests, hidden, failed or
+      // unfinished replies. Optional Hermes columns read as empty when this store has none.
+      const message = new Set(db.prepare('PRAGMA table_info(messages)').all().map((row) => row.name))
+      const optional = (name) => (message.has(name) ? `m.${name}` : 'NULL')
+      // The excerpt is cut around the match, so a long message still shows the words that matched.
+      const rows = db.prepare(`SELECT m.session_id, m.role, ${columns.has('title') ? 's.title' : "''"} AS title, m.timestamp,
+        substr(m.content, max(1, instr(lower(m.content), lower(?)) - 2000), 6000) AS content, substr(m.content, 1, 4000) AS head,
+        ${optional('display_kind')} AS display_kind, ${optional('display_metadata')} AS display_metadata,
+        ${optional('finish_reason')} AS finish_reason, ${optional('tool_calls')} AS tool_calls
         FROM messages_fts JOIN messages m ON m.id=messages_fts.rowid JOIN sessions s ON s.id=m.session_id
         WHERE messages_fts MATCH ? AND ${where} AND m.role IN ('user','assistant') AND m.timestamp >= ?
-        ORDER BY m.timestamp DESC LIMIT 200`).all(`"${key.replaceAll('"', '""')}"`, since)
+        ORDER BY m.timestamp DESC LIMIT 200`).all(key, `"${key.replaceAll('"', '""')}"`, since)
       const out = []
       const seen = new Set(exclude.filter(Boolean))
       for (const row of rows) {
         const id = String(row.session_id || '')
-        if (!id || seen.has(id) || /^incog_/u.test(id)) continue
+        if (!id || seen.has(id) || /^incog_/u.test(id) || !ownerSaw(row)) continue
         seen.add(id)
         let refused = true
         try { refused = skip(id) === true } catch { refused = true }
@@ -131,6 +140,19 @@ export function threadSnippets(dbPath, key, { exclude = [], skip = () => false, 
       return out
     })
   } catch { return [] }
+}
+
+/** Did the owner see this stored message as part of the chat (thread read rules, session-truth.mjs)? */
+function ownerSaw(row) {
+  const text = String(row.head ?? row.content ?? '')
+  let meta = row.display_metadata
+  if (typeof meta === 'string') { try { meta = JSON.parse(meta) } catch { meta = null } }
+  const kind = String(row.display_kind || '')
+  if (row.role === 'user') return visibleUserRequest(text, kind, meta)
+  if (['hidden', 'failed_turn', 'internal_notification'].includes(kind)) return false
+  if (row.tool_calls && !['[]', 'null', ''].includes(String(row.tool_calls).trim())) return false
+  // Stores without finish_reason (or older rows) count a plain reply as finished, as the thread read does.
+  return visibleAssistantReply(text, kind, row.finish_reason || 'stop')
 }
 
 /** The user message with the switch on: the thread as today, then the owner's notes, earlier chats and web results. */
