@@ -4903,6 +4903,64 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
       } finally { s.setMainProvider('anthropic'); await new Promise(resolve => tinfoil.close(resolve)) }
     } finally { await new Promise(resolve => app.close(resolve)) }
   },
+  // Issue 988 (switch wizard/lookup-research): Look up reads the agent's own thread through this Service's proxy and,
+  // for a name the thread never mentions elsewhere, searches the installed Search app with the term only. Its scene reads
+  // the switch with no cache (featureScenes, lookupResearchTtlMs: 0).
+  'ai-lookup-research': async s => {
+    const calls = [], searched = []
+    const app = createServer((req, res) => {
+      let raw = ''
+      req.on('data', chunk => { raw += chunk })
+      req.on('end', () => {
+        calls.push({ path: req.url, body: raw ? JSON.parse(raw) : null })
+        if (req.url === '/api/connection') {
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          return res.end(JSON.stringify({ contract: 'wizard.ai-connection/2', provider: 'claude', status: 'connected', models: [{ id: 'claude-haiku-4-5', label: 'Haiku', tier: 'fast', abilities: ['text'] }] }))
+        }
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+        res.write(`event: delta\ndata: ${JSON.stringify({ type: 'delta', text: 'The synthetic codename names the parity vendor defined earlier in the thread. [1]' })}\n\n`)
+        res.end(`event: done\ndata: ${JSON.stringify({ type: 'done', model: 'claude-haiku-4-5' })}\n\n`)
+      })
+    })
+    const search = createServer((req, res) => {
+      searched.push(req.url)
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ results: [{ title: 'Parity result', url: 'https://parity.example/', snippet: 'A synthetic parity page.' }] }))
+    })
+    await Promise.all([app, search].map(server => new Promise(resolve => server.listen(0, '127.0.0.1', resolve))))
+    try {
+      const appsPath = join(s.root, 'apps.json')
+      const registry = JSON.parse(readFileSync(appsPath, 'utf8'))
+      registry.apps.push({ id: 'wizard-claude', name: 'Claude', status: 'running', provides: ['ai-connection', 'claude-subscription'], view: { local: `http://127.0.0.1:${app.address().port}/` } },
+        { id: 'wizard-search', name: 'Search', status: 'running', provides: ['web-search', 'image-search'], view: { local: `http://127.0.0.1:${search.address().port}/wizard-search/` } })
+      writeFileSync(appsPath, JSON.stringify(registry))
+      const at = Date.now() / 1000
+      s.sessions.set('wizard_research', { id: 'wizard_research', title: 'Parity call notes', source: 'wizard-mobile', created_at: at - 60, messages: [
+        { id: 'r1', role: 'user', content: 'Our parity vendor, which we call Quillmark, keeps the synthetic records.', timestamp: at - 50 },
+        { id: 'r2', role: 'assistant', content: 'Noted, I will watch the vendor.', timestamp: at - 40 },
+        { id: 'r3', role: 'user', content: "Quillmark was offline twelve days and the new hire is ex-Zephyrine.", timestamp: at - 30 }] })
+      const look = on => { const dir = join(s.root, 'files', 'Pages', 'wizard-look'); mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'look.json'), JSON.stringify({ version: 1, skin: null, tweaks: { 'wizard/lookup-research': { on, at: Date.now() } } })) }
+      const ask = body => fetch(`${s.origin()}/wizard/v1/lookup/stream`, { method: 'POST', headers: { ...s.ownerHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ agent: s.id, session: 'wizard_research', frame: 'Parity call notes', ...body }) })
+      const last = () => calls.filter(call => call.path === '/api/infer').at(-1).body.messages[0].content
+      // Switch off: one passage, as before; no search.
+      look(false)
+      const off = await ask({ text: 'Quillmark', after: ' was offline twelve days and the new hire is ex-Zephyrine.' })
+      assert.equal(off.status, 200, `${s.kind}: answered with the switch off`); await off.text()
+      assert.ok(!last().includes('which we call Quillmark'), `${s.kind}: switch off reads no thread`)
+      look(true)
+      const a = await ask({ text: 'Quillmark', after: ' was offline twelve days and the new hire is ex-Zephyrine.' })
+      assert.equal(a.status, 200, `${s.kind}: answered with the switch on`)
+      const doneA = (await a.text()).trim().split('\n').map(line => JSON.parse(line)).at(-1)
+      assert.ok(last().includes('which we call Quillmark'), `${s.kind}: the earlier definition in this agent's thread is read`)
+      assert.equal(searched.length, 0, `${s.kind}: a name the thread defines is not searched`)
+      assert.equal(doneA.source, undefined)
+      const b = await ask({ text: 'ex-Zephyrine', before: 'Quillmark was offline twelve days and the new hire is ', after: '.' })
+      const doneB = (await b.text()).trim().split('\n').map(line => JSON.parse(line)).at(-1)
+      assert.deepEqual(searched, ['/wizard-search/api/web?q=Zephyrine'], `${s.kind}: only the term reaches the Search app`)
+      assert.deepEqual(doneB.source, { url: 'https://parity.example/', title: 'Parity result', host: 'parity.example' }, `${s.kind}: the source rides the answer`)
+    } finally { await Promise.all([app, search].map(server => new Promise(resolve => server.close(resolve)))) }
+  },
   // Issue 882: a main-chat run completed with its reply saved in the Wizard queue while Hermes wrote the transcript
   // elsewhere (another profile's state.db). Main shows the saved reply and flags the thread; routed agents read their
   // own runtime's history through their own queue, so the same synthetic turn changes nothing there.

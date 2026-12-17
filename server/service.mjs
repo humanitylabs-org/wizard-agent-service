@@ -40,7 +40,7 @@ import { DismissedFailureStore, ThreadSeenStore } from './thread-seen.mjs'
 import { ThreadDispositionStore } from './thread-dispositions.mjs'
 import { createSnoozeWake } from './snooze-wake.mjs'
 import { sideReference, sideKey, atomicStoreWrite, withStoreLock, migrateJson, migrateJsonLines, qualifyContinuation } from './thread-reference.mjs'
-import { SUPERVISOR_SPELL, FINISH_REPORT_INSTRUCTIONS, finishReportInstructions, OWNED_OPEN_WORK_INSTRUCTIONS, STATUS_INSTRUCTIONS, STATUS_PROTOCOL_INSTRUCTIONS, OWN_STYLE_SOURCE, StatusBackfill, parseStatus, fullStatusAsk, withSmartInbox, SMART_INBOX_SWITCH, ANSWERS_INBOX_SWITCH, asksToBeTold, askMaxFor, withAskMax, createHeavyStatusGuard, replyAppId, projectStatusMarkers } from './thread-status.mjs'
+import { SUPERVISOR_SPELL, FINISH_REPORT_INSTRUCTIONS, finishReportInstructions, OWNED_OPEN_WORK_INSTRUCTIONS, STATUS_INSTRUCTIONS, STATUS_PROTOCOL_INSTRUCTIONS, OWN_STYLE_SOURCE, StatusBackfill, parseStatus, fullStatusAsk, withSmartInbox, SMART_INBOX_SWITCH, ANSWERS_INBOX_SWITCH, asksToBeTold, askMaxFor, withAskMax, createHeavyStatusGuard, replyAppId, projectStatusMarkers, stripStatus } from './thread-status.mjs'
 import { APP_PROVENANCE_INSTRUCTIONS, appProvenanceCatalog, appProvenanceRunNote, hasAppToolCalls, projectSessionAppProvenance } from './thread-app-provenance.mjs'
 import { ThreadTitleStore, appTopicInText, clashCandidates, labelFrom, provisionalTitleFrom, readMisspelledTitles, readSentenceTitles, readSessionTitle, titleContextLine, titleKey, titleToApply, topicFor } from './thread-titles.mjs'
 import { PRODUCT_NAME, misspellsProductName, spellProductName } from './product-name.mjs'
@@ -130,6 +130,7 @@ import { RETURN_RUN_PREFIX, Scheduler, handleSchedulesApi, importAgentHistorySch
 import { createAgentSocketGateway } from './agent-sockets.mjs'
 import { handleAgentNotesApi } from './agent-notes-http.mjs'
 import { createLookup } from './lookup.mjs'
+import { LOOKUP_RESEARCH_SWITCH, historyMessages } from './lookup-research.mjs'
 import { createChannelEmoji } from './channel-emoji-ask.mjs'
 import { loadAgentSessionRows, projectProfileSessions, decorateThreadAgent, decorateThreadAgentPayload, handleAgentsApi, handleAppBindingApi, isPrivateAgent, mayOpenAgent, proxyToAgent, resolveProxyAgent } from './agents-http.mjs'
 import { placeAgentFiles } from './agent-files.mjs'
@@ -8255,7 +8256,30 @@ function buildWizardServer(options, lifetime) {
   // (spec/PERMISSIONS.md layer 2, the same key file the MCP gateway uses). Claude's and ChatGPT's /api/infer refuse any
   // grant but the Connection Router's, so the key goes only to private routes.
   const lookupGrants = createGatewayGrants({ osHome: bridgeOsHome })
+  // Issue 988 (owner switch wizard/lookup-research, off by default): the wider thread, read through this service's own
+  // proxy for the session the shell names (main and routed agents alike), and the installed Search app's web search.
+  const lookupResearchOn = createChannelsSwitch({ id: LOOKUP_RESEARCH_SWITCH, readLook: () => pages?.read('wizard-look', 'look.json')?.text, ttlMs: options.lookupResearchTtlMs ?? 3000 })
+  const lookupThread = async ({ agent, session }) => {
+    const scope = agent ? `&agent=${encodeURIComponent(agent)}` : ''
+    const got = await deliverySession(`${PROXY_PREFIX}/api/sessions/${encodeURIComponent(session)}/messages?order=latest&limit=100&offset=0&view=wizard${scope}`)
+    if (!got.ok) return []
+    return historyMessages(sessionMessageRows(got.payload).map((row) => {
+      const text = stripStatus(historyContentStrings(row?.content ?? row?.text).join('\n'))
+      const seen = row?.role === 'user' ? visibleUserRequest(text, row?.display_kind, row?.display_metadata)
+        : row?.role === 'assistant' && !['hidden', 'failed_turn', 'internal_notification'].includes(String(row?.display_kind || ''))
+      return seen ? { role: row.role, text, timestamp: row?.timestamp ?? row?.created_at } : null
+    }))
+  }
+  const lookupSearchUrl = () => {
+    let doc
+    try { doc = JSON.parse(readFileSync(appsJsonPath, 'utf8')) } catch { return '' }
+    const app = (Array.isArray(doc?.apps) ? doc.apps : []).find((row) => row?.status === 'running' && Array.isArray(row.provides) && row.provides.includes('web-search'))
+    const route = app ? localAppRoutes().find((row) => row.id === app.id) : null
+    return route ? `${route.target}${route.strip ? '/' : route.path}api/web` : ''
+  }
   const aiLookup = createLookup({ fetchImpl: rawFetchImpl, ...(options.lookupLimits || {}),
+    research: options.lookupResearch || lookupResearchOn, readThread: options.lookupThread || lookupThread,
+    searchUrl: options.lookupSearchUrl || lookupSearchUrl,
     routes: options.lookupRoutes || (async () => {
       let primary = ''
       try {

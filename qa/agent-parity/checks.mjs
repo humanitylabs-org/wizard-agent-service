@@ -140,6 +140,7 @@ const featureScenes = {
   // Main's cached Hermes listing with the stock running status; main admits direct here (the
   // check runs main's durable-queue path in a second scene) and without state.db, whose live
   // truth would otherwise hide a stale cached listing.
+  'ai-lookup-research': kind => scene(kind, { lookupResearchTtlMs: 0 }),
   'finished-run-leaves-working': kind => scene(kind, { canonicalSessionListing: true, fixtureSessionStatus: true, ...(kind === 'main' ? { runQueueStatePath: '', hermesStatePath: '' } : {}) }) }
 
 export const checks = {

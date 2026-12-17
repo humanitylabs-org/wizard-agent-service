@@ -34,7 +34,28 @@ No usable route: `503` with a plain `detail` naming what is missing, never a sec
 (each connected route failed; the reasons are listed), `lookup_private_primary`, `lookup_primary_unknown`, `lookup_busy` (3 at once).
 Nothing is persisted or logged. A closed client aborts the upstream call.
 
-Tests: `node --test tests/lookup.node.mjs`, `npx vitest run tests/lookup-privacy.test.ts`.
+## Research: the wider thread and a quick web search (issue 988, switch `wizard/lookup-research`)
+
+Off by default (reason personal-data, wizard-os DECISIONS no. 118: it sends more of the thread to the model and the term
+to a web search); with it off the request above is unchanged byte for byte. The owner turns it on in Try new features;
+the Service reads it from the synced Look file (`Pages/wizard-look/look.json`, `tweaks['wizard/lookup-research'].on`).
+While it is on (`server/lookup-research.mjs`):
+- The Service reads the thread's own history for the `session` the shell sends (this Service's proxy,
+  `/wizard/hermes/api/sessions/<id>/messages?order=latest&limit=100&view=wizard&agent=<agent>`, 1.5 s at most; only
+  what the owner sees), finds the message the text was selected in, and sends the model the thread label, the nearest
+  earlier messages first (6,000 characters, 1,500 each) and up to 1,500 characters that follow, under its own fixed
+  system prompt `SYSTEM_RESEARCH` (name the referent; never "the context doesn't say"; most likely meaning + what was
+  checked when unsure).
+- When the term looks like a name (≤6 words / 60 characters, with a capital, a digit or a hyphenated word) and its key
+  word appears nowhere else in the thread or the message, one web search goes to the installed Search app
+  (`provides: web-search`, `GET <its local route>/api/web?q=<term>`, 4 s at most). Only the term goes (a leading ex-/former
+  dropped), never the passage or the thread. The top 4 results go to the model, which cites one as `[n]`; `done` then
+  carries `source: {url, title, host}` (the cited result, else the first). A failed or empty search still answers.
+- A private (Tinfoil) primary never searches (the Search app's engines are not private) and its thread context goes only
+  to its own private model. Incognito, private agents and hidden threads are refused before any read, as above.
+
+Tests: `node --test tests/lookup.node.mjs tests/lookup-research.node.mjs tests/lookup-research-parity.node.mjs`,
+`npx vitest run tests/lookup-privacy.test.ts`.
 
 ## Channel emoji from a model (wizard-ux issue 1605)
 
