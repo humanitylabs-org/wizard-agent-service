@@ -280,13 +280,18 @@ describe('saved Wizards (box-wide switcher list)', () => {
     expect((await put(agent, { forgottenWizards: ['https://a.example', 'https://a.example'] })).status).toBe(400)
   })
   // wizard-ux issue 3118: the phone app's checks reach every device, so the desktop folds a dead Wizard too.
-  it('one check per op lands in wizardReach; an older result changes nothing; bad ones are 400', async () => {
+  it('one check per op lands in wizardReach; results merge in any order; bad ones are 400', async () => {
     const d = home(), phone = await start(d), desktop = await start(d), o = 'https://forum.example.ts.net', t = Date.now() - 60_000
     expect((await (await fetch(desktop)).json()).wizardReach).toEqual({})
     await patch(phone, [{ op: 'set', key: 'wizardReach', item: { origin: o, ok: false, at: t } }, { op: 'set', key: 'wizardReach', item: { origin: o, ok: false, at: t + 1000 } }])
     expect((await (await fetch(desktop)).json()).wizardReach).toEqual({ [o]: { fail: t + 1000, down: t } })
     await patch(phone, [{ op: 'set', key: 'wizardReach', item: { origin: o, ok: true, at: t + 2000 } }, { op: 'set', key: 'wizardReach', item: { origin: o, ok: true, at: t + 1500 } }])
     expect((await (await fetch(await start(d))).json()).wizardReach).toEqual({ [o]: { fail: t + 1000, ok: t + 2000 } })
+    // A late failure from before the last answer leaves it answered (no down); a newer one marks when it went down.
+    await patch(phone, [{ op: 'set', key: 'wizardReach', item: { origin: o, ok: false, at: t + 1500 } }])
+    expect((await (await fetch(desktop)).json()).wizardReach).toEqual({ [o]: { fail: t + 1500, ok: t + 2000 } })
+    await patch(phone, [{ op: 'set', key: 'wizardReach', item: { origin: o, ok: false, at: t + 4000 } }, { op: 'set', key: 'wizardReach', item: { origin: o, ok: false, at: t + 3000 } }])
+    expect((await (await fetch(desktop)).json()).wizardReach).toEqual({ [o]: { fail: t + 4000, ok: t + 2000, down: t + 3000 } })
     for (const item of [{ origin: o, ok: true }, { origin: o + '/', ok: true, at: t }, { origin: o, ok: 'yes', at: t }, { origin: o, ok: true, at: Date.now() + 3_600_000 }, { origin: o, ok: true, at: t, extra: 1 }])
       expect((await patch(phone, [{ op: 'set', key: 'wizardReach', item }])).status).toBe(400)
     expect((await put(phone, { wizardReach: { 'https://a.example/': { ok: 1 } } })).status).toBe(400)

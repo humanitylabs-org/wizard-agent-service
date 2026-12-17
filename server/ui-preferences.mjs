@@ -54,6 +54,15 @@ const stampMs = v => Number.isSafeInteger(v) && v > 0
 const validReachEntry = v => isPlainObject(v) && Object.keys(v).length > 0 && Object.entries(v).every(([k, t]) => ['ok', 'fail', 'down'].includes(k) && stampMs(t))
 const validWizardReach = v => isPlainObject(v) && Object.keys(v).length <= REACH_MAX && Object.entries(v).every(([k, e]) => forgottenOrigin(k) && validReachEntry(e))
 const reachLatest = e => Math.max(e.ok || 0, e.fail || 0)
+// Results merge in any order: ok and fail keep the newest of each, down is the earliest failure known after the last
+// answer (none once it answered after every failure).
+export function mergeReach(cur, { ok, at }) {
+  const e = { ...cur }
+  if (ok) e.ok = Math.max(cur.ok || 0, at); else e.fail = Math.max(cur.fail || 0, at)
+  const last = e.ok || 0, after = [cur.down, ok ? 0 : at, e.fail].filter(t => t > last)
+  if (after.length) e.down = Math.min(...after); else delete e.down
+  return e
+}
 const launcherValidators = {
   nativeLinks: v => Array.isArray(v) && v.length <= 50 && v.every(nativeLink) && new Set(v.map(a => a.id)).size === v.length,
   recents: ids, desktopQuick: ids, autoOpen: ids, hostedThreadApps: ids,
@@ -217,7 +226,7 @@ export function mergeChatOnboarding(stored, next) {
 //   {op:'add', key:'forgottenWizards', item:'https://host[:port]'}  an origin; also drops savedWizards at that origin.
 //     The oldest entry goes when the list holds 200 (wizard-ux issue 3118).
 //   {op:'remove', key:'forgottenWizards', item:<origin>}  the Wizard was added again
-//   {op:'set', key:'wizardReach', item:{origin, ok:<bool>, at:<ms>}}  one check's result; an older one changes nothing
+//   {op:'set', key:'wizardReach', item:{origin, ok:<bool>, at:<ms>}}  one check's result; results merge in any order
 //   {op:'add'|'remove', key:'appFavorites'|'appRecentHidden', item:<app id>}  the phone Apps panel (wizard-ux issue 2047).
 //     add appends when absent; on a full list (100) Favorites stay as they are and Recent removals drop their oldest.
 //   {op:'move', key:'appFavorites', item:<app id>, items:[<app id>…], after?:[<app id>…]}  item goes right before the
@@ -336,13 +345,9 @@ export function applyUiPreferenceOps(prefs, ops) {
     } else if (key === 'wizardReach') {
       if (op !== 'set' || Object.hasOwn(o, 'items') || !isPlainObject(item) || Object.keys(item).length !== 3 || !forgottenOrigin(item.origin)
         || typeof item.ok !== 'boolean' || !stampMs(item.at) || item.at > Date.now() + 60_000) badOps()
-      const all = isPlainObject(next.wizardReach) ? { ...next.wizardReach } : {}, cur = all[item.origin] || {}, e = { ...cur }
-      if (item.at > (item.ok ? cur.ok || 0 : cur.fail || 0)) {
-        if (item.ok) { e.ok = item.at; if (e.ok >= (e.fail || 0)) delete e.down }
-        else { e.fail = item.at; if (!e.down || (e.ok || 0) > (cur.fail || 0)) e.down = item.at }
-        all[item.origin] = e
-        next.wizardReach = Object.fromEntries(Object.entries(all).sort((a, b) => reachLatest(b[1]) - reachLatest(a[1])).slice(0, REACH_MAX))
-      }
+      const all = isPlainObject(next.wizardReach) ? { ...next.wizardReach } : {}
+      all[item.origin] = mergeReach(all[item.origin] || {}, item)
+      next.wizardReach = Object.fromEntries(Object.entries(all).sort((a, b) => reachLatest(b[1]) - reachLatest(a[1])).slice(0, REACH_MAX))
     } else if (WIZARD_KEY.test(key)) {
       if (op !== 'set' || !text(item, 120)) badOps()
       const id = WIZARD_KEY.exec(key)[1]
