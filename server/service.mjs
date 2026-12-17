@@ -8265,7 +8265,16 @@ function buildWizardServer(options, lifetime) {
       }
       const found = await fastModelRoutes(appsJsonPath, { primary, fetchImpl: rawFetchImpl,
         address: options.aiConnectionAddress || (options.appsMcpAddress === 'internal' ? 'internal' : 'local') })
-      return { ...found, routes: found.routes.map((route) => route.private ? { ...route, grant: lookupGrants.key(route.appId) } : route) }
+      // A private route the App Manager has not given a key for would only be refused (issue 987): skip it with its own
+      // code instead of calling it.
+      const routes = []
+      const skipped = [...found.skipped]
+      for (const route of found.routes) {
+        const grant = route.private ? lookupGrants.key(route.appId) : ''
+        if (route.private && !grant) skipped.push({ provider: route.provider, name: route.name, code: 'no_grant' })
+        else routes.push(grant ? { ...route, grant } : route)
+      }
+      return { ...found, routes, skipped }
     }) })
   // Channel emoji from a model (channel-emoji-ask.mjs, wizard-ux issue 1605): the same broker, its own prompt, name only.
   const channelEmoji = createChannelEmoji({ env: options.lookupEnv ?? process.env, fetchImpl: rawFetchImpl })
