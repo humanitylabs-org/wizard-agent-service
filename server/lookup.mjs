@@ -18,6 +18,7 @@
 // falls back to a cloud subscription, and a primary that cannot be read sends nothing (the main agent might be private).
 import { StringDecoder } from 'node:string_decoder'
 import { SYSTEM_RESEARCH, citedSource, researchMessage, searchQuery, searchWeb, threadContext } from './lookup-research.mjs'
+import { LOCAL_MS, SYSTEM_OWN_CONTEXT, keyWord, ownContextMessage, ownSource, ownWebQuery } from './lookup-own-context.mjs'
 import { transientSocketError } from './transient-socket.mjs'
 
 export const LOOKUP_MODEL = 'claude-haiku-4-5'
@@ -97,7 +98,8 @@ export function passageOf({ text, before, after }) {
 /** Validate the model's final text. Throws on anything not a plain 1-2 sentence answer. */
 export function completion(value, term) {
   if (typeof value !== 'string') throw new Error('invalid completion')
-  const text = value.replace(/\s*\[\d+\]/gu, '').trim()
+  // A source marker ([2], or [N1] / [T1] with the own-context switch on, issue 996) is not part of the answer.
+  const text = value.replace(/\s*\[[NT]?\d+\]/gu, '').trim()
   const words = text.split(/\s+/u).length
   if (text.length < 12 || text.length > 700 || words < 3 || words > 70
     || compact(text).toLowerCase() === compact(term).toLowerCase()
@@ -121,8 +123,10 @@ async function inferOnce(fetchImpl, route, input, signal, onDelta = () => {}, re
   // The connection apps' /api/infer streams SSE by default (their contract check defaults `stream` to true), so no
   // flag is sent; a plain JSON answer is read too. Look up always reads the wider thread and any web results
   // (issue 988, on for everyone: lookup-research.mjs).
-  const content = researchMessage(input, passage.slice(0, MAX_PASSAGE), research.context, research.search)
-  const body = { model: route.model, system: SYSTEM_RESEARCH, max_tokens: 1024,
+  // Issue 996 (switch wizard/lookup-own-context): the agent's own notes and earlier chats join the thread and the web.
+  const content = research.own ? ownContextMessage(input, passage.slice(0, MAX_PASSAGE), research.context, research.own, research.search)
+    : researchMessage(input, passage.slice(0, MAX_PASSAGE), research.context, research.search)
+  const body = { model: route.model, system: research.own ? SYSTEM_OWN_CONTEXT : SYSTEM_RESEARCH, max_tokens: 1024,
     messages: [{ role: 'user', content }] }
   const failed = (code) => Object.assign(new Error(code), { code })
   let upstream
@@ -205,8 +209,21 @@ async function inferOnce(fetchImpl, route, input, signal, onDelta = () => {}, re
  * (ai-usage.mjs fastModelRoutes). isPrivate(agentId) / isHiddenSession(session) are server-side gates.
  */
 export function createLookup({ routes = async () => ({ routes: [], skipped: [] }), fetchImpl = fetch, slots = 3, deadlineMs = LOOKUP_DEADLINE_MS, perRouteMs = PER_ROUTE_MS,
-  readThread = async () => [], searchUrl = () => '', threadMs = 1500, searchMs = 4000 } = {}) {
+  readThread = async () => [], searchUrl = () => '', threadMs = 1500, searchMs = 4000,
+  ownContextOn = () => false, readOwnContext = async () => ({ notes: [], threads: [] }), ownMs = LOCAL_MS } = {}) {
   let busy = 0
+  // Issue 996 (owner switch wizard/lookup-own-context, off by default): the thread's agent's own notes and recent chats,
+  // read server-side for the agent and session the request names (already refused when private, incognito or hidden),
+  // bounded in time; any failure reads as nothing found. `skip(id)` refuses an earlier thread the owner must not see here.
+  async function ownOf(input, skip, signal) {
+    const key = keyWord(input.text)
+    if (!key) return { notes: [], threads: [], key }
+    try {
+      const got = await Promise.race([readOwnContext({ agent: input.agent, session: input.session, key, skip, signal }),
+        new Promise((resolve) => { setTimeout(() => resolve(null), ownMs).unref?.() })])
+      return { notes: Array.isArray(got?.notes) ? got.notes : [], threads: Array.isArray(got?.threads) ? got.threads : [], agent: got?.agent || input.agent || '', key }
+    } catch { return { notes: [], threads: [], key } }
+  }
   // Issue 988 (on for everyone): the thread's own history, read server-side for the session the shell
   // names (never trusted from the caller), bounded in time; any failure reads as no thread.
   async function threadOf(input, signal) {
@@ -241,9 +258,22 @@ export function createLookup({ routes = async () => ({ routes: [], skipped: [] }
     const onClose = () => { if (!response.writableEnded) controller.abort() }
     response.on('close', onClose)
     try {
-      const [rawFound, thread] = await Promise.all([
-        Promise.resolve().then(() => routes()).catch(() => ({ routes: [], skipped: [] })),
+      let own = false
+      try { own = ownContextOn() === true } catch { own = false }
+      const routesRead = Promise.resolve().then(() => routes()).catch(() => ({ routes: [], skipped: [] }))
+      // Switch on: the web search starts as soon as the routes are known, alongside the thread and the agent's own reads.
+      const webRead = own ? routesRead.then(async (value) => {
+        const known = value || {}
+        const query = known.privatePrimary !== true && known.primary !== 'unknown' && Array.isArray(known.routes) && known.routes.length ? ownWebQuery(input.text) : ''
+        let at = ''
+        try { at = query ? String(searchUrl() || '') : '' } catch { at = '' }
+        return { query: at ? query : '', results: at ? await searchWeb(fetchImpl, at, query, { signal: controller.signal, timeoutMs: searchMs }) : [] }
+      }) : null
+      const [rawFound, thread, ownFound, ownWeb] = await Promise.all([
+        routesRead,
         threadOf(input, controller.signal),
+        own ? ownOf(input, (id) => isHiddenSession(id), controller.signal) : null,
+        webRead,
       ])
       const found = rawFound || { routes: [], skipped: [] }
       const context = threadContext(thread, input)
@@ -252,11 +282,17 @@ export function createLookup({ routes = async () => ({ routes: [], skipped: [] }
       // that is only a fallback (Tinfoil connected next to a Claude primary) does not stop it: only the term is searched.
       const routesNow = Array.isArray(found.routes) ? found.routes : []
       const searchable = found.privatePrimary !== true && found.primary !== 'unknown' && routesNow.length > 0
-      const query = searchable ? searchQuery(input, context) : ''
-      let url = ''
-      try { url = query ? String(searchUrl() || '') : '' } catch { url = '' }
-      const results = url ? await searchWeb(fetchImpl, url, query, { signal: controller.signal, timeoutMs: searchMs }) : []
-      const study = { context, search: { query: url ? query : '', results } }
+      let study
+      if (ownWeb) {
+        const checked = ['the thread', 'the notes', 'earlier chats', ...(ownWeb.query ? ['a web search'] : [])].join(', ')
+        study = { context, search: ownWeb, own: { ...ownFound, checked } }
+      } else {
+        const query = searchable ? searchQuery(input, context) : ''
+        let url = ''
+        try { url = query ? String(searchUrl() || '') : '' } catch { url = '' }
+        const results = url ? await searchWeb(fetchImpl, url, query, { signal: controller.signal, timeoutMs: searchMs }) : []
+        study = { context, search: { query: url ? query : '', results } }
+      }
       const list = routesNow
       const skipped = Array.isArray(found.skipped) ? found.skipped : []
       const reasons = skipped.filter((row) => !QUIET.has(row.code)).map((row) => why(row.code, row.name))
@@ -286,7 +322,8 @@ export function createLookup({ routes = async () => ({ routes: [], skipped: [] }
           }
           const text = completion(answer.text, input.text)
           // Issue 988: an answer that used a web search carries its one source link.
-          const source = study?.search.query ? citedSource(answer.text, study.search.results) : null
+          const source = study.own ? ownSource(answer.text, { agent: study.own.agent, notes: study.own.notes, threads: study.own.threads, results: study.search.results })
+            : study?.search.query ? citedSource(answer.text, study.search.results) : null
           if (response.destroyed) return true
           begin()
           emit({ type: 'done', text, model: answer.model, provider: route.provider, ...(source ? { source } : {}) })

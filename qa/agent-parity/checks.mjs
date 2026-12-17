@@ -142,6 +142,7 @@ const featureScenes = {
   // check runs main's durable-queue path in a second scene) and without state.db, whose live
   // truth would otherwise hide a stale cached listing.
   'ai-lookup-research': kind => scene(kind),
+  'ai-lookup-own-context': kind => scene(kind, { lookupOwnContext: () => true }),
   'finished-run-leaves-working': kind => scene(kind, { canonicalSessionListing: true, fixtureSessionStatus: true, ...(kind === 'main' ? { runQueueStatePath: '', hermesStatePath: '' } : {}) }) }
 
 export const checks = {

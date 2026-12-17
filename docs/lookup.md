@@ -54,6 +54,28 @@ This is Look up's only behaviour now (`server/lookup-research.mjs`):
 Tests: `node --test tests/lookup.node.mjs tests/lookup-research.node.mjs tests/lookup-research-parity.node.mjs`,
 `npx vitest run tests/lookup-privacy.test.ts`.
 
+## Own context: the agent's notes and earlier chats (issue 996, switch `wizard/lookup-own-context`)
+
+Off by default (reason personal-data, DECISIONS no. 118: notes and older chats go to the owner's model only once he
+turns it on in Try new features). With it on, Look up reads three sources in parallel inside the existing deadline,
+like Kindle X-Ray finding a character's earlier mentions in the book (`server/lookup-own-context.mjs`):
+
+- **The agent's notebook**: the thread's agent's `notes_dir` (else `wiki`), only where the Notes app shows it
+  (`agent-notes-http.mjs` `noteSources`), through the same path gates (`stateList`/`stateText`). The term's key word is
+  matched against file names, titles, headings and text; at most 3 snippets of at most 600 characters, with titles.
+- **The agent's recent chats**: that agent's own `state.db` message index (read only, no shared index), owner-visible
+  root threads of the last 30 days, never the current thread, never one the request may not see; at most 3 snippets
+  with thread title and date.
+- **The web**: the Search app, now for every name-like term, possessive and edge punctuation stripped
+  (`Shaheed's` -> `Shaheed`).
+
+Local reads are bounded to 1.5 s. One fixed prompt (`SYSTEM_OWN_CONTEXT`) asks the fast model to answer from the
+source that defines the term best and end with its marker (`[N1]` note, `[T1]` earlier chat, `[1]` web result).
+`done.source` gains `kind`: `{kind:'note', agent, path, title}`, `{kind:'thread', session, title, date}` or
+`{kind:'web', url, title, host}`; an uncited answer that had notes or chats shows no source. A private (Tinfoil) primary
+keeps everything on its private model and never searches; private agents, incognito and hidden threads are refused
+before any read. Nothing is stored or logged. Switch off: the request is exactly the research request above.
+
 ## Channel emoji from a model (wizard-ux issue 1605)
 
 `POST /wizard/v1/channel-emoji {name, agent?}` rides Wisdom's lookup broker (`WIZARD_LOOKUP_URL` + `WIZARD_LOOKUP_TOKEN`) with its own short system prompt

@@ -128,9 +128,10 @@ import { agentReachOutTools, reachOutNote } from './agent-reach-out.mjs'
 import { ownerRunReturns } from './owner-run-return.mjs'
 import { RETURN_RUN_PREFIX, Scheduler, handleSchedulesApi, importAgentHistorySchedules, isSilentResult, isScheduleInput, projectFollowUps, projectFollowUpsPayload, scheduledRunEvents, scheduledThreadOf } from './scheduler.mjs'
 import { createAgentSocketGateway } from './agent-sockets.mjs'
-import { handleAgentNotesApi } from './agent-notes-http.mjs'
+import { handleAgentNotesApi, noteSources } from './agent-notes-http.mjs'
 import { createLookup } from './lookup.mjs'
 import { historyMessages } from './lookup-research.mjs'
+import { LOOKUP_OWN_CONTEXT_SWITCH, noteSnippets, ownStores, threadSnippets } from './lookup-own-context.mjs'
 import { createChannelEmoji } from './channel-emoji-ask.mjs'
 import { loadAgentSessionRows, projectProfileSessions, decorateThreadAgent, decorateThreadAgentPayload, handleAgentsApi, handleAppBindingApi, isPrivateAgent, mayOpenAgent, proxyToAgent, resolveProxyAgent } from './agents-http.mjs'
 import { placeAgentFiles } from './agent-files.mjs'
@@ -8281,7 +8282,20 @@ function buildWizardServer(options, lifetime) {
     const origin = appApiOrigin(app, options.appsMcpAddress === 'internal' ? 'internal' : 'local')
     return origin ? `${origin}/api/web` : ''
   }
+  // Issue 996 (owner switch wizard/lookup-own-context, off by default, reason personal-data): the thread's own agent's
+  // notebook and recent chats, read from that one agent's home (its notebook only where the Notes app shows it, its own
+  // state.db index), never another agent's.
+  const lookupOwnContextOn = createChannelsSwitch({ id: LOOKUP_OWN_CONTEXT_SWITCH, readLook: () => pages?.read('wizard-look', 'look.json')?.text, ttlMs: options.lookupOwnContextTtlMs ?? 3000 })
+  const lookupOwnContext = async ({ agent, session, key, skip }) => {
+    const stores = ownStores(agents, agent, { mainId: MAIN_AGENT_ID, notebooks: () => (agents ? noteSources(agents) : []) })
+    if (!stores) return { notes: [], threads: [] }
+    await new Promise((resolve) => setImmediate(resolve))
+    const notes = noteSnippets(stores.home, stores.folder, key)
+    const exclude = [session, String(session || '').split(':').slice(1).join(':'), String(session || '').split('/').pop()]
+    return { agent: stores.agent, notes, threads: threadSnippets(stores.db, key, { exclude, skip }) }
+  }
   const aiLookup = createLookup({ fetchImpl: rawFetchImpl, ...(options.lookupLimits || {}),
+    ownContextOn: options.lookupOwnContext || lookupOwnContextOn, readOwnContext: options.lookupOwnContextRead || lookupOwnContext,
     readThread: options.lookupThread || lookupThread,
     searchUrl: options.lookupSearchUrl || lookupSearchUrl,
     routes: options.lookupRoutes || (async () => {
