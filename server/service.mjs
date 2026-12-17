@@ -20,6 +20,7 @@ import { contentDisposition } from './content-disposition.mjs'
 import { createDevices, devicesTool } from './devices.mjs'
 import { ffmpegMedia, sealWav, transcribeTool } from './transcribe.mjs'
 import { createVoiceJobs, postWithoutTransportDeadline, voiceJobCapMs, voiceJobKey } from './voice-jobs.mjs'
+import { CHAT_FIELD, CHAT_TAB_SWITCH, chatRunInstructions, createChatThreads } from './chat-threads.mjs'
 import { applyScreenContext, createScreenContextResolver, screenContextInstructions, SCREEN_NOTE_FIELD, youTubeAudioTranscriber } from './screen-context.mjs'
 import { collapseSpeechRepeats } from './speech-repeats.mjs'
 import { projectOpenAskSession, backgroundHelperStatus, threadBackground, liveWorker, ENDED_WITH_ERROR, replyEpoch } from './open-ask.mjs'
@@ -426,7 +427,11 @@ export function clientViewContext(value) {
 // Issue 889: the Service's own mark on a "catch me up" turn in the durable queue; never reaches Hermes.
 const CATCH_UP_FIELD = 'wizard_catch_up'
 
-function directBody(method, pathname, body, contract, osInstructions = '', noteFor = null, askMax = null, smartOn = null, answersOn = null) {
+// A chat turn's base (issue 1000): who the agent serves, how Wizard shows things and the agent's own style; none of the
+// thread contract (status line, tracker, reply buttons, plan, finish report).
+const chatRunBase = (contract = { join: true }) => `${WIZARD_CLIENT_INTRO} ${WIZARD_CLIENT_FACTS}\n\n${OWN_STYLE_SOURCE}\n\n${contract.join ? '' : `${DETACHED_DELEGATION_FACT}\n\n`}${SUPERVISOR_SPELL}`
+
+function directBody(method, pathname, body, contract, osInstructions = '', noteFor = null, askMax = null, smartOn = null, answersOn = null, chats = null) {
   if (method !== 'POST') return body
   const isSessionCreate = pathname === '/api/sessions'
   const isRunCreate = pathname === '/v1/runs'
@@ -443,7 +448,16 @@ function directBody(method, pathname, body, contract, osInstructions = '', noteF
   if (!isRunCreate) return body
   // The orb's screen context (wizard-ux issue 2301): a note the Service itself resolved before admission, framed as
   // background in the instructions, never in the owner's message; the field itself never reaches Hermes.
-  const { [SCREEN_NOTE_FIELD]: screenNote, [CATCH_UP_FIELD]: _catchUpMark, ...run } = value
+  const { [SCREEN_NOTE_FIELD]: screenNote, [CATCH_UP_FIELD]: _catchUpMark, [CHAT_FIELD]: chatMark, ...run } = value
+  // Issue 1000: a chat thread (marked by the shell's Chat view, remembered for its later turns) gets the chat note only.
+  const sid = typeof value.session_id === 'string' ? value.session_id : ''
+  if (chats && sid && ((chatMark === true && chats.mark(sid)) || chats.has(sid))) {
+    return Buffer.from(JSON.stringify({
+      ...run,
+      instructions: chatRunInstructions(chatRunBase(contract), [typeof osInstructions === 'function' ? osInstructions(sid) : osInstructions, clientViewContext(value.instructions), screenContextInstructions(screenNote)]),
+      ...runContractFields(contract),
+    }))
+  }
   return Buffer.from(JSON.stringify({
     ...run,
     instructions: [withSmartInbox(withAskMax(runInstructions(contract), typeof askMax === 'function' ? askMax() : 140), typeof smartOn === 'function' && smartOn() === true, typeof answersOn === 'function' && answersOn() === true) + (typeof osInstructions === 'function' ? osInstructions(value.session_id) : osInstructions), typeof noteFor === 'function' ? noteFor(value.session_id) : '', clientViewContext(value.instructions), screenContextInstructions(screenNote)].filter(Boolean).join('\n\n'),
@@ -3523,6 +3537,12 @@ function buildWizardServer(options, lifetime) {
   // '1' forces it on, '0' off. Off: the contract and the Sent log behave exactly as before.
   const answersInboxSwitchOn = createChannelsSwitch({ id: ANSWERS_INBOX_SWITCH, readLook: () => pages?.read('wizard-look', 'look.json')?.text, ttlMs: options.smartInboxTtlMs ?? 3000 })
   const answersInboxOn = () => channelPart(options.answersInbox, answersInboxSwitchOn)
+  // Chat threads (issue 1000): the owner's `wizard/chat-tab` switch from the Look file (WIZARD_CHAT_TAB '1' on, '0' off).
+  const chatTabSwitchOn = createChannelsSwitch({ id: CHAT_TAB_SWITCH, readLook: () => pages?.read('wizard-look', 'look.json')?.text, ttlMs: options.smartInboxTtlMs ?? 3000 })
+  const chatThreads = options.chatThreads ?? createChatThreads({
+    path: options.chatThreadsStatePath ? resolve(String(options.chatThreadsStatePath)) : options.threadItemsStatePath ? join(dirname(resolve(String(options.threadItemsStatePath))), 'chat-threads.json') : '',
+    on: () => channelPart(options.chatTab, chatTabSwitchOn),
+  })
   const osInstructions = (sessionId) => {
     if (!bridge || gatewayOnly) return ''
     const apps = bridge.apps()
@@ -3914,6 +3934,7 @@ function buildWizardServer(options, lifetime) {
   const spaceFiling = {
     runNote: (agent, thread) => [spaceFilingNow().runNote(agent), autoTagsOn() ? autoTagger.runNote(agent, thread) : ''].filter(Boolean).join(' '),
     apply: (agent, thread, status, row = null) => {
+      if (chatThreads.has(thread)) return null // issue 1000: a chat thread is in no channel
       const filed = spaceFilingNow().apply(agent, thread, status)
       try { autoTagger.apply(agent, thread, status, row) } catch (error) { console.error(`[auto-tags] ${String(error?.message || error).slice(0, 160)}`) }
       return filed
@@ -4115,6 +4136,7 @@ function buildWizardServer(options, lifetime) {
     },
     agentInboxNoteRun: (agent, thread, run, runId) => inboxNoteRun(agent, thread, run, runId),
     smartInbox: () => smartInboxOn(),
+    chatThreads, // issue 1000: chat threads of routed agents (chat note, no attention)
     answersInbox: () => answersInboxOn(),
     agentStatePath: agent => { const home=routedAgentMedia(agent)?.home; return home ? join(home,'state.db') : '' },
     routedPresentation,
@@ -4279,7 +4301,7 @@ function buildWizardServer(options, lifetime) {
       // Subjects come from status projection, not the raw upstream census. Use
       // the session-list projection with the same scoped transport; omit title/
       // filing hooks here so metadata search itself remains read-only.
-      return projectProfileSessions({ registry }, agent, rows, headers, secrets)
+      return projectProfileSessions({ registry, chatThreads }, agent, rows, headers, secrets)
     },
   })
   const spacesToolsBy = new Map()
@@ -4713,6 +4735,8 @@ function buildWizardServer(options, lifetime) {
   const TRIAGE_POKED_KEEP = 2000
   let triagePokes = 0
   const inboxNoteRun = (agent, sessionId, run, runId = '', finishedAt = 0) => {
+    // Issue 1000: a chat thread's reply files nothing (no agent inbox, Sent note, catch-up record or attention re-rank).
+    if (chatThreads.has(sessionId)) return
     try { if (snoozeWake(agent || MAIN_AGENT_ID, sessionId, run, runId, finishedAt)) attentionTriage?.poke() } catch { /* a snooze stays as it was */ }
     // Attention triage (issue 771): a finished run re-ranks the list (and may interrupt) right away, not on the next tick.
     if (typeof sessionId === 'string' && sessionId && TERMINAL_RUN_STATUSES.has(String(run?.status ?? ''))) {
@@ -5078,8 +5102,15 @@ function buildWizardServer(options, lifetime) {
   }
   // A new thread's first owner turn on the main agent: the orb row it came from (same words, minutes ago) gets its
   // thread, else it is a typed (or untouched voice) row of its own. Never blocks or changes the send.
+  // Issue 1000: is this send a chat turn (marked by the shell's Chat view now, or a thread already remembered as one)?
+  const chatTurn = (sessionId, bodyText) => {
+    if (!chatThreads.on()) return false
+    let marked = false
+    try { marked = JSON.parse(bodyText)?.[CHAT_FIELD] === true } catch { /* not JSON: not a chat mark */ }
+    return marked ? chatThreads.mark(sessionId) : chatThreads.has(sessionId)
+  }
   const sentTurn = (sessionId, bodyText, runKey, voice) => {
-    if (!agentInboxOn()) return
+    if (!agentInboxOn() || chatTurn(sessionId, bodyText)) return
     try {
       let input
       try { input = JSON.parse(bodyText)?.input } catch { return }
@@ -5107,7 +5138,7 @@ function buildWizardServer(options, lifetime) {
   // same reply rules as a capture (a wants-reply phrase, a greeting or a short question), and any question mark. A
   // voice note with no words yet is unclear, so it wants a reply. Never blocks or changes the send.
   const sentReply = (sessionId, bodyText, runKey, voice, runId = '', steer = false) => {
-    if (!agentInboxOn()) return null
+    if (!agentInboxOn() || chatTurn(sessionId, bodyText)) return null
     try {
       let input
       try { input = JSON.parse(bodyText)?.input } catch { return null }
@@ -5599,7 +5630,7 @@ function buildWizardServer(options, lifetime) {
   // A finished run that listed asks: read its real reply row back so the ledger anchors on the message id.
   const itemsInFlight = new Set()
   const noteRunItems = (sessionId, output) => {
-    if (!trackerOn()) return
+    if (!trackerOn() || chatThreads.has(sessionId)) return
     if (typeof sessionId !== 'string' || !sessionId || itemsInFlight.has(sessionId) || typeof output !== 'string') return
     // Offers lapse (issue 898): a reply with no items can still lapse this thread's open offers.
     const lapse = offersOn() && threadItems.openOffers('hermes', sessionId).length > 0 && !!parseStatus(output)
@@ -6236,7 +6267,7 @@ function buildWizardServer(options, lifetime) {
         const value = parseJsonBody(queuedBody)
         if (!isInlineOperatorRequest(value.input)) pendingWorker = await startOperatorWorker(value.session_id, value.input, record.publicRunId)
         queuedBody = operatorBody('POST', '/v1/runs', queuedBody)
-      } else queuedBody = record.dispatchBody ? Buffer.from(record.dispatchBody) : directBody('POST', '/v1/runs', queuedBody, await assertJoinedDelegationCapability(), osInstructions, runTitleNote, askMaxNow, smartInboxOn, answersInboxOn)
+      } else queuedBody = record.dispatchBody ? Buffer.from(record.dispatchBody) : directBody('POST', '/v1/runs', queuedBody, await assertJoinedDelegationCapability(), osInstructions, runTitleNote, askMaxNow, smartInboxOn, answersInboxOn, chatThreads)
       const headers = new Headers({
         'Content-Type': 'application/json',
         'Idempotency-Key': record.idempotencyKey,
@@ -6914,6 +6945,8 @@ function buildWizardServer(options, lifetime) {
     const heavyJobs = ledgerRows()
     for (const key of sessionListCollections(payload)) payload[key] = payload[key].map((session) => {
       if (!session || typeof session.id !== 'string') return session
+      // Issue 1000: a chat thread has no attention (no Ready card, no Inbox) and never files into a channel or subject.
+      if (chatThreads.has(session.id)) return chatThreads.projectRow(session)
       session = ownerDone.project('hermes', session) // Mark done (wizard-ux issue 2166): his done asks leave the row
       // Offers lapse (issue 898): no Needs you on a lapsed offer or an ask he marked done.
       // Issue 983: nor on an open ask the agent was told to settle and a later done reply left out (tracker on).
@@ -7589,7 +7622,7 @@ function buildWizardServer(options, lifetime) {
         ...(locked ? { model: locked.model, provider: locked.provider, require_model_lock: true } : {}) }))
       const prepared = await prepareRunBody(raw, resolveFiles, true, undefined, photoShrink)
       const body = prepared.body
-      const projected = directBody('POST', '/v1/runs', body, contract, osInstructions, runTitleNote, askMaxNow, smartInboxOn, answersInboxOn)
+      const projected = directBody('POST', '/v1/runs', body, contract, osInstructions, runTitleNote, askMaxNow, smartInboxOn, answersInboxOn, chatThreads)
       if (await helperSessionActive(sessionId)) {
         throw Object.assign(new Error('Agent already active'), { status: 409, code: 'helper_session_busy' })
       }
@@ -7921,6 +7954,7 @@ function buildWizardServer(options, lifetime) {
       return { status: 200, payload: await result.json() }
     },
     notify: async (note, agent, session) => {
+      if (chatThreads.has(session)) return // issue 1000: a chat reply sends no phone notification
       // Attention triage (issue 771): while it is on, a main-agent reply note is an interrupt like any other: inside the
       // owner's day and the 2-an-hour budget, else it waits for the hourly batch (the watch is done either way).
       const slot = attentionTriage && (!agent || agent === 'main' || agent === MAIN_AGENT_ID) ? attentionTriage.allowInterrupt({ thread: session || '' }) : null
@@ -10999,7 +11033,7 @@ function buildWizardServer(options, lifetime) {
             }))
           }
         }
-        if (body) body = operator ? operatorBody(request.method ?? '', upstreamPath, body) : directBody(request.method ?? '', upstreamPath, body, admissionContract, osInstructions, runTitleNote, askMaxNow, smartInboxOn, answersInboxOn)
+        if (body) body = operator ? operatorBody(request.method ?? '', upstreamPath, body) : directBody(request.method ?? '', upstreamPath, body, admissionContract, osInstructions, runTitleNote, askMaxNow, smartInboxOn, answersInboxOn, chatThreads)
         const headers = new Headers()
         headers.set('Authorization', `Bearer ${hermesKey}`)
         if (hasBody) headers.set('Content-Type', 'application/json')

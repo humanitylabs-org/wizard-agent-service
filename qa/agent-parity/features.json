@@ -254,6 +254,23 @@
       "policy_exemptions": []
     },
     {
+      "id": "chat-threads",
+      "description": "Chat threads (issue 1000, the Service half of wizard-ux issue 3113, owner switch wizard/chat-tab, off by default): a run the shell's Chat view marks wizard_chat reaches every kind's Hermes with the short chat note and none of the thread contract (status line, tracker, reply buttons, finish report); the field is never forwarded; later turns in that thread stay chat; its list row says chat and carries no attention, and its replies file nothing in Sent, the agent inbox, channels or phone notifications. Switch off or no mark: unchanged.",
+      "layer": "server",
+      "fixture": "chat-threads",
+      "how_to_test": "Through each runtime's actual Service HTTP route (main, host-profile /p/<profile>, container TCP, restricted Unix ingress) with chatTab on: admit a run marked wizard_chat and require the upstream body to carry the chat note, no WIZARD_STATUS_V1 and no wizard_chat field; admit an unmarked later turn in the same thread and require the chat note again; admit a normal thread and require its contract unchanged; give the chat thread a reply with a needs_you status line and require its list row to carry chat and no attention. tests/chat-threads.test.ts and tests/chat-threads-flow.test.ts cover the store, the switch off, byte-for-byte non-chat runs, Sent and the agent inbox. Synthetic HTTP fixture evidence, not live/provider/browser proof.",
+      "source_refs": [
+        "server/chat-threads.mjs",
+        "server/service.mjs",
+        "server/agents-http.mjs"
+      ],
+      "reference_tests": [
+        "tests/chat-threads.test.ts",
+        "qa/agent-parity/server-checks.mjs"
+      ],
+      "policy_exemptions": []
+    },
+    {
       "id": "owner-screenshot-turns",
       "description": "The owner's own message with an inline screenshot stays visible when Hermes stores it as its words plus \"[screenshot]\" and stamps it internal_notification: each kind matches the queued multipart turn by its screenshot-marked text (behind WIZARD_OWNER_SCREENSHOT_TURNS=1, off by default; routed kinds also need WIZARD_ROUTED_OWNER_TURNS=1).",
       "layer": "server",
