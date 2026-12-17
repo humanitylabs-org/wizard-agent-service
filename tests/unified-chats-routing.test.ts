@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createWizardServer, listen } from '../server/service.mjs'
-import { agentForModel, hermesConfigYaml, TINFOIL, TINFOIL_NO_REASONING } from '../server/agents.mjs'
+import { agentForModel, hermesConfigYaml, TINFOIL, tinfoilNoReasoning } from '../server/agents.mjs'
 
 const servers: Server[] = []
 afterEach(async () => { for (const s of servers.splice(0)) { s.closeAllConnections?.(); await new Promise((r) => s.close(() => r(undefined))) } })
@@ -160,10 +160,14 @@ describe('unified Chats: the picker routes a new chat to the agent owning the mo
     expect(withDs).toContain('model_overrides:\n  custom:\n    "deepseek-v4-1-flash":\n      supports_reasoning: false\n')
     const glmOnly = hermesConfigYaml({ ...base, model: { provider: 'tinfoil', model: 'glm-5-3', allowed_models: ['glm-5-3'], fallback: false } })
     expect(glmOnly).not.toContain('model_overrides')
-    expect([...TINFOIL_NO_REASONING]).toEqual(['deepseek-v4-1-flash', 'deepseek-v4-1-flash-1214'])
+    expect(['deepseek-v4-1-flash', 'deepseek-v4-1-flash-1214', 'deepseek-v4-1-flash-0301', 'kimi-k3', 'kimi-k3-1-pro', 'kimi-k3.1'].every(tinfoilNoReasoning)).toBe(true)
+    expect(['glm-5-3', 'kimi-k2-6', 'gpt-oss-120b', 'deepseek-v4-1-flash-x'].some(tinfoilNoReasoning)).toBe(false)
     expect(TINFOIL.models.map((m) => m.id)).toEqual(['glm-5-3', 'deepseek-v4-1-flash', 'deepseek-v4-1-flash-1214'])
     // wizard-tinfoil#54: the 1214 snapshot the Tinfoil app hands over gets the same patch.
     const snap = hermesConfigYaml({ ...base, model: { provider: 'tinfoil', model: 'glm-5-3', allowed_models: ['glm-5-3', 'deepseek-v4-1-flash-1214'], fallback: false } })
     expect(snap).toContain('model_overrides:\n  custom:\n    "deepseek-v4-1-flash-1214":\n      supports_reasoning: false\n')
+    // Issue 985: Kimi K3 takes only low/high/max, so Hermes leaves its own "medium" off; Kimi keeps its default (high).
+    const kimi = hermesConfigYaml({ ...base, model: { provider: 'tinfoil', model: 'glm-5-3', allowed_models: ['glm-5-3', 'kimi-k3-1-pro'], fallback: false } })
+    expect(kimi).toContain('model_overrides:\n  custom:\n    "kimi-k3-1-pro":\n      supports_reasoning: false\n')
   })
 })
