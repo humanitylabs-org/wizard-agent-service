@@ -7,7 +7,7 @@ bypass that check. The API serves no secrets and sends `Cache-Control: no-store`
 The response is a flat JSON object:
 
 ```json
-{"archiveAfterDays":7,"compact":false,"chatLayout":"day","readyOrder":"newest","subjectOrder":[],"pinnedChats":[],"unpinnedChats":[],"spaces":[],"savedWizards":[],"forgottenWizards":[]}
+{"archiveAfterDays":7,"compact":false,"chatLayout":"day","readyOrder":"newest","subjectOrder":[],"pinnedChats":[],"unpinnedChats":[],"spaces":[],"savedWizards":[],"forgottenWizards":[],"wizardReach":{}}
 ```
 
 PUT accepts a **partial** object and merges only the specified fields. Unknown fields,
@@ -56,6 +56,10 @@ arrays at the root, wrong types and invalid values are rejected (400). Send
   remembered them (`savedWizards`, the `devices.json` managed entries, a device's own list, the Android app's
   list), and the Android app forgets them too. The owner's agent removes a dead Wizard from all his devices with
   `{"op":"add","key":"forgottenWizards","item":"<origin>"}`. Default: empty.
+- `wizardReach`: whether each of the owner's other Wizards answered when a device last checked it (wizard-ux issue
+  3118; the Android app checks them, a browser page can't), so every device's switcher folds a dead one under
+  "Not reachable". `{<origin>: {ok?, fail?, down?}}`: when it last answered, last failed, and first failed since it last
+  answered (ms since 1970). At most 200 origins (the oldest goes). Default: `{}`.
 
 ## Item operations (PATCH)
 
@@ -77,6 +81,8 @@ synchronous read/merge/atomic rename as PUT and answers with the full preference
   `{"op":"set","key":"savedWizards/<id>/name","item":"<name>"}`: no-op when the entry no longer exists.
 - `{"op":"add"|"remove","key":"forgottenWizards","item":"<origin>"}`: add appends when absent (the oldest goes
   at 200) and also removes any `savedWizards` entry at that origin; remove is for a Wizard added again.
+- `{"op":"set","key":"wizardReach","item":{"origin":"<origin>","ok":true|false,"at":<ms>}}`: one check's result;
+  results merge in any order (newest ok and fail, `down` = earliest failure after the last answer); `at` may not be in the future.
 - `{"op":"add"|"remove","key":"appFavorites"|"appRecentHidden","item":"<app id>"}` (the phone Apps panel,
   wizard-ux issue 2047): add appends when absent; on a full list (100) Favorites stay as they are and
   Recent removals drop their oldest.
