@@ -17,6 +17,7 @@
 // with 403 before any route is read. A private (Tinfoil) primary uses only its own app's fast private model and never
 // falls back to a cloud subscription, and a primary that cannot be read sends nothing (the main agent might be private).
 import { StringDecoder } from 'node:string_decoder'
+import { SYSTEM_RESEARCH, citedSource, researchMessage, searchQuery, searchWeb, threadContext } from './lookup-research.mjs'
 
 export const LOOKUP_MODEL = 'claude-haiku-4-5'
 export const LOOKUP_DEADLINE_MS = 30_000
@@ -112,14 +113,17 @@ const errorCode = (value) => {
 }
 
 /** Ask one connection app's `/api/infer` once: returns {text, model} or throws {code}. */
-async function inferOnce(fetchImpl, route, input, signal, onDelta = () => {}) {
+async function inferOnce(fetchImpl, route, input, signal, onDelta = () => {}, research = null) {
   const passage = passageOf(input)
   // The selection goes whole (up to MAX_TERM_CHARS); only the thread label is trimmed.
   const ask = `Explain the selected text as used in this passage, compactly.${input.frame ? ` The passage is a chat message in the thread ${JSON.stringify(input.frame)}.` : ''}\n\nSelected text:\n${input.text}`
   // The connection apps' /api/infer streams SSE by default (their contract check defaults `stream` to true), so no flag
-  // is sent; a plain JSON answer is read too.
-  const body = { model: route.model, system: SYSTEM, max_tokens: 1024,
-    messages: [{ role: 'user', content: `${ask}\n\nPassage:\n${passage.slice(0, MAX_PASSAGE)}` }] }
+  // is sent; a plain JSON answer is read too. With the research switch on (issue 988) the model reads the wider thread
+  // and any web results instead (lookup-research.mjs).
+  const content = research ? researchMessage(input, passage.slice(0, MAX_PASSAGE), research.context, research.search)
+    : `${ask}\n\nPassage:\n${passage.slice(0, MAX_PASSAGE)}`
+  const body = { model: route.model, system: research ? SYSTEM_RESEARCH : SYSTEM, max_tokens: 1024,
+    messages: [{ role: 'user', content }] }
   const failed = (code) => Object.assign(new Error(code), { code })
   let upstream
   try {
@@ -197,8 +201,18 @@ async function inferOnce(fetchImpl, route, input, signal, onDelta = () => {}) {
  * routes(): {routes: [{provider, name, url, model}], skipped: [{provider, name, code}], primary} read fresh per request
  * (ai-usage.mjs fastModelRoutes). isPrivate(agentId) / isHiddenSession(session) are server-side gates.
  */
-export function createLookup({ routes = async () => ({ routes: [], skipped: [] }), fetchImpl = fetch, slots = 3, deadlineMs = LOOKUP_DEADLINE_MS, perRouteMs = PER_ROUTE_MS } = {}) {
+export function createLookup({ routes = async () => ({ routes: [], skipped: [] }), fetchImpl = fetch, slots = 3, deadlineMs = LOOKUP_DEADLINE_MS, perRouteMs = PER_ROUTE_MS,
+  research = () => false, readThread = async () => [], searchUrl = () => '', threadMs = 1500, searchMs = 4000 } = {}) {
   let busy = 0
+  // Issue 988 (switch wizard/lookup-research): the thread's own history, read server-side for the session the shell
+  // names (never trusted from the caller), bounded in time; any failure reads as no thread.
+  async function threadOf(input, signal) {
+    if (!input.session) return []
+    try {
+      return await Promise.race([readThread({ agent: input.agent, session: input.session, signal }),
+        new Promise((resolve) => { setTimeout(() => resolve([]), threadMs).unref?.() })]) || []
+    } catch { return [] }
+  }
 
   async function handle(request, response, { sendJson, readBody, isPrivate = () => false, isHiddenSession = () => false }) {
     if (request.method !== 'POST') { sendJson(response, 405, { error: 'method_not_allowed' }, { Allow: 'POST' }); return true }
@@ -224,8 +238,25 @@ export function createLookup({ routes = async () => ({ routes: [], skipped: [] }
     const onClose = () => { if (!response.writableEnded) controller.abort() }
     response.on('close', onClose)
     try {
+      let deep = false
+      try { deep = research() === true } catch { deep = false }
       let found
-      try { found = await routes() } catch { found = { routes: [], skipped: [] } }
+      let thread = []
+      ;[found, thread] = await Promise.all([
+        Promise.resolve().then(() => routes()).catch(() => ({ routes: [], skipped: [] })),
+        deep ? threadOf(input, controller.signal) : [],
+      ])
+      found = found || { routes: [], skipped: [] }
+      let study = null
+      if (deep) {
+        const context = threadContext(thread, input)
+        // A private primary keeps its private route: the Search app's engines are not private, so no search then.
+        const query = found.privatePrimary === true ? '' : searchQuery(input, context)
+        let url = ''
+        try { url = query ? String(searchUrl() || '') : '' } catch { url = '' }
+        const results = url ? await searchWeb(fetchImpl, url, query, { signal: controller.signal, timeoutMs: searchMs }) : []
+        study = { context, search: { query: url ? query : '', results } }
+      }
       const list = Array.isArray(found?.routes) ? found.routes : []
       const reasons = (Array.isArray(found?.skipped) ? found.skipped : []).map((row) => why(row.code, row.name))
       let started = false
@@ -244,11 +275,13 @@ export function createLookup({ routes = async () => ({ routes: [], skipped: [] }
         let shown = false
         try {
           // Deltas go out as they arrive (provisional); only the validated done is the answer.
-          const answer = await inferOnce(fetchImpl, route, input, step.signal, (text) => { begin(); shown = true; emit({ type: 'delta', text }) })
+          const answer = await inferOnce(fetchImpl, route, input, step.signal, (text) => { begin(); shown = true; emit({ type: 'delta', text }) }, study)
           const text = completion(answer.text, input.text)
+          // Issue 988: an answer that used a web search carries its one source link.
+          const source = study?.search.query ? citedSource(answer.text, study.search.results) : null
           if (response.destroyed) return true
           begin()
-          emit({ type: 'done', text, model: answer.model, provider: route.provider })
+          emit({ type: 'done', text, model: answer.model, provider: route.provider, ...(source ? { source } : {}) })
           response.end()
           return true
         } catch (error) {
