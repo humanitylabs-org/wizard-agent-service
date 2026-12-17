@@ -475,3 +475,15 @@ describe('offers stay with offers lapse (issue 983 / 898)', () => {
     expect(store.list('hermes', 't')[0].state).toBe('needs_you')
   })
 })
+describe('only the asks a run is shown are settled (issue 983, Codex)', () => {
+  it('names and stamps at most 16 open asks, newest first; the rest are never settled', () => {
+    const clock = { t: 9_000_000 }, store: any = new ThreadItemStore('', { now: () => clock.t })
+    for (let i = 0; i < 20; i++) store.ingest('hermes', 't', { items: [{ id: `ask-${i}`, title: `Ask ${i}`, state: 'needs_you' }], at: 1_000 + i })
+    const note = store.runNote('hermes', 't', { tell: true })
+    expect(store.toldOpen('hermes', 't')).toBe(16)
+    expect(note).toContain('"id":"ask-19"')
+    expect(note.slice(note.indexOf('Open needs_you asks'))).not.toContain('"id":"ask-3"')
+    expect(store.settleUnlisted('hermes', 't', { at: 10_000, status: { state: 'done', ask: 'Done' } })).toBe(16)
+    expect(store.list('hermes', 't').filter((i: any) => i.state === 'needs_you').map((i: any) => i.id).sort()).toEqual(['ask-0', 'ask-1', 'ask-2', 'ask-3'])
+  })
+})

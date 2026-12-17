@@ -324,11 +324,13 @@ export class ThreadItemStore {
     // Offers (issue 898) keep their own lifecycle: they lapse, they are never settled here.
     const open = Object.values(record?.items || {}).filter(item => item.state === 'needs_you' && item.origin !== 'offer')
     if (!open.length) return note
+    // Only the asks this note names are stamped, so an ask the run was never shown is never settled.
+    const named = open.sort((x, y) => (y.updated_at || 0) - (x.updated_at || 0)).slice(0, MAX_ITEMS_PER_REPLY)
     const at = this.now()
     let stamped = false
-    for (const item of open) if (!item.told_at) { item.told_at = at; stamped = true }
+    for (const item of named) if (!item.told_at) { item.told_at = at; stamped = true }
     if (stamped) this.#save()
-    const ids = open.slice(0, MAX_ITEMS_PER_REPLY).map(({ id, title }) => ({ id, title }))
+    const ids = named.map(({ id, title }) => ({ id, title }))
     return `${note}\n${RECONCILE_NOTE} ${JSON.stringify(ids)}`
   }
 

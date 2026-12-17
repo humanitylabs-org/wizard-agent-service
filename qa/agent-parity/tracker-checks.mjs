@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { post, scene } from './fixture.mjs'
-import { ITEMS_INSTRUCTIONS } from '../../server/thread-items.mjs'
+import { ITEMS_INSTRUCTIONS, RECONCILE_NOTE } from '../../server/thread-items.mjs'
 
 // Thread tracker (owner tweak, off by default), proved on every runtime kind: the reply's asks reach the
 // ledger, the reply row never shows them, a quote reply tells the agent what it answers, and with the tweak
@@ -37,6 +37,7 @@ const otherAgentScopedOut = async s => {
   const sent = await s.request('/v1/runs', post({ session_id: 'wizard_parity', input: 'hello' })); assert.equal(sent.status, 202)
   assert.ok(!sentInstructions(s).includes('Thread tracker'), `${s.kind}: no tracker instructions reach another agent`)
   assert.ok(!sentInstructions(s).includes(ITEMS_INSTRUCTIONS), `${s.kind}: no items contract reaches another agent`)
+  assert.ok(!sentInstructions(s).includes(RECONCILE_NOTE), `${s.kind}: no open-ask settling note reaches another agent (issue 983)`)
   assert.equal((await s.request('/api/sessions', post({ id: 'wizard_quote', source: 'wizard-mobile', hidden: true }))).status, 201)
   const quoted = await s.request('/v1/runs', post({ session_id: 'wizard_quote', input: quote('a1') })); assert.equal(quoted.status, 202)
   assert.ok(sentInput(s).includes('WIZARD_REPLY_TO_V1') && !sentInput(s).includes('Replying to an earlier message'), `${s.kind}: a quote reaches another agent exactly as sent (tweak-off behaviour)`)
@@ -93,6 +94,15 @@ export const trackerChecks = {
       assert.ok(instructions.includes(rule), `${s.kind}: missing mandatory rule: ${rule}`)
     }
     assert.ok(!instructions.includes('Optionally add'), 'listing asks is mandatory')
+    // Issue 983: the run is told which open needs_you asks its reply must settle; a later done reply that leaves one
+    // out (and lists no needs_you) closes it, done and seen, so the thread no longer reads Needs you.
+    assert.ok(instructions.includes(RECONCILE_NOTE) && instructions.includes('{"id":"logo","title":"Pick a logo"}'), `${s.kind}: the run names the open ask to settle`)
+    assert.ok(!instructions.slice(instructions.indexOf(RECONCILE_NOTE)).includes('"id":"copy"'), `${s.kind}: a running ask is not one to settle`)
+    s.sessions.get('wizard_parity').messages.push({ id: 'a2', role: 'assistant', content: `All set. Nothing needed from you.\n[WIZARD_STATUS_V1]{"state":"done","ask":"All set"}[/WIZARD_STATUS_V1]`, timestamp: Date.now() / 1000 + 5 })
+    await read(s)
+    const settled = (await items(s)).items.find(i => i.id === 'logo')
+    assert.equal(settled.state, 'done', `${s.kind}: the done reply settled the ask it left out`)
+    assert.equal(settled.seen, true, `${s.kind}: a settled ask needs no acknowledgement`)
     assert.match(sentInput(s), /Replying to an earlier message about “Pick a logo”: \\"Which logo\?\\"/)
     // A run that finishes while its thread is closed still lists its asks (no history read opens the thread)
     const other = await s.request('/api/sessions', post({ id: 'wizard_done', source: 'wizard-mobile', hidden: true })); assert.equal(other.status, 201)
@@ -132,6 +142,7 @@ export const trackerChecks = {
         const plain = await off.request('/v1/runs', post({ session_id: 'wizard_parity', input: quote('a1') })); assert.equal(plain.status, 202)
         assert.ok(!sentInstructions(off).includes('Thread tracker'), 'off or absent: no tracker instructions reach the runtime')
         assert.ok(!sentInstructions(off).includes('"items"'), 'off or absent: no items contract reaches the runtime')
+        assert.ok(!sentInstructions(off).includes(RECONCILE_NOTE), 'off or absent: no open-ask settling note (issue 983)')
         assert.ok(!sentInput(off).includes('Replying to an earlier message'), 'off: the quote reaches the agent exactly as the owner sent it')
       } finally { await off.close() }
     }
