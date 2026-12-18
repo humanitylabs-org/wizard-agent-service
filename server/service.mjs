@@ -3268,7 +3268,7 @@ export function createWizardServer(options = {}) {
   const dirs = paths.map(path => dirname(resolve(String(path))))
   if (home) dirs.push(resolve(home))
   if (options.agents !== false && (options.agentsDir || home)) dirs.push(resolve(options.agentsDir || join(home, 'agents')))
-  const release = acquireServiceLeases(dirs, { shared: true })
+  const release = acquireServiceLeases(dirs, { shared: true, waitMs: options.serviceLeaseWaitMs })
   const lifetime = serviceLifetime(release)
   try {
     const server = buildWizardServer(options, lifetime)
@@ -8128,7 +8128,7 @@ function buildWizardServer(options, lifetime) {
   if (uploadStatePath && uploadTarget('files')) {
     let releaseUploadLease
     try {
-      releaseUploadLease = acquireServiceLeases([dirname(uploadStatePath)], { shared: true })
+      releaseUploadLease = acquireServiceLeases([dirname(uploadStatePath)], { shared: true, waitMs: options.serviceLeaseWaitMs })
       mkdirSync(uploadStagingDir, { recursive: true, mode: 0o700 })
       uploads = createUploadStore({
         statePath: uploadStatePath,
