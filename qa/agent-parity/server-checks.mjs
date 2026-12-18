@@ -5153,6 +5153,80 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
       assert.deepEqual(replies, [], `${s.kind}: routed history unchanged`)
     }
   },
+  // Issue 1004: Hermes completed a turn with only its "⚠️ No reply: …" notice and wrote nothing to history. Every kind
+  // (main and routed alike) shows and flags it: list row and detail failed with the notice in plain words, Retry and a
+  // picked model resend the saved message, the run stays completed; a refusal notice is the #942 refusal; a real reply
+  // is not flagged.
+  'no-reply-notice-shown': async s => {
+    const row = s.sessions.get('wizard_parity'); row.hidden = false
+    const finish = async (receipt, fields) => {
+      Object.assign([...s.runs.values()].at(-1), { status: 'completed', updated_at: Date.now() / 1000, ...fields })
+      let status = ''
+      for (let n = 0; n < 40 && status !== 'completed'; n++) {
+        status = (await (await s.request(`/v1/runs/${receipt.run_id}`)).json()).status
+        if (status !== 'completed') await new Promise(resolve => setTimeout(resolve, 25))
+      }
+      assert.equal(status, 'completed', `${s.kind}: run completed and stays completed`)
+    }
+    const read = async () => ({
+      listed: (await (await s.request('/api/sessions')).json()).data.find(x => x.id === 'wizard_parity'),
+      detail: await (await s.request('/api/sessions/wizard_parity?view=detail')).json().then(d => d.session || d),
+      history: (await (await s.request('/api/sessions/wizard_parity/messages?view=wizard&order=latest&limit=50')).json()).data,
+    })
+    const receipt = await admit(s, { input: 'Synthetic philosophy question' })
+    await finish(receipt, { output: "⚠️ No reply: claude-fable-5-1 didn't produce a reply this time, even after retries. Send `continue` to try again, or switch models with /model.",
+      turn_exit_reason: 'empty_response_exhausted', usage: { input_tokens: 20, output_tokens: 0, total_tokens: 20 } })
+    row.messages = [{ role: 'user', content: 'Synthetic philosophy question', timestamp: Date.now() / 1000 }]
+    const { listed, detail, history } = await read()
+    const line = /^No reply: claude-fable-5-1 didn't produce a reply this time, even after retries\. Your message is saved: tap Retry, or choose another model\.$/u
+    assert.equal(listed?.status, 'failed', `${s.kind}: list row flagged`)
+    assert.match(listed?.wizard_safe_error || '', line, `${s.kind}: list row says the notice plainly`)
+    assert.ok(!/produced but not saved/u.test(listed?.wizard_safe_error || ''), `${s.kind}: never the lost-reply wording`)
+    assert.equal(listed?.wizard_transcript_missing, undefined, `${s.kind}: not a lost reply`)
+    assert.ok(listed?.latest_message?.role !== 'assistant', `${s.kind}: the notice is never the reply preview`)
+    assert.equal(detail?.status, 'failed', `${s.kind}: detail agrees`)
+    assert.match(detail?.wizard_safe_error || '', line, `${s.kind}: detail carries the line`)
+    assert.equal(detail?.wizard_retry_run_id, receipt.run_id, `${s.kind}: Retry offered`)
+    assert.ok(!history.some(m => m.role === 'assistant'), `${s.kind}: no notice saved as a reply`)
+    // Choose another model: the same saved message on the picked model.
+    const before = s.seen.length
+    const retried = await s.request('/v1/runs', post({ session_id: 'wizard_parity', input: 'x', wizard_retry_run_id: receipt.run_id, model: 'fixture-other', provider: 'anthropic' }))
+    assert.equal(retried.status, 202, `${s.kind}: Choose another model resends`)
+    const retry = await retried.json()
+    let sentRun
+    for (let n = 0; n < 200 && !sentRun; n++) {
+      sentRun = s.seen.slice(before).find(r => r.method === 'POST' && JSON.stringify(r.body ?? '').includes('Synthetic philosophy question'))
+      if (!sentRun) { await s.request(`/v1/runs/${retry.run_id}`); await new Promise(r => setTimeout(r, 25)) }
+    }
+    assert.ok(sentRun, `${s.kind}: the saved message is resent`)
+    assert.equal(sentRun.body?.model, 'fixture-other', `${s.kind}: on the picked model`)
+    // A safety refusal notice (its own thread): the #942 refusal line, another model first.
+    const other = 'wizard_parity_1004_refusal'
+    await s.request('/api/sessions', post({ id: other, source: 'wizard-mobile' }))
+    Object.assign(s.sessions.get(other), { hidden: false, title: 'Synthetic refusal' })
+    const refused = await s.request('/v1/runs', post({ session_id: other, input: 'Synthetic flagged question' }))
+    assert.equal(refused.status, 202, `${s.kind}: refusal turn admitted`)
+    await finish(await refused.json(), { output: "⚠️ Claude's safety filter refused this request, so the model didn't answer.\n\nProvider said: Output blocked by content filtering policy", runtime: { provider: 'anthropic', model: 'fixture-model' } })
+    s.sessions.get(other).messages = [{ role: 'user', content: 'Synthetic flagged question', timestamp: Date.now() / 1000 }]
+    const refusedRow = (await (await s.request('/api/sessions')).json()).data.find(x => x.id === other)
+    const refusedDetail = await (await s.request(`/api/sessions/${other}?view=detail`)).json().then(d => d.session || d)
+    assert.equal(refusedRow?.status, 'failed', `${s.kind}: refusal flagged`)
+    assert.equal(refusedRow?.wizard_last_run_error?.code, 'provider_refusal', `${s.kind}: refusal reason`)
+    assert.match(refusedRow?.wizard_safe_error || '', /safety filter blocked this message.*choose another model/u, `${s.kind}: #942 refusal line`)
+    assert.equal(refusedDetail?.wizard_last_run_error?.code, 'provider_refusal', `${s.kind}: detail agrees on the refusal`)
+    // Negative control: a completed run whose reply is in history is not flagged.
+    const plainId = 'wizard_parity_1004_plain'
+    await s.request('/api/sessions', post({ id: plainId, source: 'wizard-mobile' }))
+    Object.assign(s.sessions.get(plainId), { hidden: false, title: 'Synthetic plain' })
+    const plain = await s.request('/v1/runs', post({ session_id: plainId, input: 'Synthetic follow-up' }))
+    assert.equal(plain.status, 202, `${s.kind}: plain turn admitted`)
+    await finish(await plain.json(), { output: 'Synthetic real answer', usage: { input_tokens: 20, output_tokens: 5, total_tokens: 25 } })
+    s.sessions.get(plainId).messages = [{ role: 'user', content: 'Synthetic follow-up', timestamp: Date.now() / 1000 },
+      { role: 'assistant', content: 'Synthetic real answer', timestamp: Date.now() / 1000 + 1 }]
+    const plainRow = (await (await s.request('/api/sessions')).json()).data.find(x => x.id === plainId)
+    assert.notEqual(plainRow?.status, 'failed', `${s.kind}: a real reply is not flagged`)
+    assert.equal(plainRow?.wizard_safe_error, undefined, `${s.kind}: no line on a real reply`)
+  },
   // Issue 891: one transient Hermes 503 on the chat listing no longer empties "catch me up" on main: the listing is
   // retried once (0.5 s later) and the one listing serves both the chat read and the Sent read, so the note lists the
   // answered chat with no "could not be read" line. Routed agents never run the catch-up, under the same 503 too.

@@ -4080,6 +4080,24 @@
       "policy_exemptions": []
     },
     {
+      "id": "no-reply-notice-shown",
+      "description": "No-reply turn shown and flagged (issue 1004, on for everyone): when a run ends completed but its output is only Hermes' no-reply notice ('⚠️ No reply: … didn't produce a reply …', or empty with turn_exit_reason empty_response_exhausted / all_retries_exhausted_no_response) or a '⚠️ … safety filter refused …' copy, main and every routed agent (host-profile, container, restricted) read it as a failed turn: the list row and the open thread's detail say status failed with wizard_safe_error 'No reply: <Hermes' words without its continue and /model hints>. Your message is saved: tap Retry, or choose another model.' (never the #882 'produced but not saved' wording, never the notice as the reply preview or a saved reply), the detail carries wizard_retry_run_id, and Retry or a picked model resends the saved message. A refusal notice carries wizard_last_run_error provider_refusal and the #942 refusal line. The stored run stays completed, so nothing re-runs it on its own; a completed run with a real reply is not flagged.",
+      "layer": "server",
+      "how_to_test": "Through each runtime's actual Service HTTP routes: admit a turn, complete the upstream run with the no-reply notice and turn_exit_reason empty_response_exhausted, leave only the owner's message in the thread history, then read the list, the detail read and the view=wizard history: all four kinds show failed with the plain no-reply line and Retry, and no assistant row. Retry with a picked model resends the saved message on that model; completing it with a safety-refusal notice shows provider_refusal and the #942 line; a later completed run with its reply in history is not flagged. tests/no-reply-notice.test.ts covers the reader and the run queue (projection, savedRetry, no #882 saved reply, stored row still completed).",
+      "source_refs": [
+        "server/run-error.mjs",
+        "server/run-queue.mjs",
+        "server/agents-http.mjs",
+        "server/routed-run-queue.mjs"
+      ],
+      "reference_tests": [
+        "tests/no-reply-notice.test.ts",
+        "qa/agent-parity/server-checks.mjs"
+      ],
+      "fixture": "no-reply-notice-shown",
+      "policy_exemptions": []
+    },
+    {
       "id": "owner-follow-up-clock",
       "description": "Issue 890: Hermes 0.22.7 stores the owner's follow-up messages (every /v1/runs admission) as internal_notification with display_metadata.submission_id. On main the Chats list's request clock (wizard_last_user_at, wizard_assigned_at) and request preview follow the owner's newest such message; a gateway wake with the same kind and no submission_id stays machinery. Main only: routed kinds list their stock Hermes rows, unchanged.",
       "layer": "server",

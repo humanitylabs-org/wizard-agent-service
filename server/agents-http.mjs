@@ -19,7 +19,7 @@ import { listPayload } from './session-list-view.mjs'
 import { firstPostOfHistory, readHermesFirstPosts, readHermesFirstPostsAsync } from './first-post.mjs'
 import { fullRetryInput, ownerRetryRows, searchMessageText } from './session-detail.mjs'
 import { createListWindows, selectWindow } from './session-list-window.mjs'
-import { classifyRunError, failureReasonOf, refusalCopy, unnamedFailureCopy, wordlessFailureCopy } from './run-error.mjs'
+import { classifyRunError, failureReasonOf, noReplyFailure, refusalCopy, unnamedFailureCopy, wordlessFailureCopy } from './run-error.mjs'
 import { markHeldFirstSends } from './held-first-send.mjs'
 import { etagMatches } from './history-memo.mjs'
 const listWindows = new WeakMap()
@@ -211,7 +211,11 @@ export async function projectProfileSessions(ctx, agent, rows, headers, secrets)
       result[index] = row
       try {
         const ref = ctx.registry.latestThreadRun?.(agent.id, row.id)
-        const run = ref ? await readProfileRun(ctx, agent, row.id, ref, headers, secrets) : null
+        const read = ref ? await readProfileRun(ctx, agent, row.id, ref, headers, secrets) : null
+        // Issue 1004: a turn Hermes completed with only its no-reply notice is a failed turn here too (same line and
+        // Retry as main); its notice is never the thread's reply. The run itself stays completed.
+        const noReply = noReplyFailure(read, read?.status, typeof agent?.model?.provider === 'string' ? { provider: agent.model.provider } : null)
+        const run = noReply ? { ...read, status: 'failed', output: '', final_response: '', safe_error: noReply.safeError } : read
         const active = run && ['started','accepted','queued','running','stopping','waiting_for_approval'].includes(run.status)
         let projected = run ? { ...row, status: run.status, wizard_run_id: ref.run_id,
           wizard_last_run_id: ref.run_id, wizard_last_run_status: run.status,
@@ -219,7 +223,7 @@ export async function projectProfileSessions(ctx, agent, rows, headers, secrets)
           wizard_assigned_at: run.created_at, wizard_last_user_at: run.created_at,
           ...(run.runtime?.model ? { model: run.runtime.model, provider: run.runtime.provider || '' } : {}),
           // Why it failed (run-error.mjs), same field as the main agent's rows.
-          ...runErrorField(run, agent),
+          ...(noReply ? (noReply.runError ? { wizard_last_run_error: noReply.runError } : {}) : runErrorField(run, agent)),
           ...failureLineField(run, agent),
           ...(!active && run.output ? { wizard_last_assistant_at: run.updated_at,
             latest_message: { role: 'assistant', content: stripStatus(run.output), timestamp: run.updated_at } } : {}),

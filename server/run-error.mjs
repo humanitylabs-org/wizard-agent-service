@@ -187,6 +187,48 @@ export function refusalCopy(provider = '') {
   const name = (PROVIDER_NAMES.find(([re]) => re.test(String(provider || ''))) || [])[1]
   return `${name ? `${name}’s` : 'The AI provider’s'} safety filter blocked this message, so it never reached your agent. Sending it again on the same model will be refused again: choose another model, or reword it. Your message is saved.`
 }
+// Issue 1004: Hermes ends a turn whose model produced nothing as `completed` (its empty-response exit is advisory), with
+// only its own notice as the output: "⚠️ No reply: <model> didn't produce a reply this time, even after retries. Send
+// `continue` …" (agent/turn_explainers.py, prefix explainer.no_reply_prefix), or a "⚠️ <Provider>'s safety filter refused
+// this request …" copy. Nothing was produced, so the turn is failed for the owner (Retry, Choose another model), while
+// the stored run stays `completed` and nothing re-runs on its own. A partial reply followed by the notice is a reply.
+const NOTICE_MARK = /^\u26A0\uFE0F?\s*/u
+const NO_REPLY_NOTICE = /^\u26A0\uFE0F?\s*(?:\*\*)?No reply:?(?:\*\*)?\s*/u
+const NO_REPLY_EXITS = /^(?:empty_response_exhausted|all_retries_exhausted_no_response)/
+/**
+ * `{ kind: 'no_reply' | 'refusal', notice }` for a completed run whose output is only Hermes' no-reply notice, or null.
+ * @param {any} payload the Hermes run status
+ * @param {string} [status] the run's status when the payload's own is narrowed away (queue rows)
+ */
+export function noReplyRun(payload, status = payload?.status) {
+  if (!payload || typeof payload !== 'object' || status !== 'completed') return null
+  const text = [payload.output, payload.final_response].find((v) => typeof v === 'string' && v.trim())?.trim() || ''
+  if (payload.failure_reason === 'content_policy_blocked' || (NOTICE_MARK.test(text) && REFUSAL.some((re) => re.test(text.slice(0, 4000))))) return { kind: 'refusal', notice: text }
+  if (NO_REPLY_NOTICE.test(text)) return { kind: 'no_reply', notice: text }
+  if (!text && NO_REPLY_EXITS.test(String(payload.turn_exit_reason || ''))) return { kind: 'no_reply', notice: '' }
+  return null
+}
+/**
+ * What a no-reply run shows as a failed turn: `{ safeError, runError }` (runError only for a refusal), or null.
+ * @param {any} payload
+ * @param {string} [status]
+ * @param {any} [body] the queued request (names the route when the run does not)
+ */
+export function noReplyFailure(payload, status = payload?.status, body = null) {
+  const found = noReplyRun(payload, status)
+  if (!found) return null
+  if (found.kind === 'refusal') {
+    const named = classifyRunError({ ...payload, status: 'failed' }, body)
+    const runError = { code: 'provider_refusal', provider: named?.provider || routeOf(payload, body),
+      message: named?.message || messageOf({ error: found.notice.replace(NOTICE_MARK, '') }) }
+    return { safeError: refusalCopy(runError.provider), runError }
+  }
+  // Hermes' words without its terminal hints (`continue`, /model): on a phone the ways out are Retry and another model.
+  const words = found.notice.replace(NO_REPLY_NOTICE, '').replace(/\*\*/g, '').split(/(?<=[.!?])\s+/u)
+    .filter((sentence) => !/`continue`|\/model\b/u.test(sentence)).join(' ').replace(/\s+/g, ' ').trim().slice(0, 300)
+  const reason = (words || exitReasonWords(payload.turn_exit_reason) || 'The AI model ended this turn without a reply').replace(/[.\s]+$/u, '')
+  return { safeError: `No reply: ${reason}. Your message is saved: tap Retry, or choose another model.`, runError: null }
+}
 export function unnamedFailureCopy(reason) {
   return `${UNNAMED_FAILURE_PREFIX} “${reason}”. Your message is saved: tap Retry, or choose another model.`
 }

@@ -122,6 +122,15 @@ export function createRoutedQueues({ recordArchive = () => null, registry, queue
           const saved = detail ? queue.savedRetry(decodeURIComponent(detail[1])) : null
           if (saved) Object.assign(row, { wizard_retry_input: queuedInputTextOf(saved.body), wizard_retry_run_id: saved.publicRunId, status: saved.status, queue_reason: saved.waitingReason })
           else if (record?.payload?.wizard_provider_auth) row.wizard_retry_input = queuedInputTextOf(record.body)
+          // Issue 1004: the open thread's detail replaces its list row's reason line in the shell, so a turn completed
+          // with only Hermes' no-reply notice carries the same line (and refusal reason) as the routed list row.
+          if (saved?.storedStatus === 'completed') {
+            const latest = queue.latestProjections([saved.sessionId])[0]
+            if (latest?.publicRunId === saved.publicRunId && latest.safeError) {
+              row.wizard_safe_error = latest.safeError
+              if (latest.runError) row.wizard_last_run_error = latest.runError
+            }
+          }
           result = Buffer.from(JSON.stringify(payload))
         }
         const headers = new Headers(upstream.headers); headers.delete('content-length')
