@@ -5214,6 +5214,14 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     assert.equal(refusedRow?.wizard_last_run_error?.code, 'provider_refusal', `${s.kind}: refusal reason`)
     assert.match(refusedRow?.wizard_safe_error || '', /safety filter blocked this message.*choose another model/u, `${s.kind}: #942 refusal line`)
     assert.equal(refusedDetail?.wizard_last_run_error?.code, 'provider_refusal', `${s.kind}: detail agrees on the refusal`)
+    // Dismiss clears it from the list and from the open thread's detail alike.
+    const dismissed = await s.raw(`/wizard/session-failure/${other}/dismiss`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: s.kind === 'main' ? '{}' : JSON.stringify({ agent: s.id }) })
+    assert.equal(dismissed.status, 200, `${s.kind}: Dismiss accepted`)
+    const keptRow = (await (await s.request('/api/sessions')).json()).data.find(x => x.id === other)
+    const keptDetail = await (await s.request(`/api/sessions/${other}?view=detail`)).json().then(d => d.session || d)
+    assert.notEqual(keptRow?.status, 'failed', `${s.kind}: dismissed row not failed`)
+    assert.equal(keptRow?.wizard_last_run_error, undefined, `${s.kind}: dismissed row has no reason`)
+    assert.ok(!keptDetail?.wizard_safe_error, `${s.kind}: dismissed detail has no line`)
     // Negative control: a completed run whose reply is in history is not flagged.
     const plainId = 'wizard_parity_1004_plain'
     await s.request('/api/sessions', post({ id: plainId, source: 'wizard-mobile' }))

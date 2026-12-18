@@ -112,6 +112,9 @@ const failureLineField = (run, agent) => {
   return line ? { wizard_safe_error: line } : {}
 }
 
+// Issue 1004: a turn Hermes completed with only its no-reply notice, read as a failed turn (run-error.mjs), or null.
+const noReplyOf = (run, agent) => noReplyFailure(run, run?.status, typeof agent?.model?.provider === 'string' ? { provider: agent.model.provider } : null)
+
 // Chats channels (issue 440): Hermes' list `preview` is a thread's first-message head, but archived rows read
 // from the agent's own state.db carry none. Read their first owner request there (when the Service can read
 // it; a restricted agent's cannot, and those rows keep no firstRequest). Text naming a secret is dropped.
@@ -214,7 +217,7 @@ export async function projectProfileSessions(ctx, agent, rows, headers, secrets)
         const read = ref ? await readProfileRun(ctx, agent, row.id, ref, headers, secrets) : null
         // Issue 1004: a turn Hermes completed with only its no-reply notice is a failed turn here too (same line and
         // Retry as main); its notice is never the thread's reply. The run itself stays completed.
-        const noReply = noReplyFailure(read, read?.status, typeof agent?.model?.provider === 'string' ? { provider: agent.model.provider } : null)
+        const noReply = noReplyOf(read, agent)
         const run = noReply ? { ...read, status: 'failed', output: '', final_response: '', safe_error: noReply.safeError } : read
         const active = run && ['started','accepted','queued','running','stopping','waiting_for_approval'].includes(run.status)
         let projected = run ? { ...row, status: run.status, wizard_run_id: ref.run_id,
@@ -1156,7 +1159,11 @@ export async function proxyToAgent(ctx, { agent, method, upstreamPath, searchPar
       if (ref && !row.wizard_safe_error) {
         // A cold cache (thread opened before the list was projected, or evicted) reads the run from the agent.
         const lastRun = await readProfileRun(ctx, agent, threadId, ref, headers, secrets).catch(() => null)
-        if (lastRun?.status === 'failed' && !ctx.failureDismissed?.(agent.id, threadId, ref.run_id)) Object.assign(row, failureLineField(lastRun, agent))
+        // Issue 1004: a turn completed with only Hermes' no-reply notice carries the same line as its list row.
+        const noReply = noReplyOf(lastRun, agent)
+        if ((lastRun?.status === 'failed' || noReply) && !ctx.failureDismissed?.(agent.id, threadId, ref.run_id)) {
+          Object.assign(row, noReply ? { wizard_safe_error: noReply.safeError, ...(noReply.runError ? { wizard_last_run_error: noReply.runError } : {}) } : failureLineField(lastRun, agent))
+        }
       }
       result=Buffer.from(JSON.stringify(payload));
       if (ctx.projectAgentHistory) result=await ctx.projectAgentHistory(result,agent,sessionIdFromPath(upstreamPath));
