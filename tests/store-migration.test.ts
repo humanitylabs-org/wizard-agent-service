@@ -2,11 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { DatabaseSync } from 'node:sqlite'
 import { createHash } from 'node:crypto'
 import { migrateJson, qualifyRawThreadRecords } from '../server/thread-reference.mjs'
-import { atomicStoreWrite, withSqliteMigration, migrationEntry, validateBackup, restoreStoreSet, INVENTORY_NAME, BACKUP_SUFFIX } from '../server/store-migration.mjs'
+import { acquireServiceLeases, atomicStoreWrite, withSqliteMigration, migrationEntry, validateBackup, restoreStoreSet, INVENTORY_NAME, BACKUP_SUFFIX } from '../server/store-migration.mjs'
 import { createAgentRegistry } from '../server/agents.mjs'
 import { ThreadSeenStore } from '../server/thread-seen.mjs'
 import { DurableHeavyQueue } from '../server/heavy-queue.mjs'
@@ -158,5 +158,28 @@ describe('transactional pair migration and restoration', () => {
     const after = runOld('restored')
     expect(after.pin).toBe(before.pin); expect(after.seen).toEqual(before.seen); expect(after.job).toMatch(/^heavy_/)
     expect(after.job).not.toBe(before.job)
+  })
+})
+
+// Issue 1009: a restart starts the new service while the old one is still in its stop grace holding the lease.
+describe('service lease on a quick restart', () => {
+  const holdThenExit = (d: string, ms: number) => {
+    const module = JSON.stringify(resolve('server/store-migration.mjs'))
+    const child = spawn(process.execPath, ['--input-type=module', '-e',
+      `import {acquireServiceLeases} from ${module};acquireServiceLeases([process.argv[1]],{shared:true});console.log('held');setTimeout(()=>process.exit(0),${ms})`, d], { stdio: ['ignore', 'pipe', 'inherit'] })
+    return new Promise<void>(ok => child.stdout.once('data', () => ok()))
+  }
+  it('fails at once without a wait while the old process holds it', async () => {
+    const d = directory()
+    await holdThenExit(d, 1500)
+    expect(() => acquireServiceLeases([d], { waitMs: 0 })).toThrow(/exclusive writer ownership unavailable/)
+  })
+  it('waits for the old process to exit and then owns the lease', async () => {
+    const d = directory()
+    await holdThenExit(d, 1000)
+    const started = Date.now()
+    const release = acquireServiceLeases([d], { waitMs: 10_000 })
+    expect(Date.now() - started).toBeGreaterThan(300)
+    release()
   })
 })

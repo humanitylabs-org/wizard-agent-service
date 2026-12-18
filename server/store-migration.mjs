@@ -11,11 +11,14 @@ const digest = bytes => createHash('sha256').update(bytes).digest('hex')
 const diagnostic = message => new Error(`[agent-pairs] ${message}; stop service and recover the store/validated inventory before retrying`)
 // SQLite's native exclusive writer locks are OS-released, including after SIGKILL.
 // Keep the lock database inode: unlinking a lock file could let two writers own different inodes.
-export function acquireLease(path) {
+// waitMs > 0 waits that long for a holder that is exiting (a restart while the old process is still in its stop
+// grace, wizard-os#1650) instead of failing at once; ownership stays exclusive either way.
+export function acquireLease(path, { waitMs = 0 } = {}) {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
   const db = new DatabaseSync(path)
   chmodSync(path, 0o600)
-  try { db.exec('PRAGMA busy_timeout=0; BEGIN EXCLUSIVE') }
+  const wait = Number.isFinite(waitMs) && waitMs > 0 ? Math.floor(waitMs) : 0
+  try { db.exec(`PRAGMA busy_timeout=${wait}; BEGIN EXCLUSIVE`) }
   catch { db.close(); throw diagnostic('exclusive writer ownership unavailable (service/restore lease held)') }
   let released = false
   return () => { if (!released) { released = true; try { db.exec('ROLLBACK') } finally { db.close() } } }
@@ -28,15 +31,15 @@ function storeDirectories(directories) {
   }))].sort()
 }
 const serviceLeases = new Map()
-export function acquireServiceLeases(directories, { shared = false } = {}) {
+export function acquireServiceLeases(directories, { shared = false, waitMs = 0 } = {}) {
   const releases = []
   try {
     for (const dir of storeDirectories(directories)) {
-      if (!shared) { releases.push(acquireLease(join(dir, '.agent-pairs.service-lease.sqlite'))); continue }
+      if (!shared) { releases.push(acquireLease(join(dir, '.agent-pairs.service-lease.sqlite'), { waitMs })); continue }
       // Several listeners in one service process share the lifetime lease, not restore's
       // exclusive acquisition. Restore (even in this process) can never share this reference.
       let lease = serviceLeases.get(dir)
-      if (!lease) { lease = { release: acquireLease(join(dir, '.agent-pairs.service-lease.sqlite')), count: 0 }; serviceLeases.set(dir, lease) }
+      if (!lease) { lease = { release: acquireLease(join(dir, '.agent-pairs.service-lease.sqlite'), { waitMs }), count: 0 }; serviceLeases.set(dir, lease) }
       lease.count++
       releases.push(() => { if (--lease.count === 0) { serviceLeases.delete(dir); lease.release() } })
     }

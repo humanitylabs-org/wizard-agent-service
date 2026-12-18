@@ -112,6 +112,9 @@ server = createWizardServer({
   helmAttachmentsRoot: process.env.WIZARD_HELM_ATTACHMENTS_ROOT || '',
   hermesStatePath,
   canonicalSessionListing: true,
+  // A restart can start this process while the old one is still in its stop grace (SIGTERM below, at most 8 s) and
+  // holds the store leases: wait for it to exit instead of failing to start (issue 1009).
+  serviceLeaseWaitMs: 15000,
   // Logged [event-loop] windows name what held the thread (issue 584). WIZARD_STALL_PROFILE=0 turns the sampler off.
   stallProfile: process.env.WIZARD_STALL_PROFILE !== '0',
   // Issue 761, round 13: one window in this many is sampled (default 10; 1 samples every window, as before).
