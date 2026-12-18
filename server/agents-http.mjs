@@ -19,7 +19,7 @@ import { listPayload } from './session-list-view.mjs'
 import { firstPostOfHistory, readHermesFirstPosts, readHermesFirstPostsAsync } from './first-post.mjs'
 import { fullRetryInput, ownerRetryRows, searchMessageText } from './session-detail.mjs'
 import { createListWindows, selectWindow } from './session-list-window.mjs'
-import { classifyRunError, failureReasonOf, refusalCopy, unnamedFailureCopy, wordlessFailureCopy } from './run-error.mjs'
+import { classifyRunError, failureReasonOf, noReplyFailure, refusalCopy, unnamedFailureCopy, wordlessFailureCopy } from './run-error.mjs'
 import { markHeldFirstSends } from './held-first-send.mjs'
 import { etagMatches } from './history-memo.mjs'
 const listWindows = new WeakMap()
@@ -111,6 +111,9 @@ const failureLineField = (run, agent) => {
   const line = reason ? unnamedFailureCopy(reason) : wordlessFailureCopy(run)
   return line ? { wizard_safe_error: line } : {}
 }
+
+// Issue 1004: a turn Hermes completed with only its no-reply notice, read as a failed turn (run-error.mjs), or null.
+const noReplyOf = (run, agent) => noReplyFailure(run, run?.status, typeof agent?.model?.provider === 'string' ? { provider: agent.model.provider } : null)
 
 // Chats channels (issue 440): Hermes' list `preview` is a thread's first-message head, but archived rows read
 // from the agent's own state.db carry none. Read their first owner request there (when the Service can read
@@ -211,7 +214,11 @@ export async function projectProfileSessions(ctx, agent, rows, headers, secrets)
       result[index] = row
       try {
         const ref = ctx.registry.latestThreadRun?.(agent.id, row.id)
-        const run = ref ? await readProfileRun(ctx, agent, row.id, ref, headers, secrets) : null
+        const read = ref ? await readProfileRun(ctx, agent, row.id, ref, headers, secrets) : null
+        // Issue 1004: a turn Hermes completed with only its no-reply notice is a failed turn here too (same line and
+        // Retry as main); its notice is never the thread's reply. The run itself stays completed.
+        const noReply = noReplyOf(read, agent)
+        const run = noReply ? { ...read, status: 'failed', output: '', final_response: '', safe_error: noReply.safeError } : read
         const active = run && ['started','accepted','queued','running','stopping','waiting_for_approval'].includes(run.status)
         let projected = run ? { ...row, status: run.status, wizard_run_id: ref.run_id,
           wizard_last_run_id: ref.run_id, wizard_last_run_status: run.status,
@@ -219,7 +226,7 @@ export async function projectProfileSessions(ctx, agent, rows, headers, secrets)
           wizard_assigned_at: run.created_at, wizard_last_user_at: run.created_at,
           ...(run.runtime?.model ? { model: run.runtime.model, provider: run.runtime.provider || '' } : {}),
           // Why it failed (run-error.mjs), same field as the main agent's rows.
-          ...runErrorField(run, agent),
+          ...(noReply ? (noReply.runError ? { wizard_last_run_error: noReply.runError } : {}) : runErrorField(run, agent)),
           ...failureLineField(run, agent),
           ...(!active && run.output ? { wizard_last_assistant_at: run.updated_at,
             latest_message: { role: 'assistant', content: stripStatus(run.output), timestamp: run.updated_at } } : {}),
@@ -1152,7 +1159,11 @@ export async function proxyToAgent(ctx, { agent, method, upstreamPath, searchPar
       if (ref && !row.wizard_safe_error) {
         // A cold cache (thread opened before the list was projected, or evicted) reads the run from the agent.
         const lastRun = await readProfileRun(ctx, agent, threadId, ref, headers, secrets).catch(() => null)
-        if (lastRun?.status === 'failed' && !ctx.failureDismissed?.(agent.id, threadId, ref.run_id)) Object.assign(row, failureLineField(lastRun, agent))
+        // Issue 1004: a turn completed with only Hermes' no-reply notice carries the same line as its list row.
+        const noReply = noReplyOf(lastRun, agent)
+        if ((lastRun?.status === 'failed' || noReply) && !ctx.failureDismissed?.(agent.id, threadId, ref.run_id)) {
+          Object.assign(row, noReply ? { wizard_safe_error: noReply.safeError, ...(noReply.runError ? { wizard_last_run_error: noReply.runError } : {}) } : failureLineField(lastRun, agent))
+        }
       }
       result=Buffer.from(JSON.stringify(payload));
       if (ctx.projectAgentHistory) result=await ctx.projectAgentHistory(result,agent,sessionIdFromPath(upstreamPath));

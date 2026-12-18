@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { normalizeProviderPreflightFailure } from './run-provider-failure.mjs'
 import { healSpellingMismatch } from './locked-run-bridge.mjs'
 import { annotateProviderSignOut } from './provider-reconnect.mjs'
-import { classifyRunError, failureReasonOf, refusalCopy, unnamedFailureCopy, wordlessFailureCopy } from './run-error.mjs'
+import { classifyRunError, failureReasonOf, noReplyFailure, noReplyRun, refusalCopy, unnamedFailureCopy, wordlessFailureCopy } from './run-error.mjs'
 import { admissionFailure, retryDelaySeconds } from './hermes-compat.mjs'
 import { savedReplyText } from './lost-reply.mjs'
 
@@ -189,6 +189,12 @@ const failureProjection = (record) => {
   // 9 Nov 2026: a refusal Hermes reports on the run (not on the POST) carried no words, so the thread said only
   // "didn't finish, Retry" for a reply no retry can deliver. Read time, so stored failures get the words too.
   let safeError = typeof payload.safe_error === 'string' ? payload.safe_error : admissionFailure({ code: runErrorCode(payload) }) || ''
+  // Issue 1004: a turn Hermes completed with only its no-reply notice is failed for the owner (the stored row stays
+  // completed, so nothing re-runs it): projections show it failed with the notice in plain words and Retry.
+  if (record.status === 'completed' && noReplyRun(payload, 'completed')) {
+    const noReply = noReplyFailure(payload, 'completed', parseJson(record.body, null))
+    if (noReply) return { status: 'failed', safeError: noReply.safeError, ...(noReply.runError ? { runError: noReply.runError } : {}) }
+  }
   if (record.status !== 'failed') return { safeError }
   // wizard-os issue 1195: no Wizard-named reason, but the run failed with words of its own: show those.
   if (!safeError || safeError === NOT_STARTED_ERROR) {
@@ -1204,6 +1210,7 @@ export class DurableRunQueue {
         current.waiting_reason, current.request_hash, current.provider_recovery_attempted, current.idempotency_key,
         json_object('status', json_extract(current.payload_json, '$.status'),
           'turn_exit_reason', json_extract(current.payload_json, '$.turn_exit_reason'),
+          'failure_reason', json_extract(current.payload_json, '$.failure_reason'),
           'safe_error', json_extract(current.payload_json, '$.safe_error'),
           'wizard_reconnect', current.payload_json -> '$.wizard_reconnect',
           'error', current.payload_json -> '$.error',
@@ -1243,6 +1250,8 @@ export class DurableRunQueue {
   savedReply(sessionId) {
     const record = this.latestForSession(sessionId)
     if (!record || record.status !== 'completed' || record.mergedInto || record.runtime !== 'direct') return null
+    // Issue 1004: Hermes' no-reply notice is not a reply that went missing; it shows as a failed turn instead.
+    if (noReplyRun(record.payload, record.status)) return null
     const output = savedReplyText(record.payload)
     if (!output) return null
     return { publicRunId: record.publicRunId, sessionId: record.sessionId, createdAt: record.createdAt,
@@ -1254,6 +1263,8 @@ export class DurableRunQueue {
     let record = this.latestForSession(sessionId)
     // The newest row may be a message folded into a turn (issue 804): Retry is that turn's.
     if (record?.mergedInto) record = this.get(record.mergedInto)
+    // Issue 1004: a turn completed with only Hermes' no-reply notice is the owner's to Retry, read as failed.
+    if (record && noReplyRun(record.payload, record.status) && !this._ownerStopped(record)) return { ...record, status: 'failed', storedStatus: record.status }
     return record && (['failed', 'interrupted'].includes(record.status) || record.waitingReason === 'provider_access') && !this._ownerStopped(record) ? record : null
   }
 
