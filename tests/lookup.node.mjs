@@ -555,7 +555,7 @@ test('a Tinfoil route without its grant key is skipped, never called; with the k
     const r = await post(t.port, ok)
     assert.equal(r.status, 503)
     const body = JSON.parse(r.text)
-    assert.equal(body.detail, 'Look up could not get an answer: Claude did not answer. Tap Retry to try again.')
+    assert.equal(body.detail, 'Ask AI could not get an answer: Claude did not answer. Tap Retry to try again.')
     assert.equal(inferCalls(tinfoil).length, 0, 'no call that could only be refused')
     // The App Manager provisions the key: Tinfoil answers as the fallback, with the key.
     grantFile(t, { 'wizard-messenger': 'm'.repeat(64), 'wizard-tinfoil': GRANT })
@@ -572,7 +572,7 @@ test('a Tinfoil route without its grant key is skipped, never called; with the k
   try {
     const r = await post(u.port, ok)
     assert.equal(r.status, 503)
-    assert.match(JSON.parse(r.text).detail, /private subscription: Tinfoil is not set up for Look up yet\. Nothing was sent to a cloud model/)
+    assert.match(JSON.parse(r.text).detail, /private subscription: Tinfoil is not set up for Ask AI yet\. Nothing was sent to a cloud model/)
     assert.equal(inferCalls(cloud).length + inferCalls(own).length, 0)
   } finally { await u.close(); await new Promise((r) => h2.close(r)) }
 })

@@ -1,6 +1,6 @@
 # AI Look up (`POST /wizard/v1/lookup/stream`)
 
-Stateless, fast-model explanation of a selected word, phrase, sentence or paragraph inside one chat message. Powers **Look up** in the
+Stateless, fast-model explanation of a selected word, phrase, sentence or paragraph inside one chat message. Powers **Ask AI** (named Look up before wizard-ux#3157) in the
 Chats text-selection menu (wizard-ux `web/core/lookup-pop.js`). A core WizardOS feature (issue 885): it depends on no
 optional app's helper; apps that want Look up (Wisdom) use this endpoint.
 
