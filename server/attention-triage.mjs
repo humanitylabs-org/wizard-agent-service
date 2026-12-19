@@ -412,13 +412,17 @@ export function createAttentionTriage(options = {}) {
     save()
     return out
   }
-  // One step at a time; a poke during a step runs one more right after it.
+  // One step at a time; a tick during a step runs one more right after it, and that caller gets the later step's result
+  // (issue 1012: it used to get the running step's, which read the clock and the list before the call).
   function tick() {
-    if (busy) { busy.again = true; return busy.promise }
-    const run = { again: false }
+    if (busy) {
+      busy.next ??= Promise.withResolvers()
+      return busy.next.promise
+    }
+    const run = { next: null }
     run.promise = (async () => {
       try { return await trackWork('attention-triage tick', () => step()) } catch (error) { log(`step failed: ${error?.message || error}`); return { ran: false, error: true } }
-      finally { busy = null; if (run.again) void tick() }
+      finally { busy = null; if (run.next) run.next.resolve(tick()) }
     })()
     busy = run
     return run.promise

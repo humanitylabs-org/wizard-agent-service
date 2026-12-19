@@ -98,6 +98,22 @@ describe('engine', () => {
       notifier: { available: () => true, send: async (n: any) => { sent.push({ at: clock.at, ...n }) } }, shellUrl: () => 'https://box.example.ts.net/wizard-os-home/' })
     return { clock, sent, triage, state, dir, set: (r: any[]) => { rows = r } }
   }
+  it('a tick during a running step gets a fresh step after it, at the clock it was called at (issue 1012)', async () => {
+    const clock = { at: T('2026-12-01T10:30:00Z') }
+    const sent: any[] = []
+    let rows: any[] = [row('a', { at: clock.at - 3600_000 })], hold: (() => void) | null = null
+    const triage = createAttentionTriage({ on: () => true, tz: () => 'UTC', now: () => clock.at,
+      loadRows: async () => { if (hold === null) await new Promise<void>(r => { hold = r }); return rows },
+      notifier: { available: () => true, send: async (n: any) => { sent.push(n) } } })
+    const background = triage.tick() // the poke's step, still loading the list at 10:30
+    while (!hold) await new Promise(r => setTimeout(r, 1))
+    clock.at = T('2026-12-01T11:00:20Z'); rows = [...rows, row('b', { at: T('2026-12-01T10:45:00Z') })]
+    const asked = triage.tick()
+    ;(hold as () => void)()
+    expect((await background).batch).toBe(false)
+    expect((await asked).batch).toBe(true)
+    expect(sent.map(n => n.title)).toEqual(['2 things need your attention'])
+  })
   it('switch off: nothing ranked, nothing sent, phone notes untouched', async () => {
     const { triage, sent, set, clock } = setup({ on: false })
     set([row('a', { state: 'needs_you', ask: 'Fraud alert on the card', at: clock.at })])
