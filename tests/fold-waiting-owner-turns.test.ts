@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DurableRunQueue, queueRequestHash } from '../server/run-queue.mjs'
 import { restoreOwnerTurns } from '../server/service.mjs'
 import { runCheck } from '../qa/agent-parity/checks.mjs'
@@ -78,6 +78,18 @@ describe('run queue: waiting owner messages fold into one turn (issue 804)', () 
     await h.queue.tick(true)
     expect(h.launched).toHaveLength(1)
     expect((await h.queue.summary()).queued).toBe(0)
+  })
+
+  it('messages admitted in the same millisecond keep the order they were sent in (issue 1012)', async () => {
+    const h = await harness()
+    const words = ['One', 'Two', 'Three', 'Four', 'Five', 'Six']
+    const frozen = vi.spyOn(Date, 'now').mockReturnValue(Date.now())
+    try { for (const word of words) await h.send(word) } finally { frozen.mockRestore() }
+    const kept = (h.queue as any).database.prepare('SELECT body, created_at FROM wizard_run_queue ORDER BY created_at, public_run_id').all()
+    expect(kept.map((row: any) => JSON.parse(row.body).input)).toEqual(words)
+    expect(new Set(kept.map((row: any) => row.created_at)).size).toBe(words.length)
+    await h.free()
+    expect(h.launched.map((run) => run.body.input)).toEqual([words.join('\n\n')])
   })
 
   it('a single waiting message is sent exactly as before', async () => {

@@ -146,6 +146,9 @@ function withinQueuedLimits(body, input) {
 }
 
 const nowSeconds = () => Date.now() / 1000
+// Issue 1012: two messages admitted in the same millisecond got the same created_at, and the random public run id
+// then decided their order (fast taps folded or showed out of order). Each admission in a thread is later than the last.
+const ADMISSION_STEP_SECONDS = 0.0001
 const providerScope = record => {
   const body = parseJson(record.body, {})
   return JSON.stringify([record.runtime, body.provider || 'configured', body.model || 'configured'])
@@ -1487,6 +1490,15 @@ export class DurableRunQueue {
 
   // `continuation` is service authority (helper tokens; background recovery; quiet watcher launch semantics).
   // Never pass a caller-supplied value here.
+  /** A created_at for a new admission in this thread: now, or just after the thread's newest one when the clock has not
+   *  moved past it (same millisecond, or a clock stepped back), so admission order never rests on the random id. */
+  _admissionTime(runtime, sessionId) {
+    const now = nowSeconds()
+    const last = Number(this._statement('SELECT MAX(created_at) AS last FROM wizard_run_queue WHERE session_id = ? AND runtime = ?')
+      .get(sessionId, runtime)?.last)
+    return Number.isFinite(last) && last >= now ? last + ADMISSION_STEP_SECONDS : now
+  }
+
   async admit(request) {
     const result = this._admitRow(request)
     if (!result.replayed) await this.tick(true)
@@ -1507,7 +1519,6 @@ export class DurableRunQueue {
       return { record: existing, replayed: true }
     }
     const publicRunId = `wizardq_${randomUUID().replaceAll('-', '')}`
-    const createdAt = nowSeconds()
     if (!inTransaction) this.database.exec('BEGIN IMMEDIATE')
     try {
       const raced = this._existing(runtime, idempotencyKey)
@@ -1516,6 +1527,7 @@ export class DurableRunQueue {
         if (raced.sessionId !== sessionId || raced.requestHash !== requestHash) throw requestError('idempotency key conflict', 409)
         return { record: raced, replayed: true }
       }
+      const createdAt = this._admissionTime(runtime, sessionId)
       this.database.prepare(`
         INSERT INTO wizard_run_queue (
           public_run_id, runtime, session_id, idempotency_key, request_hash, body,
