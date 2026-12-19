@@ -137,10 +137,15 @@ async function foldWaitingOwnerTurns(s) {
       'Tapped Drop it · Synthetic sound\n[WIZARD_TAPS_V1]{"taps":[{"group":"Synthetic sound","button":"drop","label":"Drop it"}]}',
       'Synthetic typed afterthought']
     const ids = []
-    for (const input of words) {
-      const r = await (await s.request('/v1/runs', post({ session_id: sid, input, model: 'fixture-model', provider: 'anthropic' }))).json()
-      assert.equal(r.status, 'queued'); ids.push(r.run_id)
-    }
+    // Issue 1012: sends admitted in the same millisecond (a frozen clock) still keep the order they were sent in.
+    const realNow = Date.now, frozen = realNow()
+    Date.now = () => frozen
+    try {
+      for (const input of words) {
+        const r = await (await s.request('/v1/runs', post({ session_id: sid, input, model: 'fixture-model', provider: 'anthropic' }))).json()
+        assert.equal(r.status, 'queued'); ids.push(r.run_id)
+      }
+    } finally { Date.now = realNow }
     assert.equal(sends().length, 1, `${s.kind}: nothing more reaches a busy thread`)
     finishAll(); await settle(ids, 2)
     assert.equal(sends().length, 2, `${s.kind}: three waiting owner messages start exactly one follow-up turn`)

@@ -1804,6 +1804,9 @@ export const serverChecks = {
         assert.equal(listed.status, 200)
         assert.ok(![...listed.body.top, ...listed.body.waiting].some(i => i.thread === 'wizard_att_off'), `${s.kind}: another agent's thread is not ranked (main agent only)`)
         await tick(); assert.equal(sent.length, 0, `${s.kind}: nothing to send for another agent`)
+        // Issue 1012: a tick during a running step waits for its own step, and still sends nothing here.
+        const [running, asked] = await Promise.all([tick(), tick()])
+        assert.ok(running.ran && asked.ran && running !== asked, `${s.kind}: a tick during a step gets its own step`); assert.equal(sent.length, 0)
         return
       }
       await archive('wizard_att_off')
@@ -1850,7 +1853,12 @@ export const serverChecks = {
       }
       assert.equal(sent.length, 2, '3 urgent items in one hour: 2 interrupts')
       sent.length = 0
-      clock.at = Date.parse('2026-12-01T13:00:20Z'); await tick()
+      // Issue 1012: a tick asked for while a step is still running (a poke's) gets a fresh step at the new hour.
+      const running = tick()
+      clock.at = Date.parse('2026-12-01T13:00:20Z')
+      const asked = await tick()
+      assert.equal((await running).batch, false, 'the running step read 12:30')
+      assert.equal(asked.batch, true, 'a tick during a running step gets a fresh step at 13:00')
       assert.deepEqual(sent.map(n => n.title), ['9 things need your attention'], 'the 3rd waits for the batch')
       sent.length = 0
       await get('/wizard/v1/attention?seen=1')
