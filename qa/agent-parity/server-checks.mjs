@@ -5002,7 +5002,7 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
         writeFileSync(join(s.root, 'os', 'grants', 'agent-service.json'), JSON.stringify({ outgoing: {} }), { mode: 0o600 })
         const ungranted = await ask({})
         assert.equal(ungranted.status, 503, `${s.kind}: Tinfoil without a key`)
-        assert.match((await ungranted.json()).detail, /private subscription: Tinfoil is not set up for Look up yet\. Nothing was sent to a cloud model/)
+        assert.match((await ungranted.json()).detail, /private subscription: Tinfoil is not set up for Ask AI yet\. Nothing was sent to a cloud model/)
         assert.equal(tinfoilCalls.filter(call => call.path === '/api/infer').length, 0, `${s.kind}: no call that could only be refused`)
         writeFileSync(join(s.root, 'os', 'grants', 'agent-service.json'), JSON.stringify({ outgoing: { 'wizard-tinfoil': grant } }), { mode: 0o600 })
         const cloudBefore = calls.filter(call => call.path === '/api/infer').length

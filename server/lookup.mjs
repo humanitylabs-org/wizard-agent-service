@@ -31,10 +31,10 @@ const MAX_PASSAGE = MAX_TERM_CHARS + 2 * MAX_SIDE_CHARS
 const MAX_SIDE_ACCEPTED = 1600
 const MAX_STREAMED = 1400
 const BODY_LIMIT = 16 * 1024
-const BUSY = 'Look up is busy with other questions. Tap Retry in a moment.'
-const NO_PROVIDER = 'Look up needs a connected Claude, ChatGPT or Tinfoil subscription. Connect one in its app, then tap Retry.'
-const PRIVATE_PRIMARY = 'Your main subscription is private (Tinfoil or a local model), and no private app can answer Look up, so nothing was sent to a cloud model. Update the Tinfoil app, then tap Retry.'
-const PRIMARY_UNKNOWN = 'Look up could not check which subscription your agent uses, so nothing was sent. Tap Retry in a moment.'
+const BUSY = 'Ask AI is busy with other questions. Tap Retry in a moment.'
+const NO_PROVIDER = 'Ask AI needs a connected Claude, ChatGPT or Tinfoil subscription. Connect one in its app, then tap Retry.'
+const PRIVATE_PRIMARY = 'Your main subscription is private (Tinfoil or a local model), and no private app can answer Ask AI, so nothing was sent to a cloud model. Update the Tinfoil app, then tap Retry.'
+const PRIMARY_UNKNOWN = 'Ask AI could not check which subscription your agent uses, so nothing was sent. Tap Retry in a moment.'
 const PER_ROUTE_MS = 20_000
 const MAX_UPSTREAM = 256 * 1024
 // What each connection-app failure code means to the owner (wizard.ai-connection codes plus this module's own).
@@ -48,7 +48,7 @@ const WHY = {
   no_model_route: (name) => `${name} cannot answer one-off questions yet`,
   invalid: (name) => `${name} gave an unusable answer`,
   provider_error: (name) => `${name} failed`,
-  no_grant: (name) => `${name} is not set up for Look up yet`,
+  no_grant: (name) => `${name} is not set up for Ask AI yet`,
 }
 // Skips that can never work on this box until something is installed or updated (issue 987): named only when nothing
 // else explains a failure, so they don't ride along on every failure message.
@@ -343,14 +343,14 @@ export function createLookup({ routes = async () => ({ routes: [], skipped: [] }
       if (!list.length && found?.primary === 'unknown') { sendJson(response, 503, { error: 'lookup_primary_unknown', detail: PRIMARY_UNKNOWN }); return true }
       if (found?.privatePrimary === true) {
         // A private primary only ever uses its own app (Tinfoil's fast model): say why it could not, never a cloud fallback.
-        const detail = said ? `Look up could not get an answer from your private subscription: ${said}. Nothing was sent to a cloud model. Tap Retry to try again.` : PRIVATE_PRIMARY
+        const detail = said ? `Ask AI could not get an answer from your private subscription: ${said}. Nothing was sent to a cloud model. Tap Retry to try again.` : PRIVATE_PRIMARY
         if (started) { emit({ type: 'error', status: 503, error: detail }); response.end(); return true }
         sendJson(response, 503, { error: list.length ? 'lookup_provider_failed' : 'lookup_private_primary', detail }); return true
       }
-      if (started) { emit({ type: 'error', status: 503, error: `Look up could not get an answer: ${said}. Tap Retry to try again.` }); response.end(); return true }
+      if (started) { emit({ type: 'error', status: 503, error: `Ask AI could not get an answer: ${said}. Tap Retry to try again.` }); response.end(); return true }
       if (!list.length && !reasons.length && !quiet.length) { sendJson(response, 503, { error: 'lookup_no_provider', detail: NO_PROVIDER }); return true }
       sendJson(response, 503, { error: list.length ? 'lookup_provider_failed' : 'lookup_no_provider',
-        detail: `Look up could not get an answer: ${said}. ${list.length ? 'Tap Retry to try again.' : 'Check the Claude, ChatGPT or Tinfoil app, then tap Retry.'}` })
+        detail: `Ask AI could not get an answer: ${said}. ${list.length ? 'Tap Retry to try again.' : 'Check the Claude, ChatGPT or Tinfoil app, then tap Retry.'}` })
     } finally {
       clearTimeout(deadline)
       response.off('close', onClose)
