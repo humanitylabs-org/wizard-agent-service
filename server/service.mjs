@@ -4458,7 +4458,10 @@ function buildWizardServer(options, lifetime) {
   const onboardingChatIds = () => {
     try { const o = readUiPreferences(resolve(bridgeOsHome || wizardOsHome(), 'ui-preferences.json')).chatOnboarding; return o?.chat ? [o.chat] : [] } catch { return [] }
   }
-  const pendingFirstSendReader = options.pendingFirstSendReader ?? ((ids) => (hermesStatePath ? hermesStateHealth.read('pending-first-send', () => readPendingFirstSendSessions(hermesStatePath, ids)) : []))
+  // wizard-ux#3165: a box without state.db (the Mac guest, Runtipi boxes: WIZARD_HERMES_STATE_PATH="") listed nothing
+  // here, so the Meet chat was missing from Chats on a new install until the owner typed to the AI. There the
+  // onboarding chat is read from Hermes by id (onboardingChatRowsHttp); a first send's empty chat still needs state.db.
+  const pendingFirstSendReader = options.pendingFirstSendReader ?? ((ids) => (hermesStatePath ? hermesStateHealth.read('pending-first-send', () => readPendingFirstSendSessions(hermesStatePath, ids)) : onboardingChatRowsHttp(ids)))
   const archivedSessionReader = options.archivedSessionReader ?? (() => (hermesStatePath ? hermesStateHealth.read('archive', () => readArchivedSessions(hermesStatePath)) : []))
   // The Chats listing's archived rows, read in the list worker (issue 584).
   // Issue 922: without state.db, the chats this Service archived (archive log), each read from Hermes.
@@ -5432,6 +5435,23 @@ function buildWizardServer(options, lifetime) {
       if (error?.status === 404) return { ok: false, status: 404 }
       throw error
     }
+  }
+  // wizard-ux#3165: without state.db, the onboarding's Meet chat (no Hermes message until the owner sends one) read from
+  // Hermes by id (kept 10 s, a page waits at most 3 s), listed like a first send on its way. Once it holds a message
+  // Hermes lists it itself. Archived it is listed as archived (Chats' Archive, like any chat); hidden it stays out.
+  const onboardingChatRowsHttp = async (ids) => {
+    const want = onboardingChatIds().filter(id => ids.includes(id))
+    if (!want.length) return []
+    const rows = await threadStateReads.rows(MAIN_AGENT_ID, want, mainSessionRow)
+    const out = []
+    for (const id of want) {
+      const row = rows.get(id), state = sessionStateOf(row)
+      if (!row || row.id !== id || state?.hidden || row.is_internal_child || row.parent_session_id || Number(row.message_count) > 0) continue
+      out.push({ id, source: row.source, model: row.model ?? null, title: row.title ?? null, started_at: row.started_at, ended_at: row.ended_at ?? null,
+        end_reason: row.end_reason ?? null, message_count: 0, parent_session_id: null, last_active: Number(row.last_active) || row.started_at,
+        pinned: Boolean(row.pinned), archived: state?.archived === true, hidden: false, wizard_pending_first_send: true })
+    }
+    return out
   }
   // Issue 922: the Chats listing's archived rows without state.db: the chats this Service archived (newest 100), each
   // read from Hermes, kept only while Hermes still calls them archived. A chat archived elsewhere (another surface)
@@ -6647,7 +6667,9 @@ function buildWizardServer(options, lifetime) {
         const all = (await loadCanonicalSessions()).filter(s => isHumanSession(s, operator))
         const rows = []
         // Truth/helper readers cap at 200 IDs. Keep batches at the existing page size.
-        for (let i=0; i<all.length; i+=100) {
+        // The first batch is projected even when Hermes lists no chat: it adds the onboarding's Meet chat (a new
+        // install's only chat, still without a message: wizard-ux#3165) and a first send on its way.
+        for (let i=0; i<Math.max(all.length, 1); i+=100) {
           const result = await projectSessionList(Buffer.from(JSON.stringify({data:all.slice(i,i+100)})),operator,true,i===0)
           const batch = JSON.parse(result.toString('utf8')).data
           rows.push(...batch)
@@ -7092,7 +7114,7 @@ function buildWizardServer(options, lifetime) {
           if (!operator && runQueue && firstPage && includePendingFirstSend) {
             try {
               const candidates = [...runQueue.recentUnfinishedSessionIds(Date.now() / 1000 - 7 * 86400), ...onboardingChatIds()]
-              result = mergeArchivedSessions(result, pendingFirstSendReader(candidates))
+              result = mergeArchivedSessions(result, await pendingFirstSendReader(candidates))
             } catch { /* optional: never break ordinary Chats */ }
           }
           // A new chat whose first message a graceful restart holds stays listed as saved (wizard-ux issue 1362).
@@ -7358,7 +7380,7 @@ function buildWizardServer(options, lifetime) {
       // Project those exceptions fresh, separately from cacheable canonical rows, keeping
       // their order and preview positions.
       let reuseHead = true, pending = []
-      try { if (runQueue) pending = pendingFirstSendReader([...runQueue.recentUnfinishedSessionIds(Date.now() / 1000 - 7 * 86400), ...onboardingChatIds()]) } catch { reuseHead = false }
+      try { if (runQueue) pending = await pendingFirstSendReader([...runQueue.recentUnfinishedSessionIds(Date.now() / 1000 - 7 * 86400), ...onboardingChatIds()]) } catch { reuseHead = false }
       const projectHeadExtras = async () => {
         const extras = new Map()
         if (pending.length) {

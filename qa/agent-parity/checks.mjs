@@ -9,6 +9,8 @@ import { STATUS_PROTOCOL_INSTRUCTIONS } from '../../server/thread-status.mjs'
 import { notificationScene, checkBoundNotification, phoneReplyScene, checkPhoneReplyNote } from './scheduler-notify.mjs'
 
 const featureScenes = {
+  // wizard-ux#3165: the onboarding chat's listing as on a standard box (no Hermes state.db for main, canonical listing)
+  'chat-onboarding-state': kind => scene(kind, { followUpParity: true, canonicalSessionListing: true, canonicalSessionCacheMs: 0, pendingFirstSendReader: undefined, ...(kind === 'main' ? { hermesStatePath: '' } : {}) }),
   // wizard-os issue 1514: another chat holds the agent (Hermes reports a live turn on another thread), this one has none.
   'wait-behind-other-chat': async kind => {
     const stops = []
