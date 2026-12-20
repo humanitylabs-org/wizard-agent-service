@@ -50,14 +50,17 @@ async function boxWith(meet: Record<string, unknown> | null, others = true) {
     '?view=list&window=archive-50&fields=slim&limit=500&offset=0&include_children=false&overrides=%7B%7D']
   const each = async () => Promise.all(LISTS.map(async (q) => {
     const body: any = await (await fetch(`${base}/wizard/hermes/api/sessions${q}`)).json()
+    if (!q) last = body.data || body.sessions || []
     return (body.data || body.sessions || []).map((s: any) => s.id) as string[]
   }))
+  let last: any[] = []
+  const rows = () => last
   const ids = async () => {
     const lists = await each()
     for (const list of lists.slice(1)) expect(list.includes(MEET)).toBe(lists[0].includes(MEET))
     return lists[0]
   }
-  return { onboarding, ids, reads }
+  return { onboarding, ids, rows, reads }
 }
 const meetRow = (extra: Record<string, unknown> = {}) => ({ id: MEET, source: 'api_server', title: 'Meet Wizard', message_count: 0, started_at: now - 60, ended_at: null, ...extra })
 const setupWrite = { chat: MEET, startedAt: '2026-12-20T02:49:58Z', host: 'mac', at: 'welcome', log: [] }
@@ -83,8 +86,15 @@ describe('the onboarding chat without state.db (wizard-ux#3165)', () => {
     expect(await box.ids()).toEqual([MEET])
   }, 20_000)
 
-  it('leaves an archived or hidden Meet chat out, and one Hermes no longer has', async () => {
-    for (const row of [meetRow({ archived: true }), meetRow({ hidden: 1 }), null]) {
+  it('lists an archived Meet chat as archived (Chats › Archive), like any chat', async () => {
+    const box = await boxWith(meetRow({ archived: true }))
+    expect((await box.onboarding(setupWrite)).status).toBe(200)
+    expect(await box.ids()).toContain(MEET)
+    expect(box.rows().find((s: any) => s.id === MEET)?.archived).toBe(true)
+  }, 20_000)
+
+  it('leaves a hidden Meet chat out, and one Hermes no longer has', async () => {
+    for (const row of [meetRow({ hidden: 1 }), null]) {
       const box = await boxWith(row)
       expect((await box.onboarding(setupWrite)).status).toBe(200)
       expect(await box.ids()).not.toContain(MEET)

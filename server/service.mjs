@@ -5438,7 +5438,7 @@ function buildWizardServer(options, lifetime) {
   }
   // wizard-ux#3165: without state.db, the onboarding's Meet chat (no Hermes message until the owner sends one) read from
   // Hermes by id (kept 10 s, a page waits at most 3 s), listed like a first send on its way. Once it holds a message
-  // Hermes lists it itself; archived or hidden it stays out, as with state.db.
+  // Hermes lists it itself. Archived it is listed as archived (Chats' Archive, like any chat); hidden it stays out.
   const onboardingChatRowsHttp = async (ids) => {
     const want = onboardingChatIds().filter(id => ids.includes(id))
     if (!want.length) return []
@@ -5446,10 +5446,10 @@ function buildWizardServer(options, lifetime) {
     const out = []
     for (const id of want) {
       const row = rows.get(id), state = sessionStateOf(row)
-      if (!row || row.id !== id || state?.archived || state?.hidden || row.is_internal_child || row.parent_session_id || Number(row.message_count) > 0) continue
+      if (!row || row.id !== id || state?.hidden || row.is_internal_child || row.parent_session_id || Number(row.message_count) > 0) continue
       out.push({ id, source: row.source, model: row.model ?? null, title: row.title ?? null, started_at: row.started_at, ended_at: row.ended_at ?? null,
         end_reason: row.end_reason ?? null, message_count: 0, parent_session_id: null, last_active: Number(row.last_active) || row.started_at,
-        pinned: Boolean(row.pinned), archived: false, hidden: false, wizard_pending_first_send: true })
+        pinned: Boolean(row.pinned), archived: state?.archived === true, hidden: false, wizard_pending_first_send: true })
     }
     return out
   }
