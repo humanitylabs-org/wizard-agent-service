@@ -943,6 +943,14 @@ export const serverChecks = {
     const chat = `wizard_parity_onboarding_${s.kind}`.replace(/[^A-Za-z0-9._:-]/g, '_')
     assert.equal((await put({ chatOnboarding: { chat, startedAt: '2026-12-11T02:00:00Z', host: 'mac', at: 'phone', paused: false, steps: {}, log: ['bot:welcome:a', 'me:welcome.start:b', 'bot:importer:b', 'me:importer.later:c', 'bot:later-importer:c', 'bot:phone:c'] } })).status, 200)
     await s.request('/api/sessions', post({ id: chat }))
+    // wizard-ux#3165: before it holds a message the onboarding chat is in main's Chats list, also in the shell's windowed
+    // list, so the shell can pin it in Inbox (read by id from Hermes: this scene has no state.db, as on a standard box).
+    // Policy onboarding-main-agent: setup (and the Welcome's Say hello) make it on the main agent only, so a routed
+    // agent's list stays its own listing, which leaves a chat with no message out; the exception never leaks into it.
+    for (const q of ['?limit=100', '?view=list&window=archive-50&limit=100&offset=0&include_children=false']) {
+      const r = await s.request('/api/sessions' + q); assert.equal(r.status, 200)
+      assert.equal((await r.json()).data.some(x => x.id === chat), s.kind === 'main', `${s.kind}: the onboarding chat with no message is listed on main only (${q})`)
+    }
     await admit(s, { session_id: chat, input: 'Synthetic question mid-setup' })
     const told = sent(s).instructions
     assert.ok(told.includes("Onboarding: this chat is the owner's setup chat") && told.includes('Importer (bring chats from ChatGPT/Claude): left for later') && told.includes('"Continue setup"'), `${s.kind}: the onboarding chat's run gets the onboarding note`)
