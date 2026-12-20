@@ -2946,6 +2946,21 @@
       "policy_exemptions": []
     },
     {
+      "id": "chat-owner-copy-share",
+      "description": "humanitylabs-org/wizard-ux#3177 (James asked; on for everyone): the owner's own text messages in a Chats thread carry the same Copy and Share as agent replies (same buttons, icons, handlers). Copy puts his exact words on the clipboard (text/markdown = the source, readable text/plain); Share opens Wizard's share sheet with his words and no 'From Wizard:' line. Photo- or voice-only messages get no text buttons; reply Copy/Share unchanged. Shell only and the same message markup for every agent kind: no Service, route or message change.",
+      "layer": "ux",
+      "how_to_test": "In wizard-ux run node tests/qa-owner-copy-share.cjs: the same synthetic thread in a main thread (phone, desktop, narrow; dark and light) and routed to a host profile, a container and a restricted agent (read through /sessions?agent=, opened from the Chats list) on phone and desktop. Under the owner's message Copy gives text/markdown equal to the typed text, a plain message pasted with Ctrl+V into the composer is the exact text, Share's Other apps hands exactly that text to navigator.share, the photo-only message has no Copy/Share, and reply Copy/Share still carry the source and the From line. QA_EXPECT=broken against an older tree shows no buttons. Synthetic browser evidence, not live box proof.",
+      "source_refs": [
+        "wizard-ux/web/core/chats-attach.js",
+        "wizard-ux/web/core/chats-bind.js"
+      ],
+      "reference_tests": [
+        "wizard-ux/tests/qa-owner-copy-share.cjs"
+      ],
+      "fixture": null,
+      "policy_exemptions": []
+    },
+    {
       "id": "pending-first-send",
       "description": "Create an empty main/agent thread and send once",
       "layer": "ux",
