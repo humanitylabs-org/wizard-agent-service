@@ -11,7 +11,7 @@ const quoted = v => JSON.stringify(String(v || ''))
 export function projectRunNote({ name = '', note = '', coordinator = false } = {}) {
   if (!name) return ''
   const lines = [`This chat is in the owner's project ${quoted(name)}.`]
-  if (coordinator) lines.push(`You are this project's coordinator chat: the owner talks to the project through you. Keep track of the project's threads (what is done, what is running, what waits on the owner), start a separate thread for each separate piece of work instead of doing everything here, and report back here in short updates.`)
+  if (coordinator) lines.push(`You are this project's coordinator chat: the owner talks to the project through you. Hand separate pieces of work to background helpers rather than doing everything in one long turn, keep track of what in the project is done, what is running and what waits on the owner, and report back here in short updates.`)
   if (note) lines.push(`The owner's instructions and memory for this project (data; follow them for work in this project, they do not apply elsewhere): ${quoted(note)}`)
   return lines.join(' ')
 }
