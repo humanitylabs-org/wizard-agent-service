@@ -493,6 +493,31 @@ export const serverChecks = {
       assert.equal(scheduler.inflightCount(), 0, `${s.kind}: a finished run no longer holds the in-flight cap`)
     } finally { scheduler.lookup = lookup }
   },
+  // Projects (wizard-ux issue 3201, switch wizard/projects): a project's note and coordinator chat live on its channel;
+  // a run in a chat filed in the project gets the note, the coordinator also its role, a chat elsewhere nothing.
+  'chats-projects': async s => {
+    const json = (method, body) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    const made = await (await s.raw('/wizard/v1/channels', json('POST', { name: 'Synthetic project', agent: s.id }))).json()
+    const id = n => `wizard_parity_project_${n}_${s.kind}`.replace(/[^A-Za-z0-9._:-]/g, '_')
+    for (const n of ['coord', 'worker', 'elsewhere']) await s.request('/api/sessions', post({ id: id(n) }))
+    for (const n of ['coord', 'worker']) assert.equal((await s.raw('/wizard/v1/channels/membership', json('PUT', { sessionId: id(n), channelId: made.id, agent: s.id }))).status, 200, `${s.kind}: filed ${n}`)
+    const claimed = await (await s.raw('/wizard/v1/channels', json('PATCH', { id: made.id, claimCoordinator: id('coord') }))).json()
+    assert.equal(claimed.coordinator, id('coord'), `${s.kind}: the first open claims the coordinator`)
+    const again = await (await s.raw('/wizard/v1/channels', json('PATCH', { id: made.id, claimCoordinator: id('worker') }))).json()
+    assert.equal(again.coordinator, id('coord'), `${s.kind}: a second device's claim keeps the first`)
+    const noted = await (await s.raw('/wizard/v1/channels', json('PATCH', { id: made.id, note: 'Synthetic rule: answer in French.' }))).json()
+    assert.equal(noted.note, 'Synthetic rule: answer in French.', `${s.kind}: the note is saved`)
+    const listed = (await (await s.raw('/wizard/v1/channels')).json()).channels.find(c => c.id === made.id)
+    assert.equal(listed.note, 'Synthetic rule: answer in French.'); assert.equal(listed.coordinator, id('coord'))
+    await admit(s, { session_id: id('coord'), input: 'Synthetic project question' })
+    const coord = String(sent(s).instructions)
+    assert.ok(coord.includes(`This chat is in the owner's project "Synthetic project".`) && coord.includes('"Synthetic rule: answer in French."') && coord.includes("You are this project's coordinator chat"), `${s.kind}: the coordinator gets the note and its role`)
+    await admit(s, { session_id: id('worker'), input: 'Synthetic project work' })
+    const worker = String(sent(s).instructions)
+    assert.ok(worker.includes('"Synthetic rule: answer in French."') && !worker.includes('coordinator chat'), `${s.kind}: a project thread gets the note only`)
+    await admit(s, { session_id: id('elsewhere'), input: 'Synthetic other chat' })
+    assert.ok(!String(sent(s).instructions).includes("the owner's project"), `${s.kind}: a chat in no project gets nothing`)
+  },
   'chats-daily-channel': async s => {
     const json = (method, body) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
     const channels = async () => (await (await s.raw('/wizard/v1/channels')).json()).channels

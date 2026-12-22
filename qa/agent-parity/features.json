@@ -1352,6 +1352,22 @@
       "policy_exemptions": []
     },
     {
+      "id": "chats-projects",
+      "description": "Projects (wizard-ux issue 3201, the shell's switch wizard/projects, off by default): a channel's project note (the owner's instructions and memory for that project, at most 4000 characters) and its coordinator chat are kept in the channel store, set with PATCH /wizard/v1/channels (note, coordinator, claimCoordinator: only while there is none) and listed on the channel. While the switch is on, a run in a chat filed in the project gets the project's note in its run note, and the coordinator chat also its role; a chat in no project gets nothing.",
+      "layer": "server",
+      "how_to_test": "Through each runtime's actual Service HTTP route (main, host-profile, container TCP, restricted Unix ingress) with channelStore and projects on: make a channel for the agent, file two chats in it, claim the coordinator twice (the second claim keeps the first), save a note, read both back from GET /wizard/v1/channels, then admit a run in the coordinator (note and role in its instructions), in the other project chat (note only) and in a chat in no project (no project line). tests/project-notes.test.ts covers the store fields, refusals, removal and the note for every agent kind. Synthetic HTTP fixture evidence, not live box proof.",
+      "source_refs": [
+        "server/project-notes.mjs",
+        "server/channel-store.mjs",
+        "server/service.mjs"
+      ],
+      "reference_tests": [
+        "tests/project-notes.test.ts"
+      ],
+      "fixture": "chats-projects",
+      "policy_exemptions": []
+    },
+    {
       "id": "chats-agent-filing",
       "description": "Chats channels phase 3 (issue 441, on with the channel store): the status line's channel field (space as an alias) files an unfiled chat into one of the agent's own channels, the run note carries the channel catalogue and the post-name title rule, and a chat the scheduler opens is filed into its job's channel or, by default, the main agent's Alerts channel.",
       "layer": "server",
