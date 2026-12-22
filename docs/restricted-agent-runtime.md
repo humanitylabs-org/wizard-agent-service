@@ -111,8 +111,13 @@ reports `504 agent_sync_timeout`. Lifecycle locks are per restricted agent; lega
 shared lock. Imports must run as uid 10000 inside the agent container. Shares still report
 `409 agent_unavailable` until in-container placement exists.
 
-The restricted runtime has no Tinfoil attestation sidecar. Tinfoil restricted agents remain refused with
-`409 restricted_provider_unsupported`; private agents need a confidential provider or local model.
+An agent on Tinfoil gets the official attestation proxy (`tinfoil-proxy`, the image container agents use) as a
+`tinfoil` sidecar from a per-agent override (`agents/<id>/runtime/tinfoil.json`, `tinfoil_override` in
+`agent_runtime.py`; wizard-os issue 1801). It sits on the agent's sandbox under the alias its `config.yaml` calls
+(`agent-<id>-tinfoil:3301`, the agent reaches it directly via `NO_PROXY`) and on the uplink for its own way out:
+verifying the enclave needs Sigstore's TUF CDN and Tinfoil's hosts, and it only ever forwards to the verified
+enclave. A private agent also gets the confidential web-search proxy in the same network namespace (`:3302`). The
+override holds no key; the agent sends its own `TINFOIL_API_KEY` from its managed `.env`.
 
 ## Verification
 

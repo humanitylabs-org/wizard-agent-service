@@ -164,13 +164,65 @@ class RestrictedDriverTest(unittest.TestCase):
             self.assertIn("--remove-orphans", up)
             self.assertEqual(up[:3], ["compose", "-p", "agent-legacy"])
 
-    def test_tinfoil_agents_are_refused_before_anything_runs(self):
+    def tinfoil_agent(self, privacy):
         agent = agent_folder(self.tmp / "agents", "daily", {"uplink": "10.250.0.16/28", "sandbox": "10.251.0.16/28"})
-        agent["model"] = {"provider": "tinfoil"}
+        agent["model"], agent["privacy"] = {"provider": "tinfoil"}, privacy
+        return agent
+
+    def compose_files(self):
+        up = next(args for args, _ in self.calls if args[0] == "compose" and "up" in args)
+        return [up[i + 1] for i, arg in enumerate(up) if arg == "-f"]
+
+    def test_tinfoil_agents_run_with_the_attestation_proxy(self):
+        # Issue 1801: a restricted agent on Tinfoil (every private agent there) used to be refused with
+        # restricted_provider_unsupported. It now gets the same attestation proxy container agents have.
+        for privacy in ("private", "standard"):
+            with self.subTest(privacy=privacy):
+                shutil.rmtree(self.tmp / "agents", ignore_errors=True)
+                self.calls.clear()
+                agent = self.tinfoil_agent(privacy)
+                with mock.patch.object(ar.Agents, "tinfoil_key", lambda _self: "tk-1801"):
+                    result = self.driver.apply(agent)
+                self.assertTrue(result["ok"])
+                self.assertIn("TINFOIL_API_KEY=tk-1801", (self.tmp / "agents/daily/managed/.env").read_text())
+                files = self.compose_files()
+                override = self.tmp / "agents/daily/runtime/tinfoil.json"
+                self.assertEqual(files, [str(self.driver.compose_file), str(override)])
+                services = json.loads(override.read_text())["services"]
+                proxy = services["tinfoil"]
+                self.assertEqual(proxy["image"], ar.DEFAULT_PROXY_IMAGE)
+                # The agent's config.yaml calls http://agent-<id>-tinfoil:3301/v1 (server/agents.mjs hermesConfigYaml).
+                self.assertEqual(proxy["networks"], {"sandbox": {"aliases": ["agent-daily-tinfoil"]}, "uplink": {}})
+                self.assertEqual(proxy["command"][proxy["command"].index("--allowed-host") + 1], "agent-daily-tinfoil")
+                self.assertEqual(proxy["cap_drop"], ["ALL"])
+                self.assertTrue(proxy["read_only"])
+                self.assertNotIn("environment", proxy)   # no key and no egress detour
+                self.assertNotIn("volumes", proxy)
+                agent_env = services[ar.RESTRICTED_SERVICE]["environment"]
+                self.assertIn("agent-daily-tinfoil", agent_env["NO_PROXY"].split(","))
+                self.assertEqual(agent_env["NO_PROXY"], agent_env["no_proxy"])
+                self.assertEqual(services[ar.RESTRICTED_SERVICE]["depends_on"], {"tinfoil": {"condition": "service_started"}})
+                self.assertNotIn("tk-1801", override.read_text())
+                search = services.get("tinfoil-search")
+                if privacy == "private":
+                    self.assertEqual(search["network_mode"], "service:tinfoil")
+                    self.assertIn("websearch.tinfoil.sh", search["command"])
+                    self.assertEqual(search["command"][search["command"].index("--allowed-host") + 1], "agent-daily-tinfoil")
+                else:
+                    self.assertIsNone(search)
+
+    def test_tinfoil_needs_the_key_before_anything_runs(self):
+        agent = self.tinfoil_agent("private")
         with self.assertRaises(ar.RuntimeFailure) as raised:
             self.driver.apply(agent)
-        self.assertEqual((raised.exception.code, raised.exception.status), ("restricted_provider_unsupported", 409))
-        self.assertEqual(self.calls, [])
+        self.assertEqual((raised.exception.code, raised.exception.status), ("provider_not_configured", 503))
+        self.assertFalse(any(args[0] == "compose" for args, _ in self.calls))
+
+    def test_other_providers_get_no_tinfoil_proxy(self):
+        agent = agent_folder(self.tmp / "agents", "daily", {"uplink": "10.250.0.16/28", "sandbox": "10.251.0.16/28"})
+        self.driver.apply(agent)
+        self.assertEqual(self.compose_files(), [str(self.driver.compose_file)])
+        self.assertFalse((self.tmp / "agents/daily/runtime/tinfoil.json").exists())
 
     def test_sync_writes_through_a_fresh_temp_dir_and_renames(self):
         agent = agent_folder(self.tmp / "agents", "daily", {"uplink": "10.250.0.16/28", "sandbox": "10.251.0.16/28"})

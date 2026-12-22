@@ -226,13 +226,8 @@ describe('agents registry and API', () => {
     const dir = box()
     const main = await fakeHermes('main')
     const { base } = await start(dir, main, { agentIsolation: 'restricted', agentGatewayUrl: 'http://wizard-agent-service:8923/wizard/mcp' })
-    const create = (label: string, key: string, model = { provider: 'anthropic', model: 'claude-opus-5-5' }) => fetch(`${base}/wizard/v1/agents`, json({ label, harness: 'hermes', model, permissions: { preset: 'standard' } }, { 'Idempotency-Key': key }))
+    const create = (label: string, key: string, model = { provider: 'anthropic', model: 'claude-opus-5-5' }, preset = 'standard') => fetch(`${base}/wizard/v1/agents`, json({ label, harness: 'hermes', model, permissions: { preset } }, { 'Idempotency-Key': key }))
     const make = async (label: string, key: string) => (await (await create(label, key)).json()).agent
-    // No Tinfoil attestation sidecar in the restricted runtime yet: refused up front, and nothing is created.
-    const tinfoil = await create('Confidential', 'restricted-0', { provider: 'tinfoil', model: 'glm-5-3' })
-    expect(tinfoil.status).toBe(409)
-    expect(await tinfoil.json()).toMatchObject({ error: 'restricted_provider_unsupported' })
-    expect(existsSync(join(dir, 'agents', 'confidential'))).toBe(false)
     const first = await make('Daily', 'restricted-1')
     const second = await make('Other', 'restricted-2')
     const stored = (id: string) => JSON.parse(readFileSync(join(dir, 'agents', id, 'agent.json'), 'utf8'))
@@ -247,10 +242,20 @@ describe('agents registry and API', () => {
     expect(readdirSync(join(dir, 'agents', first.id, 'home'))).toEqual([])
     // The network allocation is not part of the public agent shape.
     expect(JSON.stringify(first)).not.toContain('10.250.')
-    // ...and an existing restricted agent cannot move onto Tinfoil either.
+    // Issue 1801: Private + Tinfoil (the only confidential provider) is created; the runtime gives it the attestation
+    // proxy its config calls (ops/agent-runtime tinfoil_override), instead of a 409 restricted_provider_unsupported.
+    const tinfoil = await create('Confidential', 'restricted-0', { provider: 'tinfoil', model: 'glm-5-3' }, 'private')
+    expect(tinfoil.status).toBe(201)
+    const confidential = (await tinfoil.json()).agent
+    expect(confidential).toMatchObject({ privacy: 'private', model: { provider: 'tinfoil', model: 'glm-5-3' } })
+    expect(stored(confidential.id).runtime).toMatchObject({ isolation: 'restricted', network: { uplink: '10.250.0.48/28', sandbox: '10.251.0.48/28' } })
+    const privateConfig = readFileSync(join(dir, 'agents', confidential.id, 'managed', 'config.yaml'), 'utf8')
+    expect(privateConfig).toContain(`base_url: "http://agent-${confidential.id}-tinfoil:3301/v1"`)
+    expect(privateConfig).toContain(`http://agent-${confidential.id}-tinfoil:3302/mcp`)
+    // ...and an existing restricted agent can move onto Tinfoil too.
     const moved = await fetch(`${base}/wizard/v1/agents/${first.id}`, { ...json({ model: { provider: 'tinfoil', model: 'glm-5-3' } }), method: 'PATCH' })
-    expect(moved.status).toBe(409)
-    expect(stored(first.id).model.provider).toBe('anthropic')
+    expect(moved.status).toBe(200)
+    expect(stored(first.id).model.provider).toBe('tinfoil')
   })
 
   it('routes sealed-agent session reads and writes over ingress while preserving its own API key', async () => {

@@ -421,18 +421,33 @@ def claude_mount_of(volumes) -> str:
     return str(found[-1]) if found else ""
 
 
-def private_search_service(agent: dict, proxy_image: str) -> dict:
+def tinfoil_proxy_service(proxy_image: str, host: str) -> dict:
+    """The official Tinfoil attestation proxy: verifies the enclave, then forwards only to it. `host` is the name the
+    agent calls it by (the only Host header it accepts)."""
+    return {
+        "image": proxy_image,
+        "command": ["--bind", "0.0.0.0", "--port", "3301", "--allowed-host", host, "--log-format", "json"],
+        "restart": "unless-stopped",
+        "read_only": True,
+        "tmpfs": ["/tmp", "/root/.cache"],
+        "security_opt": ["no-new-privileges:true"],
+        "cap_drop": ["ALL"],
+    }
+
+
+def private_search_service(agent: dict, proxy_image: str, proxy: str = "", host: str = "") -> dict:
     """Official websearch attestation proxy; no second network/uplink or key copy.
 
     Share the existing per-agent inference namespace, not Runtipi's shared main
     network. MCP calls supply the same non-printing managed bearer as inference.
+    `proxy` is the inference proxy's service, `host` the name the agent calls it by (both default to its service name).
     """
-    _, proxy = service_names(agent)
+    proxy = proxy or service_names(agent)[1]
     return {
         "image": proxy_image,
         "network_mode": f"service:{proxy}",
         "depends_on": [proxy],
-        "command": ["--bind", "0.0.0.0", "--port", "3302", "--allowed-host", proxy,
+        "command": ["--bind", "0.0.0.0", "--port", "3302", "--allowed-host", host or proxy,
                     "--host", "websearch.tinfoil.sh", "--repo", "tinfoilsh/confidential-websearch",
                     "--log-format", "json"],
         "restart": "unless-stopped", "read_only": True,
@@ -474,15 +489,7 @@ def compose_doc(agent: dict, *, image: str, proxy_image: str, home_source: str, 
         doc_volumes["claude-login"] = {"name": CLAUDE_LOGIN_VOLUME, "external": True}
     if (agent.get("model") or {}).get("provider") == "tinfoil":
         hermes["depends_on"] = [proxy]
-        services[proxy] = {
-            "image": proxy_image,
-            "command": ["--bind", "0.0.0.0", "--port", "3301", "--allowed-host", proxy, "--log-format", "json"],
-            "restart": "unless-stopped",
-            "read_only": True,
-            "tmpfs": ["/tmp", "/root/.cache"],
-            "security_opt": ["no-new-privileges:true"],
-            "cap_drop": ["ALL"],
-        }
+        services[proxy] = tinfoil_proxy_service(proxy_image, proxy)
     if wants_private_search(agent):
         services[f"{main}-search"] = private_search_service(agent, proxy_image)
         hermes["depends_on"].append(f"{main}-search")
@@ -602,12 +609,43 @@ def machines_override(agents: "Agents", agent: dict) -> Path | None:
     return path
 
 
+RESTRICTED_TINFOIL = "tinfoil"
+
+
+def tinfoil_override(agents: "Agents", agent: dict, proxy_image: str) -> Path | None:
+    """The Tinfoil attestation proxy for a restricted agent on Tinfoil (wizard-os issue 1801), as container agents
+    have it: the official proxy, reached on the agent's sandbox under the name its config.yaml already calls
+    (`agent-<id>-tinfoil`, server/agents.mjs hermesConfigYaml), with the uplink as its own way out (like egress; it
+    needs Sigstore and Tinfoil's hosts to verify the enclave and only ever forwards to that enclave). A private agent
+    also gets the confidential web-search proxy in the same network namespace. The agent calls it directly, not
+    through egress (which takes HTTPS CONNECT only). No key here: the agent sends its own from its .env."""
+    if not restricted(agent) or (agent.get("model") or {}).get("provider") != "tinfoil":
+        return None
+    host = f"agent-{agent['id']}-tinfoil"
+    limits = {"mem_limit": "256m", "cpus": 0.5, "pids_limit": 128, "ipc": "private"}
+    proxy = {**tinfoil_proxy_service(proxy_image, host), **limits,
+             "networks": {"sandbox": {"aliases": [host]}, "uplink": {}}}
+    no_proxy = f"edge,localhost,127.0.0.1,{host}"
+    services = {
+        RESTRICTED_TINFOIL: proxy,
+        RESTRICTED_SERVICE: {"depends_on": {RESTRICTED_TINFOIL: {"condition": "service_started"}},
+                             "environment": {"NO_PROXY": no_proxy, "no_proxy": no_proxy}},
+    }
+    if wants_private_search(agent):
+        services[f"{RESTRICTED_TINFOIL}-search"] = {**private_search_service(agent, proxy_image, RESTRICTED_TINFOIL, host),
+                                                    **limits}
+    path = agents.root / agent["id"] / "runtime" / "tinfoil.json"
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    path.write_text(json.dumps({"services": services}))   # images and names only; never a key
+    return path
+
+
 class RestrictedDriver:
     """Runs the pinned restricted runtime, optionally with its reviewed Claude grant override.
     Kept off Runtipi's shared network; the project holds the agent and its sidecars."""
 
-    def __init__(self, agents: Agents, runtime_dir: Path, image: str):
-        self.agents, self.image = agents, image
+    def __init__(self, agents: Agents, runtime_dir: Path, image: str, proxy_image: str = DEFAULT_PROXY_IMAGE):
+        self.agents, self.image, self.proxy_image = agents, image, proxy_image or DEFAULT_PROXY_IMAGE
         self.runtime_dir = runtime_dir.resolve()
         self.compose_file = self.runtime_dir / "compose.yml"
         verify_vendored(self.runtime_dir)
@@ -668,6 +706,9 @@ class RestrictedDriver:
         machines = machines_override(self.agents, agent)
         if machines:
             files += ["-f", str(machines)]
+        tinfoil = tinfoil_override(self.agents, agent, self.proxy_image)
+        if tinfoil:
+            files += ["-f", str(tinfoil)]
         override = self.agents.root / agent["id"] / "import-runtime.json"
         if agent.get("imported") and override.is_file():
             files += ["-f", str(override)]
@@ -736,9 +777,6 @@ class RestrictedDriver:
                    env={"CLAUDE_CODE_OAUTH_TOKEN": "", "CLAUDE_TOKEN_FILE": ""})
 
     def _prepare(self, agent: dict) -> None:
-        if (agent.get("model") or {}).get("provider") == "tinfoil":
-            # No Tinfoil attestation sidecar in the restricted runtime yet; the Service refuses this too.
-            raise RuntimeFailure("restricted_provider_unsupported", 409)
         if agent["runtime"].get("admission") == "importing":
             raise RuntimeFailure("agent_import_in_progress", 409)
         # The Service must create the socket before Docker; never let bind-mount auto-create a directory.
@@ -2465,7 +2503,8 @@ def main(argv: list[str] | None = None) -> int:
         driver = ComposeDriver(agents, args.image, args.proxy_image, args.builder_dir)
     restricted_driver = None
     if (args.restricted_runtime_dir / "compose.yml").exists():
-        restricted_driver = RestrictedDriver(agents, args.restricted_runtime_dir, os.environ.get("WIZARD_RESTRICTED_AGENT_IMAGE", ""))
+        restricted_driver = RestrictedDriver(agents, args.restricted_runtime_dir, os.environ.get("WIZARD_RESTRICTED_AGENT_IMAGE", ""),
+                                             args.proxy_image)
     incognito = IncognitoManager(driver, docker=docker, failure=RuntimeFailure, image=DEFAULT_IMAGE,
         proxy_image=DEFAULT_PROXY_IMAGE, container_for=container_for, owner=args.incognito_owner)
     main_agent = MainAgent(agents.root, args.main_container, args.main_hermes_home, args.main_hermes_python)

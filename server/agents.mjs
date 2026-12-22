@@ -411,16 +411,6 @@ export const RESTRICTED_GATEWAY_URL = 'http://edge:8923/wizard/mcp'
 // read-only by ops/agent-runtime/agent_runtime.py BUILDER_MOUNT; the main agent uses the same path).
 export const SYSTEM_SKILLS_DIR = '/opt/wizard-builder/current/system-skills'
 
-/**
- * The restricted runtime has no Tinfoil attestation sidecar yet, so an agent on Tinfoil cannot run there. Refuse the
- * combination up front instead of starting an agent whose model route does not exist.
- */
-export function assertIsolationSupports(agent) {
-  if (agent.runtime?.isolation === 'restricted' && agent.model?.provider === TINFOIL.id) {
-    fail(409, 'restricted_provider_unsupported', 'agent.runtime.isolation', 'the restricted runtime has no Tinfoil attestation sidecar yet')
-  }
-}
-
 export function wantsGateway(agent, gatewayUrl) {
   if (!gatewayUrl) return false
   return true // Own Spaces are built-in, including private agents with no ticked apps.
@@ -1241,7 +1231,6 @@ export function createAgentRegistry(options = {}) {
     assertPrivateWalls(agent)
     assertNoStandardOnlyApps(agent, standardOnlyApps())
     assertStandardTransport(agent)
-    assertIsolationSupports(agent)
     mkdirSync(folder(id), { recursive: false, mode: 0o700 })
     try {
       writeHarnessFiles(agent)
@@ -1379,7 +1368,6 @@ export function createAgentRegistry(options = {}) {
     assertPrivateWalls(next)
     assertNoStandardOnlyApps(next, standardOnlyApps(), agent)
     assertStandardTransport(next)
-    assertIsolationSupports(next)
     // An unchanged update still re-applies a config an older release wrote (e.g. a new vision helper).
     const harnessPermissions = permissions => { const { other_agents, shared_with_agents, ...rest } = permissions; return rest }
     const harnessChanged = JSON.stringify([agent.model, harnessPermissions(agent.permissions)]) !== JSON.stringify([next.model, harnessPermissions(next.permissions)]) || harnessStale(next)
