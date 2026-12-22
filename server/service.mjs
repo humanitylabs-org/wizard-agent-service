@@ -8112,8 +8112,9 @@ function buildWizardServer(options, lifetime) {
   reachOut = scheduler ? agentReachOutTools({ scheduler, running: () => scheduler.running(), mainAgent: GATEWAY_MAIN_AGENT,
     timezone: () => options.schedulerTimezone || readSettings(settingsPath).settings.clock?.timezone || 'Asia/Bangkok',
     now: options.schedulerNow ?? Date.now,
-    projectOf: (agentId, sessionId) => projectChannelOf(agentId, sessionId),
-    ownsThread: (agentId, sessionId) => agentId !== GATEWAY_MAIN_AGENT && Boolean(agents?.pinnedAgents(sessionId)?.includes(agentId)) }) : null
+    projectOf: (agentId, sessionId) => projectChannelOf(agentId === GATEWAY_MAIN_AGENT ? MAIN_AGENT_ID : agentId, sessionId), mainProjects: () => projectsOn(),
+    // (the main agent, Projects only: a thread no routed agent holds is main's own)
+    ownsThread: (agentId, sessionId) => agentId === GATEWAY_MAIN_AGENT ? !(agents?.pinnedAgents(sessionId)?.length) : Boolean(agents?.pinnedAgents(sessionId)?.includes(agentId)) }) : null
   const uploadStatePath = options.uploadStatePath ? resolve(String(options.uploadStatePath)) : ''
   // Uploads with a destination (the Files app) land in the owner's user-files root (user-files.mjs).
   let userFiles = null

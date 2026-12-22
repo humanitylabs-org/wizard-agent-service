@@ -44,6 +44,28 @@ describe('wizard_start_thread', () => {
     expect(await t.call('wizard_remind', {}, 'philosopher')).toBeUndefined()
   })
 
+  it('Projects on: the main agent may open a thread only from one of its project threads, and it joins the project', async () => {
+    const delivered: any[] = []
+    const s = scheduler(async (o: any) => { delivered.push(o); return { run_id: `run-${delivered.length}` } })
+    s.channelsOn = () => true
+    let on = false
+    const t = tools(s, { mainProjects: () => on, ownsThread: (agentId: string, sid: string) => agentId === 'hermes' ? PINS[sid] === 'hermes' || sid === 'wizard_other_main' : PINS[sid] === agentId,
+      projectOf: (agent: string, sid: string) => agent === 'hermes' && sid === 'wizard_main' ? 'trip' : '' })
+    expect(t.list('hermes')).toEqual([])
+    expect((await t.call(START_THREAD_TOOL, { title: 'Trip · Trains', instructions: 'x', from_session_id: 'wizard_main' }, 'hermes')).isError).toBe(true)
+    on = true
+    expect(t.list('hermes').map((tool: any) => tool.name)).toEqual([START_THREAD_TOOL])
+    expect(t.list('hermes')[0].inputSchema.required).toContain('from_session_id')
+    expect((await t.call(SCHEDULE_TOOL, { action: 'list' }, 'hermes')).isError).toBe(true)
+    expect((await t.call(START_THREAD_TOOL, { title: 'A · B', instructions: 'x' }, 'hermes')).isError).toBe(true)
+    expect((await t.call(START_THREAD_TOOL, { title: 'A · B', instructions: 'x', from_session_id: 'wizard_other_main' }, 'hermes')).isError).toBe(true)
+    expect((await t.call(START_THREAD_TOOL, { title: 'A · B', instructions: 'x', from_session_id: 'wizard_phil' }, 'hermes')).isError).toBe(true)
+    const opened = value(await t.call(START_THREAD_TOOL, { title: 'Trip · Trains', instructions: 'Compare the night trains.', from_session_id: 'wizard_main' }, 'hermes'))
+    expect(opened.opened).toBe(true)
+    expect(delivered).toHaveLength(1)
+    expect(delivered[0]).toMatchObject({ agent: 'hermes', channel: 'trip', thread: opened.session_id, createThread: true })
+  })
+
   it('a thread opened from a project thread joins that project (wizard-ux issue 3201); elsewhere it is filed as before', async () => {
     const delivered: any[] = []
     const s = scheduler(async (o: any) => { delivered.push(o); return { run_id: `run-${delivered.length}` } })

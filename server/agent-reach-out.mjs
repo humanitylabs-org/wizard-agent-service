@@ -51,6 +51,8 @@ const TOOLS = [
   },
 ]
 
+// The main agent's copy (Projects switch on): from_session_id is required, the project thread it is opened from.
+const PROJECT_START = { ...TOOLS[0], description: TOOLS[0].description + ' Main agent: only from a project thread (pass its id as from_session_id); the new thread joins that project.', inputSchema: { ...TOOLS[0].inputSchema, required: ['title', 'instructions', 'from_session_id'] } }
 const ok = (value) => ({ content: [{ type: 'text', text: JSON.stringify(value) }] })
 const bad = (text) => ({ content: [{ type: 'text', text }], isError: true })
 const clean = (value, max) => (typeof value === 'string' ? value.replace(/\s+/gu, ' ').trim().slice(0, max) : '')
@@ -86,13 +88,16 @@ export function localTime(isoString, timeZone) {
  */
 // `projectOf(agent, sessionId)`: the project channel a thread is filed in while the Projects switch is on ('' otherwise;
 // wizard-ux issue 3201): a thread opened from it joins that project.
-export function agentReachOutTools({ scheduler, running = () => false, mainAgent = 'hermes', ownsThread = () => false, timezone = () => 'UTC', now = Date.now, settleMs = 15_000, projectOf = () => '' }) {
+// `mainProjects()`: the Projects switch is on, so the main agent gets wizard_start_thread too, only to open a thread from
+// one of its project threads (a project's coordinator starts the project's threads); its other tools stay its plugin.
+export function agentReachOutTools({ scheduler, running = () => false, mainAgent = 'hermes', ownsThread = () => false, timezone = () => 'UTC', now = Date.now, settleMs = 15_000, projectOf = () => '', mainProjects = () => false }) {
   const project = (job) => {
     const p = scheduler.project(job)
     return { id: p.id, name: p.name, kind: p.agentMessage ? 'message' : p.kind, when: p.when, ...(p.window ? { window: p.window } : {}),
       timezone: p.timezone, nextRun: p.nextRun, nextRunLocal: localTime(p.nextRun, p.timezone), thread: p.thread, link: p.thread ? link(p.thread) : null,
       ...(p.lastRun ? { lastRun: { scheduledFor: p.lastRun.scheduledFor, outcome: p.lastRun.outcome } } : {}) }
   }
+  const mainOn = () => { try { return mainProjects() === true } catch { return false } }
   const mine = (agent) => scheduler.list().filter((job) => job.agent === agent && job.kind !== 'watch' && job.group !== START_GROUP)
 
   async function startThread(args, agent, caller) {
@@ -160,13 +165,21 @@ export function agentReachOutTools({ scheduler, running = () => false, mainAgent
   }
 
   return {
-    list: (agentId) => (scheduler && agentId && agentId !== mainAgent ? TOOLS : []),
+    list: (agentId) => (scheduler && agentId ? agentId !== mainAgent ? TOOLS : mainOn() ? [PROJECT_START] : [] : []),
     async call(name, args = {}, agentId) {
       if (!TOOLS.some((tool) => tool.name === name)) return undefined
-      if (!agentId || agentId === mainAgent) return bad('The main agent uses its own wizard_schedule plugin; this gateway tool is for routed agents.')
+      const mainStart = agentId === mainAgent && name === START_THREAD_TOOL && mainOn()
+      if (!agentId || (agentId === mainAgent && !mainStart)) return bad('The main agent uses its own wizard_schedule plugin; this gateway tool is for routed agents.')
       if (!scheduler) return bad('Starting threads and scheduled messages are not available on this box (the Wizard scheduler has no state).')
       if (!running()) return bad('The Wizard scheduler is switched off on this box (WIZARD_SCHEDULER is not 1), so nothing would be delivered. Tell the owner instead of promising it.')
       try {
+        // (the main agent: only from one of its project threads, and the new thread joins that project)
+        if (mainStart) {
+          const from = typeof args.from_session_id === 'string' ? args.from_session_id : ''
+          let inProject = false
+          try { inProject = !!from && SESSION.test(from) && !!(await ownsThread(agentId, from)) && !!(await projectOf(agentId, from)) } catch { inProject = false }
+          if (!inProject) return bad('The main agent opens a thread here only from one of its project threads: pass that thread\'s id as from_session_id.')
+        }
         return name === START_THREAD_TOOL ? await startThread(args, agentId, agentId) : await schedule(args, agentId, agentId)
       } catch (error) {
         return bad(error?.status ? String(error.message) : 'The request could not be saved.')
