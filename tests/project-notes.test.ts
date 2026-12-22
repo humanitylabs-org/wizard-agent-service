@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createChannelStore, channelRequest, PROJECT_NOTE_MAX } from '../server/channel-store.mjs'
-import { projectRunNote, projectNoteFor, projectChannelFor, PROJECTS_SWITCH } from '../server/project-notes.mjs'
+import { projectRunNote, projectNoteFor, projectChannelFor, mainOwnsThread, PROJECTS_SWITCH } from '../server/project-notes.mjs'
 
 const dirs: string[] = [], stores: any[] = []
 afterEach(() => { stores.splice(0).forEach(s => s.close()); dirs.splice(0).forEach(d => rmSync(d, { recursive: true, force: true })) })
@@ -44,6 +44,16 @@ describe('project fields in the channel store', () => {
     s.remove(c.id)
     const again = s.create({ name: 'Research', agent: 'hermes' })
     expect(again.note).toBeUndefined()
+  })
+})
+
+describe('main agent thread ownership (wizard_start_thread from a project thread)', () => {
+  it('a thread with no pins or pinned only to main is main\'s; one a routed agent holds is not', () => {
+    expect(mainOwnsThread(undefined)).toBe(true)
+    expect(mainOwnsThread([])).toBe(true)
+    expect(mainOwnsThread(['hermes'])).toBe(true)
+    expect(mainOwnsThread(['philosopher'])).toBe(false)
+    expect(mainOwnsThread(['hermes', 'philosopher'])).toBe(false)
   })
 })
 

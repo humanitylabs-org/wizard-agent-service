@@ -16,6 +16,11 @@ export function projectRunNote({ name = '', note = '', coordinator = false } = {
   return lines.join(' ')
 }
 
+/** Is a thread with these pins the main agent's own? No pins, or only main itself (a thread the owner has talked in). */
+export function mainOwnsThread(pins, main = 'hermes') {
+  return !(Array.isArray(pins) ? pins : []).some(agent => agent !== main)
+}
+
 /** The project channel id `sessionId` of `agent` is filed in ('' when none, or Alerts/Daily). */
 export function projectChannelFor(store, agent, sessionId) {
   if (!store || !sessionId) return ''

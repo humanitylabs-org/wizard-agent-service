@@ -63,7 +63,7 @@ import { readWithChannels, putWithChannels, patchWithChannels, spacesForMigratio
 import { createSpaceFiling } from './thread-spaces.mjs'
 import { createAutoTagger, readRecentChats } from './auto-tags.mjs'
 import { createChannelsSwitch, channelOn, channelPart } from './channels-switch.mjs'
-import { PROJECTS_SWITCH, projectNoteFor, projectChannelFor } from './project-notes.mjs'
+import { PROJECTS_SWITCH, projectNoteFor, projectChannelFor, mainOwnsThread } from './project-notes.mjs'
 import { replyButtonsNote, tapFreeWords } from './reply-buttons.mjs'
 import { createReplyActions, replyActionsNote } from './reply-actions.mjs'
 import { quickLinksNote } from './quick-links.mjs'
@@ -8113,8 +8113,9 @@ function buildWizardServer(options, lifetime) {
     timezone: () => options.schedulerTimezone || readSettings(settingsPath).settings.clock?.timezone || 'Asia/Bangkok',
     now: options.schedulerNow ?? Date.now,
     projectOf: (agentId, sessionId) => projectChannelOf(agentId === GATEWAY_MAIN_AGENT ? MAIN_AGENT_ID : agentId, sessionId), mainProjects: () => projectsOn(),
-    // (the main agent, Projects only: a thread no routed agent holds is main's own)
-    ownsThread: (agentId, sessionId) => agentId === GATEWAY_MAIN_AGENT ? !(agents?.pinnedAgents(sessionId)?.length) : Boolean(agents?.pinnedAgents(sessionId)?.includes(agentId)) }) : null
+    // (the main agent, Projects only: a thread no routed agent holds is main's own; once the owner talks in it, it is
+    // pinned to main itself, which still counts as main's)
+    ownsThread: (agentId, sessionId) => agentId === GATEWAY_MAIN_AGENT ? mainOwnsThread(agents?.pinnedAgents(sessionId), GATEWAY_MAIN_AGENT) : Boolean(agents?.pinnedAgents(sessionId)?.includes(agentId)) }) : null
   const uploadStatePath = options.uploadStatePath ? resolve(String(options.uploadStatePath)) : ''
   // Uploads with a destination (the Files app) land in the owner's user-files root (user-files.mjs).
   let userFiles = null
