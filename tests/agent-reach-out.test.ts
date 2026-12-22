@@ -44,6 +44,21 @@ describe('wizard_start_thread', () => {
     expect(await t.call('wizard_remind', {}, 'philosopher')).toBeUndefined()
   })
 
+  it('a thread opened from a project thread joins that project (wizard-ux issue 3201); elsewhere it is filed as before', async () => {
+    const delivered: any[] = []
+    const s = scheduler(async (o: any) => { delivered.push(o); return { run_id: `run-${delivered.length}` } })
+    s.channelsOn = () => true
+    const asked: any[] = []
+    const t = tools(s, { projectOf: (agent: string, sid: string) => { asked.push([agent, sid]); return sid === 'wizard_phil' ? 'trip' : '' } })
+    const opened = value(await t.call(START_THREAD_TOOL, { title: 'Trip · Trains', instructions: 'Compare the night trains.', from_session_id: 'wizard_phil' }, 'philosopher'))
+    expect(opened.opened).toBe(true)
+    expect(asked).toEqual([['philosopher', 'wizard_phil']])
+    expect(delivered[0]).toMatchObject({ channel: 'trip', thread: opened.session_id })
+    const plain = value(await t.call(START_THREAD_TOOL, { title: 'Other · Thing', instructions: 'Say hi.' }, 'philosopher'))
+    expect(delivered[1].thread).toBe(plain.session_id)
+    expect(delivered[1].channel).toBeUndefined()
+  })
+
   it('opens one pinned thread for the calling agent, runs its opening turn now, and dedupes a retried call', async () => {
     const delivered: any[] = []
     const s = scheduler(async (o: any) => { delivered.push(o); return { run_id: `run-${delivered.length}` } })

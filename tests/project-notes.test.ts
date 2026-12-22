@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createChannelStore, channelRequest, PROJECT_NOTE_MAX } from '../server/channel-store.mjs'
-import { projectRunNote, projectNoteFor, PROJECTS_SWITCH } from '../server/project-notes.mjs'
+import { projectRunNote, projectNoteFor, projectChannelFor, PROJECTS_SWITCH } from '../server/project-notes.mjs'
 
 const dirs: string[] = [], stores: any[] = []
 afterEach(() => { stores.splice(0).forEach(s => s.close()); dirs.splice(0).forEach(d => rmSync(d, { recursive: true, force: true })) })
@@ -69,6 +69,8 @@ describe('the project run note', () => {
       const worker = projectNoteFor(s, agent, 'wizard_worker')
       expect(worker).toContain('"Prefer trains."'); expect(worker).not.toContain('coordinator chat')
       expect(projectNoteFor(s, agent, 'wizard_elsewhere')).toBe('')
+      expect(projectChannelFor(s, agent, 'wizard_worker')).toBe(c.id)
+      expect(projectChannelFor(s, agent, 'wizard_elsewhere')).toBe('')
       const other = agent === 'hermes' ? 'host-ops' : 'hermes'
       expect(projectNoteFor(s, other, 'wizard_worker')).toBe('', 'another agent\'s chat with the same id is not in this project')
     })

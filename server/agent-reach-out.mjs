@@ -84,7 +84,9 @@ export function localTime(isoString, timeZone) {
  * (a routed agent owns a thread it is pinned to). `running()` is the scheduler timer. `settle(ms)` waits for the
  * first admission so the tool can answer "opened" rather than "queued"; it never decides success by itself.
  */
-export function agentReachOutTools({ scheduler, running = () => false, mainAgent = 'hermes', ownsThread = () => false, timezone = () => 'UTC', now = Date.now, settleMs = 15_000 }) {
+// `projectOf(agent, sessionId)`: the project channel a thread is filed in while the Projects switch is on ('' otherwise;
+// wizard-ux issue 3201): a thread opened from it joins that project.
+export function agentReachOutTools({ scheduler, running = () => false, mainAgent = 'hermes', ownsThread = () => false, timezone = () => 'UTC', now = Date.now, settleMs = 15_000, projectOf = () => '' }) {
   const project = (job) => {
     const p = scheduler.project(job)
     return { id: p.id, name: p.name, kind: p.agentMessage ? 'message' : p.kind, when: p.when, ...(p.window ? { window: p.window } : {}),
@@ -107,7 +109,10 @@ export function agentReachOutTools({ scheduler, running = () => false, mainAgent
     if (prior) return ok({ opened: true, already: true, session_id: prior.thread, title, link: link(prior.thread) })
     const thread = `wizard_agent_${randomUUID()}`
     // Paused one-shot plus Run now: one manual occurrence, outside the background-work trickle, never repeated.
-    const job = scheduler.create({ name: title, kind: 'run', agent, when: { once: new Date(at).toISOString() }, enabled: false, prompt },
+    // Projects (wizard-ux issue 3201): a thread opened from a project's thread is filed in that project.
+    let channel = ''
+    if (from && scheduler.channels) { try { channel = String(await projectOf(agent, from) || '') } catch { channel = '' } }
+    const job = scheduler.create({ name: title, kind: 'run', agent, when: { once: new Date(at).toISOString() }, enabled: false, prompt, ...(channel ? { channel } : {}) },
       { thread, threadTitle: title, group: START_GROUP, agentMessage: 'open' })
     const occurrence = scheduler.runNow(job.id)
     let state = 'opening'
