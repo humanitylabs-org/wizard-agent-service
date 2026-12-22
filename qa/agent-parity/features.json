@@ -2806,7 +2806,7 @@
       "id": "private-tinfoil-search",
       "description": "A private Tinfoil agent searches the web only through the pinned, attested Tinfoil websearch proxy (websearch.tinfoil.sh, repo tinfoilsh/confidential-websearch): the runtime adds a <agent>-search sidecar inside that agent's own attestation proxy namespace (no new uplink, ports, env or key copy) and the managed Hermes config points the tinfoil_search MCP server at it with the PII and injection check headers; ordinary web search stays disabled and standard agents and other providers get no search route.",
       "layer": "runtime",
-      "how_to_test": "Container and restricted agents can be private Tinfoil agents: main and host-profile have no attestation sidecar, so for those kinds verify no tinfoil_search route is rendered. A restricted private Tinfoil agent gets the proxy and search sidecar from tinfoil_override (ops/agent-runtime/test_agent_runtime.py RestrictedDriverTest, wizard-os issue 1801). For a private Tinfoil container agent, render compose (fresh recipe and installed legacy recipe through the Runtipi owner override, merged and read back) and its managed config.yaml; verify the sidecar shares the proxy network namespace and the MCP url is http://agent-<id>-tinfoil:3302/mcp with the safety headers. Synthetic fixture evidence, not live search proof.",
+      "how_to_test": "Container and restricted agents can be private Tinfoil agents: main and host-profile have no attestation sidecar, so for those kinds verify no tinfoil_search route is rendered. A restricted private Tinfoil agent gets the proxy and search sidecar from tinfoil_override (ops/agent-runtime/test_agent_runtime.py RestrictedDriverTest, wizard-os issue 1801). For a private Tinfoil container agent, render compose (fresh recipe and installed legacy recipe through the Runtipi owner override, merged and read back) and its managed config.yaml; verify the sidecar shares the proxy network namespace and the MCP url is http://agent-<id>-tinfoil:3302/mcp with the safety headers. The sidecar runs the pinned tinfoil-proxy (DEFAULT_PROXY_IMAGE, 0.2.9: 0.2.3 could not read the websearch enclave's attestation, issue 1019). A restricted agent's tinfoil_override is rewritten from the pinned image on every compose call. An installed container agent whose search sidecar is still on an older tinfoil-proxy image (in its recipe or an earlier override) is moved to the pinned image through the Runtipi owner override, once, when the helper starts (running agent restarted once; owner edits to the service still refused); restricted, host-profile and non-Tinfoil agents are left to their own path by that move (test_agent_runtime.py SystemSkillsMountTest). Synthetic fixture evidence, not live search proof.",
       "source_refs": [
         "server/agents.mjs",
         "ops/agent-runtime/agent_runtime.py"
@@ -2814,6 +2814,7 @@
       "reference_tests": [
         "tests/private-search.node.mjs",
         "ops/agent-runtime/test_private_search.py",
+        "ops/agent-runtime/test_agent_runtime.py",
         "ops/agent-runtime/test_incognito_runtime.py"
       ],
       "fixture": null,

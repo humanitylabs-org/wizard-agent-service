@@ -92,5 +92,63 @@ class PrivateSearchTests(unittest.TestCase):
         with self.assertRaises(ar.RuntimeFailure): driver._override(self.agent(),rt)
         self.assertEqual(rt.req.call_count,1)
 
+    def test_pinned_proxy_verifies_the_websearch_enclave(self):
+        # Issue 1019: 0.2.3 can't read websearch.tinfoil.sh's attestation ("cert_chain is not supported").
+        self.assertEqual(ar.DEFAULT_PROXY_IMAGE, 'ghcr.io/tinfoilsh/tinfoil-proxy:0.2.9')
+        self.assertTrue(ar.is_proxy_image(ar.DEFAULT_PROXY_IMAGE))
+        self.assertFalse(ar.is_proxy_image('ghcr.io/someone/else:1'))
+
+    def stale_driver(self, recipe):
+        driver=object.__new__(ar.RuntipiDriver)
+        driver.home_mount='stock'; driver.proxy_image=ar.DEFAULT_PROXY_IMAGE
+        driver._recipe_service=lambda agent, name: recipe
+        return driver
+
+    def store(self, compose):
+        from unittest.mock import Mock
+        state={'dockerCompose': json.dumps(compose), 'appEnv':''}
+        def req(method, path, payload=None):
+            if method == 'PUT':
+                state.update(payload)
+            return dict(state)
+        rt=Mock(); rt.req.side_effect=req
+        return state, rt
+
+    def test_earlier_override_with_old_proxy_moves_to_the_pinned_image(self):
+        old=ar.private_search_service(self.agent(), 'ghcr.io/tinfoilsh/tinfoil-proxy:0.2.3')
+        state, rt = self.store({'services': {'agent-synthetic': {'depends_on': ['agent-synthetic-search']},
+                                             'agent-synthetic-search': old}})
+        driver=self.stale_driver(None)
+        self.assertTrue(driver._search_image_stale(self.agent(), json.loads(state['dockerCompose'])['services']))
+        driver._override(self.agent(), rt)   # used to refuse as search_override_conflict
+        services=json.loads(state['dockerCompose'])['services']
+        self.assertEqual(services['agent-synthetic-search'], ar.private_search_service(self.agent(), ar.DEFAULT_PROXY_IMAGE))
+        self.assertFalse(driver._search_image_stale(self.agent(), services))
+        driver._override(self.agent(), rt)   # idempotent
+
+    def test_installed_recipe_with_old_proxy_gets_only_its_image_moved(self):
+        recipe=ar.private_search_service(self.agent(), 'ghcr.io/tinfoilsh/tinfoil-proxy:0.2.3')
+        state, rt = self.store({'services': {}})
+        driver=self.stale_driver(recipe)
+        self.assertTrue(driver._search_image_stale(self.agent(), {}))
+        driver._override(self.agent(), rt)
+        services=json.loads(state['dockerCompose'])['services']
+        self.assertEqual(services['agent-synthetic-search'], {'image': ar.DEFAULT_PROXY_IMAGE})
+        self.assertNotIn('depends_on', services.get('agent-synthetic', {}))   # the recipe already has it
+        self.assertFalse(driver._search_image_stale(self.agent(), services))
+        driver._override(self.agent(), rt)   # idempotent
+        current=self.stale_driver({**recipe, 'image': ar.DEFAULT_PROXY_IMAGE})
+        state2, rt2 = self.store({'services': {}})
+        current._override(self.agent(), rt2)
+        self.assertNotIn('agent-synthetic-search', json.loads(state2['dockerCompose'])['services'])
+
+    def test_owner_changes_to_the_search_service_are_still_refused(self):
+        old={**ar.private_search_service(self.agent(), 'ghcr.io/tinfoilsh/tinfoil-proxy:0.2.3'), 'ports': ['1:1']}
+        state, rt = self.store({'services': {'agent-synthetic-search': old}})
+        with self.assertRaises(ar.RuntimeFailure):
+            self.stale_driver(None)._override(self.agent(), rt)
+        custom={**ar.private_search_service(self.agent(), 'example/own-proxy:1')}
+        self.assertFalse(self.stale_driver(None)._search_image_stale(self.agent(), {'agent-synthetic-search': custom}))
+        self.assertFalse(self.stale_driver(None)._search_image_stale(self.agent('standard'), {'agent-synthetic-search': old}))
 
 if __name__ == '__main__': unittest.main()
