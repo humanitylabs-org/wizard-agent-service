@@ -517,6 +517,18 @@ export const serverChecks = {
     assert.ok(worker.includes('"Synthetic rule: answer in French."') && !worker.includes('coordinator chat'), `${s.kind}: a project thread gets the note only`)
     await admit(s, { session_id: id('elsewhere'), input: 'Synthetic other chat' })
     assert.ok(!String(sent(s).instructions).includes("the owner's project"), `${s.kind}: a chat in no project gets nothing`)
+    // The coordinator opens a thread from its own project thread (after the owner talked in it): it joins the project.
+    const call = async (name, args) => { const r = await s.agentMcp('tools/call', { name, arguments: args }); assert.equal(r.status, 200, `${s.kind}: gateway`); return (await r.json()).result }
+    const tools = (await (await s.agentMcp('tools/list')).json()).result.tools.map(t => t.name)
+    assert.ok(tools.includes('wizard_start_thread'), `${s.kind}: wizard_start_thread is offered with Projects on (${tools.join(', ')})`)
+    const refused = await call('wizard_start_thread', { title: 'Synthetic · Elsewhere', instructions: 'Say hi.', ...(s.kind === 'main' ? { from_session_id: id('elsewhere') } : {}) })
+    if (s.kind === 'main') assert.equal(refused.isError, true, 'main: never from a thread in no project')
+    const opened = await call('wizard_start_thread', { title: 'Synthetic project · Part', instructions: 'Work on one part.', from_session_id: id('coord') })
+    assert.notEqual(opened.isError, true, `${s.kind}: ${JSON.stringify(opened)}`)
+    const child = JSON.parse(opened.content[0].text).session_id
+    let member = null
+    for (let n = 0; n < 40 && !member?.channel; n++) { member = await (await s.raw(`/wizard/v1/channels/membership?sessionId=${encodeURIComponent(child)}&agent=${encodeURIComponent(s.id)}`)).json().catch(() => null); if (!member?.channel) await new Promise(r => setTimeout(r, 50)) }
+    assert.equal(member?.channel, made.id, `${s.kind}: the new thread joins the project ${JSON.stringify(member)}`)
   },
   'chats-daily-channel': async s => {
     const json = (method, body) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })

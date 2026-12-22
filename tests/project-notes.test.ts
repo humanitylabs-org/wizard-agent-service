@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createChannelStore, channelRequest, PROJECT_NOTE_MAX } from '../server/channel-store.mjs'
-import { projectRunNote, projectNoteFor, PROJECTS_SWITCH } from '../server/project-notes.mjs'
+import { projectRunNote, projectNoteFor, projectChannelFor, mainOwnsThread, PROJECTS_SWITCH } from '../server/project-notes.mjs'
 
 const dirs: string[] = [], stores: any[] = []
 afterEach(() => { stores.splice(0).forEach(s => s.close()); dirs.splice(0).forEach(d => rmSync(d, { recursive: true, force: true })) })
@@ -47,6 +47,16 @@ describe('project fields in the channel store', () => {
   })
 })
 
+describe('main agent thread ownership (wizard_start_thread from a project thread)', () => {
+  it('a thread with no pins or pinned only to main is main\'s; one a routed agent holds is not', () => {
+    expect(mainOwnsThread(undefined)).toBe(true)
+    expect(mainOwnsThread([])).toBe(true)
+    expect(mainOwnsThread(['hermes'])).toBe(true)
+    expect(mainOwnsThread(['philosopher'])).toBe(false)
+    expect(mainOwnsThread(['hermes', 'philosopher'])).toBe(false)
+  })
+})
+
 describe('the project run note', () => {
   it('names the project, adds the note as data, and tells only the coordinator its role', () => {
     expect(PROJECTS_SWITCH).toBe('wizard/projects')
@@ -69,6 +79,8 @@ describe('the project run note', () => {
       const worker = projectNoteFor(s, agent, 'wizard_worker')
       expect(worker).toContain('"Prefer trains."'); expect(worker).not.toContain('coordinator chat')
       expect(projectNoteFor(s, agent, 'wizard_elsewhere')).toBe('')
+      expect(projectChannelFor(s, agent, 'wizard_worker')).toBe(c.id)
+      expect(projectChannelFor(s, agent, 'wizard_elsewhere')).toBe('')
       const other = agent === 'hermes' ? 'host-ops' : 'hermes'
       expect(projectNoteFor(s, other, 'wizard_worker')).toBe('', 'another agent\'s chat with the same id is not in this project')
     })

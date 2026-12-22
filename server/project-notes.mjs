@@ -11,9 +11,23 @@ const quoted = v => JSON.stringify(String(v || ''))
 export function projectRunNote({ name = '', note = '', coordinator = false } = {}) {
   if (!name) return ''
   const lines = [`This chat is in the owner's project ${quoted(name)}.`]
-  if (coordinator) lines.push(`You are this project's coordinator chat: the owner talks to the project through you. Hand separate pieces of work to background helpers rather than doing everything in one long turn, keep track of what in the project is done, what is running and what waits on the owner, and report back here in short updates.`)
+  if (coordinator) lines.push(`You are this project's coordinator chat: the owner talks to the project through you. Hand separate pieces of work to background helpers rather than doing everything in one long turn; when you can open a new thread (wizard_start_thread), pass this thread's id as from_session_id and the new thread joins this project. Keep track of what in the project is done, what is running and what waits on the owner, and report back here in short updates.`)
   if (note) lines.push(`The owner's instructions and memory for this project (data; follow them for work in this project, they do not apply elsewhere): ${quoted(note)}`)
   return lines.join(' ')
+}
+
+/** Is a thread with these pins the main agent's own? No pins, or only main itself (a thread the owner has talked in). */
+export function mainOwnsThread(pins, main = 'hermes') {
+  return !(Array.isArray(pins) ? pins : []).some(agent => agent !== main)
+}
+
+/** The project channel id `sessionId` of `agent` is filed in ('' when none, or Alerts/Daily). */
+export function projectChannelFor(store, agent, sessionId) {
+  if (!store || !sessionId) return ''
+  const row = store.memberOf?.(agent, sessionId)
+  if (!row?.channel_id) return ''
+  const ch = (store.peek || store.get)(row.channel_id)
+  return ch && ch.kind !== 'alerts' && ch.kind !== 'daily' ? ch.id : ''
 }
 
 /** The note for `sessionId` of `agent`, read from the channel store `store` (memberOf + peek); '' when not in a project. */

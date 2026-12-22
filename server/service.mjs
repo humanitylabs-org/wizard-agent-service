@@ -63,7 +63,7 @@ import { readWithChannels, putWithChannels, patchWithChannels, spacesForMigratio
 import { createSpaceFiling } from './thread-spaces.mjs'
 import { createAutoTagger, readRecentChats } from './auto-tags.mjs'
 import { createChannelsSwitch, channelOn, channelPart } from './channels-switch.mjs'
-import { PROJECTS_SWITCH, projectNoteFor } from './project-notes.mjs'
+import { PROJECTS_SWITCH, projectNoteFor, projectChannelFor, mainOwnsThread } from './project-notes.mjs'
 import { replyButtonsNote, tapFreeWords } from './reply-buttons.mjs'
 import { createReplyActions, replyActionsNote } from './reply-actions.mjs'
 import { quickLinksNote } from './quick-links.mjs'
@@ -3844,6 +3844,11 @@ function buildWizardServer(options, lifetime) {
   // coordinator chat its role (project-notes.mjs). Off, or not in a project: nothing.
   const projectsSwitchOn = createChannelsSwitch({ id: PROJECTS_SWITCH, readLook: () => pages?.read('wizard-look', 'look.json')?.text, ttlMs: options.projectsTtlMs ?? 3000 })
   const projectsOn = () => channelPart(options.projects, projectsSwitchOn)
+  // The project channel a thread is filed in (switch on), so a thread opened from it joins the same project.
+  const projectChannelOf = (agent, sessionId) => {
+    if (!sessionId || !projectsOn()) return ''
+    try { return projectChannelFor(channelStoreNow(), agent || MAIN_AGENT_ID, sessionId) } catch { return '' }
+  }
   const projectNote = (agent, sessionId) => {
     if (!sessionId || !projectsOn()) return ''
     try { return projectNoteFor(channelStoreNow(), agent || MAIN_AGENT_ID, sessionId) } catch { return '' }
@@ -8107,7 +8112,10 @@ function buildWizardServer(options, lifetime) {
   reachOut = scheduler ? agentReachOutTools({ scheduler, running: () => scheduler.running(), mainAgent: GATEWAY_MAIN_AGENT,
     timezone: () => options.schedulerTimezone || readSettings(settingsPath).settings.clock?.timezone || 'Asia/Bangkok',
     now: options.schedulerNow ?? Date.now,
-    ownsThread: (agentId, sessionId) => agentId !== GATEWAY_MAIN_AGENT && Boolean(agents?.pinnedAgents(sessionId)?.includes(agentId)) }) : null
+    projectOf: (agentId, sessionId) => projectChannelOf(agentId === GATEWAY_MAIN_AGENT ? MAIN_AGENT_ID : agentId, sessionId), mainProjects: () => projectsOn(),
+    // (the main agent, Projects only: a thread no routed agent holds is main's own; once the owner talks in it, it is
+    // pinned to main itself, which still counts as main's)
+    ownsThread: (agentId, sessionId) => agentId === GATEWAY_MAIN_AGENT ? mainOwnsThread(agents?.pinnedAgents(sessionId), GATEWAY_MAIN_AGENT) : Boolean(agents?.pinnedAgents(sessionId)?.includes(agentId)) }) : null
   const uploadStatePath = options.uploadStatePath ? resolve(String(options.uploadStatePath)) : ''
   // Uploads with a destination (the Files app) land in the owner's user-files root (user-files.mjs).
   let userFiles = null
