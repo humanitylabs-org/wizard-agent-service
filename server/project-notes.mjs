@@ -1,0 +1,27 @@
+// Projects (wizard-ux issue 3201, switch wizard/projects, off by default): Chats' folders become projects. A project is
+// a channel of the channel store; its note (the owner's instructions and memory for that project) and its coordinator
+// chat are kept there (channel-store.mjs channel_projects). While the switch is on, every run in a chat filed in a
+// project gets that project's note, and the coordinator chat also learns its role, so instructions and memory stay
+// per project instead of global. The note goes only to the model that already runs that chat (no new destination).
+export const PROJECTS_SWITCH = 'wizard/projects'
+
+const quoted = v => JSON.stringify(String(v || ''))
+
+/** The run note for a chat in project `name` ('' when there is nothing to add). */
+export function projectRunNote({ name = '', note = '', coordinator = false } = {}) {
+  if (!name) return ''
+  const lines = [`This chat is in the owner's project ${quoted(name)}.`]
+  if (coordinator) lines.push(`You are this project's coordinator chat: the owner talks to the project through you. Hand separate pieces of work to background helpers rather than doing everything in one long turn, keep track of what in the project is done, what is running and what waits on the owner, and report back here in short updates.`)
+  if (note) lines.push(`The owner's instructions and memory for this project (data; follow them for work in this project, they do not apply elsewhere): ${quoted(note)}`)
+  return lines.join(' ')
+}
+
+/** The note for `sessionId` of `agent`, read from the channel store `store` (memberOf + peek); '' when not in a project. */
+export function projectNoteFor(store, agent, sessionId) {
+  if (!store || !sessionId) return ''
+  const row = store.memberOf?.(agent, sessionId)
+  if (!row?.channel_id) return ''
+  const ch = (store.peek || store.get)(row.channel_id)
+  if (!ch || ch.kind === 'alerts' || ch.kind === 'daily') return ''
+  return projectRunNote({ name: ch.name, note: ch.note || '', coordinator: ch.coordinator === sessionId })
+}

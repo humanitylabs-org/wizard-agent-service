@@ -31,6 +31,8 @@ export const SUBJECT_LEARN_MIN = 3
 export const COVERS_MAX = 40
 export const COVERS_LEARNED_MAX = 60
 export const COVER_MAX_LENGTH = 60
+// Projects (wizard-ux issue 3201): a project's note, the owner's instructions and memory for it, at most this long.
+export const PROJECT_NOTE_MAX = 4000
 // `kind: <kind>` entries match on what kind of chat it is, not its topic.
 export const CHAT_KINDS = ['question', 'lookup', 'evaluation', 'digest', 'report', 'reminder', 'todo']
 const KIND_ENTRY = /^kind\s*:\s*([a-z-]+)$/iu
@@ -96,7 +98,8 @@ export function createChannelStore(path, { now = () => new Date().toISOString() 
     CREATE INDEX IF NOT EXISTS tags_channel ON tags(channel_id, tagged_at);
     CREATE TABLE IF NOT EXISTS tag_removed(agent TEXT NOT NULL, session_id TEXT NOT NULL, channel_id TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY(agent, session_id, channel_id));
     CREATE TABLE IF NOT EXISTS channel_covers(channel_id TEXT NOT NULL, phrase TEXT NOT NULL, source TEXT NOT NULL CHECK(source IN ('owner','seed','learned')),
-      negative INTEGER NOT NULL DEFAULT 0, at TEXT NOT NULL, PRIMARY KEY(channel_id, phrase, negative));`)
+      negative INTEGER NOT NULL DEFAULT 0, at TEXT NOT NULL, PRIMARY KEY(channel_id, phrase, negative));
+    CREATE TABLE IF NOT EXISTS channel_projects(channel_id TEXT PRIMARY KEY, note TEXT, coordinator TEXT, updated_at TEXT NOT NULL);`)
   const q = sql => db.prepare(sql)
   // Issue 520 follow-up: the first build also learned subjects from migration-filed chats. Drop what it learned once;
   // owner-filed chats teach their subjects again on their next status line.
@@ -156,6 +159,9 @@ export function createChannelStore(path, { now = () => new Date().toISOString() 
     daysBefore: q('SELECT day, session_id FROM daily_days WHERE channel_id=? AND day<? ORDER BY day DESC LIMIT ?'),
     dayOfSession: q('SELECT * FROM daily_days WHERE agent=? AND session_id=? ORDER BY day DESC LIMIT 1'),
     removeDays: q('DELETE FROM daily_days WHERE channel_id=?'),
+    project: q('SELECT note, coordinator FROM channel_projects WHERE channel_id=?'),
+    setProject: q('INSERT INTO channel_projects(channel_id, note, coordinator, updated_at) VALUES(?,?,?,?) ON CONFLICT(channel_id) DO UPDATE SET note=excluded.note, coordinator=excluded.coordinator, updated_at=excluded.updated_at'),
+    removeProject: q('DELETE FROM channel_projects WHERE channel_id=?'),
     forgetDay: q('DELETE FROM daily_days WHERE agent=? AND session_id=?'),
     // Tags (issue 608): a chat can carry several of its agent's channels. `membership` keeps the primary tag (the first
     // one, then the oldest left), so everything that knows one channel per chat (Daily, filing, older shells) still works.
@@ -211,9 +217,13 @@ export function createChannelStore(path, { now = () => new Date().toISOString() 
     else st.unfile.run(agent, sessionId)
     return next?.channel_id || ''
   }
+  // Projects (wizard-ux issue 3201, switch wizard/projects): a channel's project note (the owner's instructions and
+  // memory for it) and its coordinator chat, only when set. Kept beside the channel, so the shell's switch off shows the
+  // folders exactly as before.
+  const projectOf = id => { const p = st.project.get(id); return { ...(p?.note ? { note: p.note } : {}), ...(p?.coordinator ? { coordinator: p.coordinator } : {}) } }
   const view = r => ({ id: r.id, agent: r.agent, name: r.name, order: r.ord, createdAt: r.created_at, archived: !!r.archived,
     ...(r.archived ? { archivedAt: r.archived } : {}), pinned: r.pinned !== null && r.pinned !== undefined, ...(r.pinned !== null && r.pinned !== undefined ? { pinOrder: r.pinned } : {}),
-    ...(r.kind ? { kind: r.kind } : {}), ...(r.kind === 'daily' ? { dayStartsAt: DAILY_DAY_STARTS_AT } : {}), ...(r.count !== undefined ? { count: Number(r.count) } : {}) })
+    ...(r.kind ? { kind: r.kind } : {}), ...(r.kind === 'daily' ? { dayStartsAt: DAILY_DAY_STARTS_AT } : {}), ...(r.count !== undefined ? { count: Number(r.count) } : {}), ...projectOf(r.id) })
   const mustChannel = id => { const r = typeof id === 'string' && CHANNEL_ID.test(id) ? st.channel.get(id) : null; return r || fail(404, 'channel_not_found') }
   const meta = key => st.meta.get(key)?.value ?? null
   const sort = () => meta('sort') === 'za' ? 'za' : 'az'
@@ -273,6 +283,26 @@ export function createChannelStore(path, { now = () => new Date().toISOString() 
           }
           if (change.kind === null && r.kind === 'daily') st.setKind.run(null, id)
         }
+        // Projects (wizard-ux issue 3201): the note ('' clears it) and the coordinator chat (a thread id, or null).
+        // `claimCoordinator` sets it only while the project has none (the shell's first open; two devices opening the
+        // project at once end up with the same one).
+        if (Object.hasOwn(change, 'note') || Object.hasOwn(change, 'coordinator') || Object.hasOwn(change, 'claimCoordinator')) {
+          const was = st.project.get(id) || {}
+          let note = was.note || null, coordinator = was.coordinator || null
+          if (Object.hasOwn(change, 'note')) {
+            if (typeof change.note !== 'string' || change.note.length > PROJECT_NOTE_MAX || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(change.note)) fail(400, 'invalid_note')
+            note = change.note.trim() || null
+          }
+          if (Object.hasOwn(change, 'coordinator')) {
+            if (change.coordinator !== null && !validThreadId(change.coordinator)) fail(400, 'invalid_coordinator')
+            coordinator = change.coordinator
+          }
+          if (Object.hasOwn(change, 'claimCoordinator')) {
+            if (!validThreadId(change.claimCoordinator)) fail(400, 'invalid_coordinator')
+            if (!coordinator) coordinator = change.claimCoordinator
+          }
+          if (note || coordinator) st.setProject.run(id, note, coordinator, now()); else st.removeProject.run(id)
+        }
         return store.get(id)
       })
     },
@@ -298,7 +328,7 @@ export function createChannelStore(path, { now = () => new Date().toISOString() 
         const tagged = st.channelTags.all(id)
         st.removeMembers.run(id); st.removeChannelTags.run(id); st.removeChannelRemoved.run(id)
         for (const r of tagged) if (!st.member.get(r.agent, r.session_id)) promote(r.agent, r.session_id)
-        st.removeSubjects.run(id); st.removeChannelFilings.run(id); st.removeCovers.run(id); st.removeDays.run(id); st.remove.run(id); return { deleted: id }
+        st.removeSubjects.run(id); st.removeChannelFilings.run(id); st.removeCovers.run(id); st.removeDays.run(id); st.removeProject.run(id); st.remove.run(id); return { deleted: id }
       })
     },
     // The membership row ({channel_id, filed_by}) or null.
@@ -832,7 +862,7 @@ export function channelRequest(store, method, membership, params, body, options 
   if (keys.length === 1 && keys[0] === 'sort') { store.setSort(body.sort); return store.list() }
   if (keys.length === 1 && keys[0] === 'order') return store.reorder(body.order, 'order')
   if (keys.length === 1 && keys[0] === 'pinOrder') return store.reorder(body.pinOrder, 'pin')
-  only('id', 'name', 'archived', 'pinned', ...(options.daily ? ['kind'] : []))
+  only('id', 'name', 'archived', 'pinned', 'note', 'coordinator', 'claimCoordinator', ...(options.daily ? ['kind'] : []))
   if (keys.length < 2) fail(400, 'invalid_request')
   const { id, ...change } = body
   return store.update(id, change)

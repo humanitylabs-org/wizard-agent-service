@@ -63,6 +63,7 @@ import { readWithChannels, putWithChannels, patchWithChannels, spacesForMigratio
 import { createSpaceFiling } from './thread-spaces.mjs'
 import { createAutoTagger, readRecentChats } from './auto-tags.mjs'
 import { createChannelsSwitch, channelOn, channelPart } from './channels-switch.mjs'
+import { PROJECTS_SWITCH, projectNoteFor } from './project-notes.mjs'
 import { replyButtonsNote, tapFreeWords } from './reply-buttons.mjs'
 import { createReplyActions, replyActionsNote } from './reply-actions.mjs'
 import { quickLinksNote } from './quick-links.mjs'
@@ -3839,6 +3840,14 @@ function buildWizardServer(options, lifetime) {
     if (!channel) return null
     try { const claim = claimDailyThread(channel, instant); return { thread: claim.sessionId, title: claim.title, channel: channel.id } } catch { return null }
   }
+  // Projects (wizard-ux issue 3201, switch wizard/projects): a chat filed in a project gets that project's note, and its
+  // coordinator chat its role (project-notes.mjs). Off, or not in a project: nothing.
+  const projectsSwitchOn = createChannelsSwitch({ id: PROJECTS_SWITCH, readLook: () => pages?.read('wizard-look', 'look.json')?.text, ttlMs: options.projectsTtlMs ?? 3000 })
+  const projectsOn = () => channelPart(options.projects, projectsSwitchOn)
+  const projectNote = (agent, sessionId) => {
+    if (!sessionId || !projectsOn()) return ''
+    try { return projectNoteFor(channelStoreNow(), agent || MAIN_AGENT_ID, sessionId) } catch { return '' }
+  }
   // The carry-over run note for a run in a Daily thread: yesterday's thread and its still-open tracker items.
   const dailyNote = (agent, sessionId) => {
     if (!sessionId || !channelDailyOn()) return ''
@@ -3978,7 +3987,7 @@ function buildWizardServer(options, lifetime) {
     try { return channelStoreNow()?.list({ agent }).channels.map(channel => channel.name).filter(name => typeof name === 'string') ?? [] } catch { return [] }
   }
   const routedPresentation = agents ? createRoutedPresentation({ registry: agents, subjects: new SubjectCatalog(options.subjectsPath || ''), spaces: spaceFiling,
-    heavyStatus, heavyNotices, postNames: channelPostNames, trackerNote: (agentId, id) => [trackerNote(agentId, id), ownerDone.noteContext(agentId, id), dailyNote(agentId, id), capabilities.runNote(agentId), onboardingNote(id), firstChatNote(), buttonsNote(), quickNote()].filter(Boolean).join('\n') }) : null
+    heavyStatus, heavyNotices, postNames: channelPostNames, trackerNote: (agentId, id) => [trackerNote(agentId, id), ownerDone.noteContext(agentId, id), dailyNote(agentId, id), projectNote(agentId, id), capabilities.runNote(agentId), onboardingNote(id), firstChatNote(), buttonsNote(), quickNote()].filter(Boolean).join('\n') }) : null
   const dismissedFailureStore = new DismissedFailureStore(options.dismissedFailureStatePath ? resolve(String(options.dismissedFailureStatePath)) : '')
   const providerFailureDismissed = record => dismissedFailureStore.isDismissedAfter(record.sessionId, record.createdAt * 1000, record.agent_id)
     || dismissedFailureStore.isDismissed(record.sessionId, record.publicRunId, record.agent_id)
@@ -6766,7 +6775,7 @@ function buildWizardServer(options, lifetime) {
   const runTitleNote = (sessionId) => {
     const appNote = [appProvenanceRunNote(appCatalog()), spaceFiling.runNote('hermes', typeof sessionId === 'string' ? sessionId : '')].filter(Boolean).join('\n')
     if (typeof sessionId !== 'string' || !sessionId) return [subjectCatalog.runNote(), appNote, trackerNote('hermes', ''), firstChatNote(), buttonsNote(), quickNote()].filter(Boolean).join('\n')
-    return [titleNote(sessionId), subjectCatalog.runNote(servedSubjects.get(sessionId) ?? ''), appNote, heavyNotices('hermes', sessionId), trackerNote('hermes', sessionId), ownerDone.noteContext('hermes', sessionId), dailyNote('hermes', sessionId), sweepRunNote(sessionId), catchUpRunNote(sessionId), dumpRunNote(sessionId), onboardingNote(sessionId), firstChatNote(), buttonsNote(), quickNote()].filter(Boolean).join('\n')
+    return [titleNote(sessionId), subjectCatalog.runNote(servedSubjects.get(sessionId) ?? ''), appNote, heavyNotices('hermes', sessionId), trackerNote('hermes', sessionId), ownerDone.noteContext('hermes', sessionId), dailyNote('hermes', sessionId), projectNote('hermes', sessionId), sweepRunNote(sessionId), catchUpRunNote(sessionId), dumpRunNote(sessionId), onboardingNote(sessionId), firstChatNote(), buttonsNote(), quickNote()].filter(Boolean).join('\n')
   }
   const patchHermesTitle = async (sessionId, title, { exact = false, datedAt = null } = {}) => {
     // A title another thread holds is dated, never numbered (James, 8 Nov: no #N). An exact patch never is.
