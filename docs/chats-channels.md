@@ -47,10 +47,15 @@ To check the migration against a real file, run it on a **copy** (it prints coun
 Same owner surface as ui-preferences: verified access, no cross-site writes, JSON bodies, unknown keys 400.
 
 - `GET /wizard/v1/channels[?agent=<id>]` → `{schema:'wizard.channels/1', sort, migratedAt, channels:[{id, agent,
-  name, order, createdAt, archived, archivedAt?, pinned, pinOrder?, kind?, count}]}`
+  name, order, createdAt, archived, archivedAt?, pinned, pinOrder?, kind?, count, note?, coordinator?}]}`
 - `POST /wizard/v1/channels {name, agent?}` → 201 with the channel.
 - `PATCH /wizard/v1/channels` with exactly one of:
   - `{id, name?, archived?, pinned?}`: rename, archive or restore, pin (appends to the pin order) or unpin;
+  - `{id, note?, coordinator?, claimCoordinator?}` (Projects, wizard-ux issue 3201, shell switch `wizard/projects`):
+    the project's note (the owner's instructions and memory, at most 4000 characters, `''` clears), its coordinator
+    chat (a thread id or `null`), or `claimCoordinator` (sets the coordinator only while there is none). Kept in
+    `channel_projects`; while the switch is on, runs in a chat filed in the project get its note
+    (`server/project-notes.mjs`), the coordinator also its role;
   - `{order:[ids]}`: these channels first, in this order (one agent);
   - `{pinOrder:[ids]}`: these pins first, in this order;
   - `{sort:'az'|'za'}`: the shared channel sort.
