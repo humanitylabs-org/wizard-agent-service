@@ -1176,6 +1176,37 @@ class SystemSkillsMountTest(unittest.TestCase):
             driver.builder_dir = Path(d) / "missing"
             self.assertEqual(driver.reconcile_builder_mounts(), {})
 
+    def test_private_agent_search_on_an_old_proxy_is_moved_and_restarted_once(self):
+        # Issue 1019: also on a box without the system skills bundle.
+        with tempfile.TemporaryDirectory() as d:
+            driver = self.driver(d, Path(d) / "missing")
+            self.agent(d, "secret", privacy="private", model={"provider": "tinfoil"})
+            self.agent(d, "plain")
+            old = ar.private_search_service({"id": "secret", "runtime": {"app_id": "agent-secret"}}, "ghcr.io/tinfoilsh/tinfoil-proxy:0.2.3")
+            states = {"agent-secret": {"dockerCompose": json.dumps({"services": {"agent-secret-search": old}}), "appEnv": ""},
+                      "agent-plain": {"dockerCompose": "", "appEnv": ""}}
+            order = []
+            rt = mock.Mock()
+            def req(method, path, payload=None):
+                state = states[path.rsplit("/", 1)[-1].split(":")[0]]
+                if method == "PUT":
+                    state.update(payload)
+                return dict(state)
+            rt.req.side_effect = req
+            rt.app.side_effect = lambda urn: {"app": {"status": "running"}}
+            driver.cli = mock.Mock(); driver.cli.Config.return_value.runtipi.return_value = rt
+            driver._recipe_service = lambda agent, name: None
+            driver._installed = lambda rt_, a: True
+            driver._stopped = lambda a: order.append(("stop", a["id"]))
+            driver.start = lambda a: (order.append(("start", a["id"])), {"ok": True})[1]
+            self.assertEqual(driver.reconcile_builder_mounts(), {"secret": "restarted"})
+            self.assertEqual(order, [("stop", "secret"), ("start", "secret")])
+            search = json.loads(states["agent-secret"]["dockerCompose"])["services"]["agent-secret-search"]
+            self.assertEqual(search["image"], ar.DEFAULT_PROXY_IMAGE)
+            order.clear()
+            self.assertEqual(driver.reconcile_builder_mounts(), {})   # once only
+            self.assertEqual(order, [])
+
 
 class ClaudeLoginFollowsEngineTest(unittest.TestCase):
     """Issue 969: a standard Claude agent uses the /claude the running Claude engine mounts, also after `wam alongside`
