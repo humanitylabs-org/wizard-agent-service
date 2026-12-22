@@ -1182,9 +1182,18 @@ class SystemSkillsMountTest(unittest.TestCase):
             driver = self.driver(d, Path(d) / "missing")
             self.agent(d, "secret", privacy="private", model={"provider": "tinfoil"})
             self.agent(d, "plain")
-            old = ar.private_search_service({"id": "secret", "runtime": {"app_id": "agent-secret"}}, "ghcr.io/tinfoilsh/tinfoil-proxy:0.2.3")
-            states = {"agent-secret": {"dockerCompose": json.dumps({"services": {"agent-secret-search": old}}), "appEnv": ""},
-                      "agent-plain": {"dockerCompose": "", "appEnv": ""}}
+            # Per kind: a restricted agent (refuses Tinfoil anyway) and a host-profile agent (no Runtipi app) are never
+            # touched, even with a stale search entry; the main agent is not an agent record here at all.
+            self.agent(d, "sealed", model={"provider": "tinfoil"},
+                       runtime={"app_id": "agent-sealed", "kind": "container", "port": 7802, "isolation": "restricted"})
+            self.agent(d, "hosted", model={"provider": "tinfoil"},
+                       runtime={"app_id": "agent-hosted", "kind": "host-profile", "port": 7803})
+            stale = lambda app: {"dockerCompose": json.dumps({"services": {f"{app}-search": ar.private_search_service(
+                {"runtime": {"app_id": app}}, "ghcr.io/tinfoilsh/tinfoil-proxy:0.2.3")}}), "appEnv": ""}
+            old = json.loads(stale("agent-secret")["dockerCompose"])["services"]["agent-secret-search"]
+            states = {"agent-secret": stale("agent-secret"), "agent-plain": {"dockerCompose": "", "appEnv": ""},
+                      "agent-sealed": stale("agent-sealed"), "agent-hosted": stale("agent-hosted")}
+            untouched = {app: dict(states[app]) for app in ("agent-sealed", "agent-hosted")}
             order = []
             rt = mock.Mock()
             def req(method, path, payload=None):
@@ -1196,13 +1205,14 @@ class SystemSkillsMountTest(unittest.TestCase):
             rt.app.side_effect = lambda urn: {"app": {"status": "running"}}
             driver.cli = mock.Mock(); driver.cli.Config.return_value.runtipi.return_value = rt
             driver._recipe_service = lambda agent, name: None
-            driver._installed = lambda rt_, a: True
+            driver._installed = lambda rt_, a: a["runtime"]["app_id"] in ("agent-secret", "agent-plain", "agent-sealed")
             driver._stopped = lambda a: order.append(("stop", a["id"]))
             driver.start = lambda a: (order.append(("start", a["id"])), {"ok": True})[1]
             self.assertEqual(driver.reconcile_builder_mounts(), {"secret": "restarted"})
             self.assertEqual(order, [("stop", "secret"), ("start", "secret")])
             search = json.loads(states["agent-secret"]["dockerCompose"])["services"]["agent-secret-search"]
-            self.assertEqual(search["image"], ar.DEFAULT_PROXY_IMAGE)
+            self.assertEqual(search, {**old, "image": ar.DEFAULT_PROXY_IMAGE})
+            self.assertEqual({app: states[app] for app in untouched}, untouched)
             order.clear()
             self.assertEqual(driver.reconcile_builder_mounts(), {})   # once only
             self.assertEqual(order, [])
