@@ -43,7 +43,7 @@ const featureScenes = {
   'change-number': kind => scene(kind, { changesCheckMs: 100 }),
   'chat-after-reset-list': kind => scene(kind, { canonicalSessionListing: true, canonicalSessionCacheMs: 0 }),
   'chats-channels': kind => scene(kind, { channelStore: true, channelDaily: false, channelFirstPosts: false, canonicalSessionListing: true, canonicalSessionCacheMs: 0, fixtureSearchIndex: true }),
-  'chats-projects': kind => scene(kind, { channelStore: true, channelDaily: false, projects: true }),
+  'chats-projects': kind => scene(kind, ({ root }) => ({ channelStore: true, channelDaily: false, projects: true, schedulerStatePath: join(root, 'schedules.sqlite3'), schedulerTimezone: 'UTC', schedulerEnabled: true })),
   'chats-read-marks': kind => scene(kind, { channelStore: true, channelReadSync: true }),
   'chats-auto-tags': kind => scene(kind, ({ root }) => ({ pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false, channelDaily: false, canonicalSessionListing: true, canonicalSessionCacheMs: 0, autoTagsPassMs: 0 })),
   'chats-tags': kind => scene(kind, ({ root }) => ({ pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false, channelDaily: false, canonicalSessionListing: true, canonicalSessionCacheMs: 0, fixtureSearchIndex: true, agentInboxStatePath: join(root, 'agent-inbox.json') })),
