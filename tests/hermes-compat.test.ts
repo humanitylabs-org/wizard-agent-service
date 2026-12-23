@@ -27,6 +27,33 @@ it.each(['permission_denied', 'idempotency_key_conflict', 'admission_conflict'])
   const { record } = await q.admit(request('one', code)); await q.tick(true); expect(attempts).toBe(1); expect(q.get(record.publicRunId).status).toBe('failed'); expect(q.publicPayload(record.publicRunId).safe_error).toBeTruthy()
   const path = q.statePath; q.close(); q = await make(options, path); expect(attempts).toBe(1); expect(q.latestProjections()[0].safeError).toBeTruthy()
 })
+// wizard-os issue 1828: Hermes answers a send into a deleted thread with 409 `not_found`; it never clears.
+it.each([['main', (b: string) => upstreamError(409, b)], ['routed', (b: string) => Object.assign(new Error('routed admission unavailable'), { status: 409, upstreamError: JSON.parse(b).error })]])('%s send into a thread the agent no longer has fails once with a clear message', async (_kind, refusal) => {
+  let attempts = 0; const q = await make({ retryDelayMs: 0, launch: async (r: any) => { q.freezeDispatchBody(r.publicRunId, r.body); attempts++; throw (refusal as any)(JSON.stringify({ error: { code: 'not_found', message: 'not_found' } })) } })
+  const { record } = await q.admit(request('gone', 'gone-key')); await q.tick(true); await q.tick(true)
+  expect(attempts).toBe(1); expect(q.get(record.publicRunId).status).toBe('failed')
+  expect(q.publicPayload(record.publicRunId).safe_error).toMatch(/no longer exists/)
+})
+it('Stop withdraws a send every attempt of which Hermes refused, but not one whose outcome is unknown', async () => {
+  let answer: () => never = () => { throw upstreamError(409, JSON.stringify({ error: { code: 'session_busy', message: 'busy' } })) }
+  const q = await make({ retryDelayMs: 60_000, launch: async (r: any) => { q.freezeDispatchBody(r.publicRunId, r.body); answer() } })
+  const refused = await q.admit(request('busy', 'refused-key'))
+  expect(q.get(refused.record.publicRunId)).toMatchObject({ status: 'queued', dispatchAttempted: true, waitingReason: 'admission_retry' })
+  const stopped = await q.cancel(refused.record.publicRunId)
+  expect(stopped.status).toBe('cancelled'); expect(q.publicPayload(stopped).wizard_last_refusal).toBeUndefined()
+  answer = () => { throw new TypeError('lost response') }
+  const unknown = await q.admit(request('lost', 'lost-key'))
+  expect(q.get(unknown.record.publicRunId)).toMatchObject({ status: 'queued', dispatchAttempted: true })
+  await expect(q.cancel(unknown.record.publicRunId)).rejects.toMatchObject({ status: 409 })
+  answer = () => { throw upstreamError(503, JSON.stringify({ error: { code: 'admission_queued', message: 'restarting' } })) }
+  const accepted = await q.admit(request('restart', 'restart-key'))
+  await expect(q.cancel(accepted.record.publicRunId)).rejects.toMatchObject({ status: 409 })
+  // An operator request starts its worker before Hermes acknowledges it: a refused acknowledgement keeps the guard.
+  answer = () => { throw upstreamError(409, JSON.stringify({ error: { code: 'session_busy', message: 'busy' } })) }
+  const operator = await q.admit({ ...request('worker', 'worker-key'), runtime: 'operator', requestHash: queueRequestHash('operator', request('worker', 'worker-key').body) })
+  expect(q.get(operator.record.publicRunId)).toMatchObject({ status: 'queued', dispatchAttempted: true })
+  await expect(q.cancel(operator.record.publicRunId)).rejects.toMatchObject({ status: 409 })
+})
 it.each([429, 503])('Retry-After %s survives queue restart and cannot be steered', async status => {
   let attempts = 0, q: any; const options = { launch: async (r: any) => { q.freezeDispatchBody(r.publicRunId, r.body); attempts++; throw upstreamError(status, '{}', '120') } }
   q = await make(options); const { record } = await q.admit(request('one', 'retry')); expect(q.get(record.publicRunId).retryAfter).toBeGreaterThan(Date.now()/1000 + 115)

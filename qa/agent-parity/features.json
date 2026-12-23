@@ -510,6 +510,23 @@
       ]
     },
     {
+      "id": "refused-admission-ends",
+      "description": "wizard-os issue 1828: a send into a thread the agent no longer has (Hermes refuses POST /v1/runs with 409 not_found) fails once with a plain 'this chat no longer exists' reason instead of retrying every 2 s for ever, and Stop withdraws a queued send whose last attempt Hermes clearly refused (it never reached the agent) instead of answering 409.",
+      "layer": "server",
+      "fixture": "refused-admission-ends",
+      "how_to_test": "Through each main, host-profile, container and restricted agent's own Service route, make the fixture Hermes refuse every POST /v1/runs for the parity thread with 409 code not_found and send into it: the run reads failed with a safe_error saying the chat no longer exists, and after the 2 s retry delay Hermes saw exactly one attempt. Then make it refuse with 409 session_busy and send: the run stays queued after the attempt, and POST /v1/runs/<id>/stop answers 202 and the run reads cancelled. tests/hermes-compat.test.ts covers the queue directly (main and routed error shapes, a lost response and an admission_queued 503 keeping Stop's 409). Synthetic HTTP fixture evidence; the engine's 409 not_found was seen on the real pinned Hermes image.",
+      "source_refs": [
+        "server/run-queue.mjs",
+        "server/routed-run-queue.mjs",
+        "server/service.mjs"
+      ],
+      "reference_tests": [
+        "tests/hermes-compat.test.ts",
+        "qa/agent-parity/server-checks.mjs"
+      ],
+      "policy_exemptions": []
+    },
+    {
       "id": "run-failure-reason",
       "description": "A failed run names why it failed on the thread row (wizard_last_run_error on full rows, runError on compact list rows): provider_auth, provider_billing, provider_quota, provider_refusal (a safety-filter refusal, issue 942), network or unknown, with the provider route and the provider's own words. wizard-ux shows it behind the off-by-default wizard/failure-reason tweak.",
       "layer": "server",

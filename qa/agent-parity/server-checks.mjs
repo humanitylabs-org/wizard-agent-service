@@ -1079,6 +1079,37 @@ export const serverChecks = {
   },
   // wizard-ux issue 166: a failed run names why (ended plan, usage limit, network) on the thread row,
   // the same structured field on every kind's full and compact list rows.
+  // wizard-os issue 1828: Hermes refuses a send into a thread it no longer has with 409 not_found. It fails once with a
+  // plain reason instead of retrying for ever, and Stop withdraws a send Hermes refused (it never reached the agent).
+  'refused-admission-ends': async s => {
+    const gone = s.refuseAdmissions('wizard_parity', 409, { message: 'not_found', type: 'invalid_request_error', param: null, code: 'not_found' })
+    try {
+      const sent = await s.request('/v1/runs', post({ session_id: 'wizard_parity', input: 'Synthetic send into a deleted chat' }))
+      assert.ok([200, 202].includes(sent.status), `${s.kind}: the send is accepted (${sent.status})`)
+      const id = (await sent.json()).run_id
+      let run
+      for (let n = 0; n < 80; n++) { run = await (await s.request('/v1/runs/' + id)).json(); if (run.status === 'failed') break; await new Promise(r => setTimeout(r, 25)) }
+      assert.equal(run.status, 'failed', `${s.kind}: a send into a deleted thread fails (${JSON.stringify(run).slice(0, 200)})`)
+      assert.match(String(run.safe_error), /no longer exists/, `${s.kind}: it says the chat is gone`)
+      await new Promise(r => setTimeout(r, 2_300))
+      assert.equal(gone.refusal.hits, 1, `${s.kind}: the refused send is not retried`)
+    } finally { gone() }
+    const busy = s.refuseAdmissions('wizard_parity', 409, { message: 'session_busy', type: 'invalid_request_error', param: null, code: 'session_busy' })
+    try {
+      const sent = await s.request('/v1/runs', post({ session_id: 'wizard_parity', input: 'Synthetic send Hermes keeps refusing' }))
+      const id = (await sent.json()).run_id
+      let run
+      for (let n = 0; n < 80 && !busy.refusal.hits; n++) await new Promise(r => setTimeout(r, 25))
+      assert.ok(busy.refusal.hits >= 1, `${s.kind}: the send was tried`)
+      run = await (await s.request('/v1/runs/' + id)).json()
+      assert.equal(run.status, 'queued', `${s.kind}: a busy refusal waits to retry`)
+      let stop
+      for (let n = 0; n < 40; n++) { stop = await s.request(`/v1/runs/${id}/stop`, post({})); if (stop.status !== 409) break; await new Promise(r => setTimeout(r, 25)) }
+      assert.ok([200, 202].includes(stop.status), `${s.kind}: Stop ends a send Hermes refused (${stop.status})`)
+      run = await (await s.request('/v1/runs/' + id)).json()
+      assert.equal(run.status, 'cancelled', `${s.kind}: the refused send is cancelled`)
+    } finally { busy() }
+  },
   'run-failure-reason': async s => {
     const first = await admit(s, { input: 'Synthetic request for an ended plan', model: 'fixture-model' })
     s.sessions.get('wizard_parity').hidden = false

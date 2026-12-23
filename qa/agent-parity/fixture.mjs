@@ -39,6 +39,7 @@ export async function scene(kind, serverOptions = {}) {
   mkdirSync(folder, { recursive: true })
   const seen = [], sessions = new Map(), runs = new Map(), keys = new Map(), placed = [], placedStreams = []
   const heldAdmissions = new Map() // session id -> promise: Hermes is slow to accept this thread's next run
+  const refusedAdmissions = new Map() // session id -> { status, error, hits }: Hermes refuses this thread's sends
   const hermesHome = join(root, 'hermes')
   const agentHome = kind === 'host-profile' ? join(hermesHome, 'profiles', 'parity-profile') : kind === 'main' ? join(root, 'main-home') : join(folder, 'home')
   mkdirSync(agentHome, { recursive: true })
@@ -197,6 +198,9 @@ export async function scene(kind, serverOptions = {}) {
     }
     if (path === '/v1/runs' && req.method === 'POST') {
       await heldAdmissions.get(body.session_id)
+      // Session authority refuses an admission with its reason as the code (409 not_found: the thread was deleted).
+      const refusal = refusedAdmissions.get(body.session_id)
+      if (refusal) { refusal.hits++; return json(refusal.status, { error: refusal.error }) }
       const key = req.headers['idempotency-key']
       if (key && keys.has(key)) return json(202, keys.get(key), { 'Idempotency-Replayed': 'true' })
       if ([...runs.values()].some(r=>r.session_id===body.session_id&&r.status==='running')) return json(409,{error:'session_busy'})
@@ -369,6 +373,8 @@ export async function scene(kind, serverOptions = {}) {
       req.on('error', reject); req.end()
     }),
     // Hold Hermes' answer to POST /v1/runs for one thread until the returned release() is called.
+    // Refuse every POST /v1/runs for one thread with `status` and Hermes' `{ error }` until the returned undo() is called.
+    refuseAdmissions: (sessionId, status, error) => { const refusal = { status, error, hits: 0 }; refusedAdmissions.set(sessionId, refusal); return Object.assign(() => { refusedAdmissions.delete(sessionId) }, { refusal }) },
     holdAdmissions: sessionId => { let release; heldAdmissions.set(sessionId, new Promise(done => { release = done })); return () => { heldAdmissions.delete(sessionId); release() } },
     raw: (path, init = {}) => fetch(`${base}${path}`, { ...init, headers: { ...owner, Connection: 'close', ...init.headers } }),
     upload: (bytes, filename, mime) => fetch(`${base}/wizard/files/upload`, { method: 'POST', headers: { ...owner, 'Content-Type': 'application/octet-stream', 'X-Wizard-Mime': mime, 'X-Wizard-Filename': filename }, body: bytes }),
