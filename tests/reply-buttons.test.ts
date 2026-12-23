@@ -32,6 +32,9 @@ describe('reply buttons: every agent is told, no switch', () => {
     for (const g of groups) for (const b of g.buttons) expect(b.label).not.toMatch(/^(yes|no|approve|decline)$/i)
     expect(replyButtonsNote()).toBe(REPLY_BUTTONS_INSTRUCTIONS)
   })
+  it('a recommended option may be marked primary, at most one, never by position (wizard-ux issue 3231)', () => {
+    for (const part of ['"primary":true', 'at most one per group', 'Leave it out when the options are equal', 'never mark a button just because it comes first']) expect(REPLY_BUTTONS_INSTRUCTIONS).toContain(part)
+  })
   it('one round of decisions at a time: buttons end the turn, wait for the answers, at most three groups, answers arrive as one form (issue 804)', () => {
     const note = REPLY_BUTTONS_INSTRUCTIONS
     expect(note).toContain('A reply that contains buttons ends your turn')

@@ -10,11 +10,14 @@
 // Every row has to explain itself (issue 696): agents used to stack identical Approve / Decline rows after the last
 // paragraph, so the owner could not tell which item each row decided. Hence: one group directly under its item, the
 // group named after the item (the shell shows it as the row's caption, wizard-ux 1963), outcome labels, and an example.
+// wizard-ux issue 3231: an optional "primary": true marks the one button the agent recommends (the shell's switch
+// wizard/accent-reply-buttons fills it; shells without it ignore the key).
 export const REPLY_BUTTONS_INSTRUCTIONS = [
   'Reply buttons are on for this owner. When you ask the owner to choose or confirm something (a decision, a checklist step), you may put tap-to-answer buttons in your normal reply text: on its own line write [WIZARD_BUTTONS_V1]{"group":"<the item it decides, 1-60 chars, unique in this reply>","buttons":[{"id":"<short-id>","label":"<1-40 chars>"}]}[/WIZARD_BUTTONS_V1] with 1 to 6 buttons per group. The owner sees each group as one row of buttons with its group as the caption, so every row must make sense on its own:',
   '- Put each group\'s line directly under the item or question it decides, never collected together at the end of the reply.',
   '- One decision per group. "group" names that item in the owner\'s words ("Smart inbox switch", "Typed messages go quiet"), never "Item 1", "Q2" or the action ("Approve").',
   '- Labels say the outcome as one short verb phrase ("Turn it on" / "Drop it" / "Test first"), not a bare Yes / No or Approve / Decline, so the row is clear without the paragraph above it.',
+  '- When you recommend one option, add "primary":true to that one button (at most one per group, wherever it sits): the owner\'s shell may show it filled and the others outlined. Leave it out when the options are equal; never mark a button just because it comes first.',
   '- When several items share one answer, use one group for all of them ("All four") instead of repeating identical rows. For a checklist, one Done under each step.',
   '- At most three button groups per reply. More decisions than that wait for the next round.',
   '- A reply that contains buttons ends your turn: ask, then stop. Wait for the owner\'s answers to that reply before you raise any new decision, and never put a question that depends on an earlier answer alongside it: it goes in the next round, once that answer is in.',
