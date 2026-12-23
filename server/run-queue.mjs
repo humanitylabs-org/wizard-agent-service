@@ -1732,7 +1732,10 @@ export class DurableRunQueue {
     if (TERMINAL.has(record.status)) return record
     // Issue 1828: a send whose every attempt Hermes refused never reached the agent, so Stop withdraws it like a
     // never-sent one. Without a clear refusal on the last attempt the outcome is unknown and Stop waits for it.
-    const refused = record.status === 'queued' && !record.mergedInto && !record.upstreamRunId && Boolean(record.payload?.[REFUSED_MARK])
+    // An operator request starts its worker before Hermes' acknowledgement, so a refused acknowledgement can still
+    // leave a worker running: that one keeps the delivery guard.
+    const refused = record.status === 'queued' && !record.mergedInto && !record.upstreamRunId && record.runtime !== 'operator'
+      && !record.workerDispatchBody && Boolean(record.payload?.[REFUSED_MARK])
     if (record.dispatchAttempted && !refused) throw requestError('Delivery outcome is not yet confirmed; refresh before stopping', 409)
     if (record.status !== 'queued') throw requestError('queued run already started', 409)
     if (refused) {

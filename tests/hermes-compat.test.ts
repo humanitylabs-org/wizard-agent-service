@@ -48,6 +48,11 @@ it('Stop withdraws a send every attempt of which Hermes refused, but not one who
   answer = () => { throw upstreamError(503, JSON.stringify({ error: { code: 'admission_queued', message: 'restarting' } })) }
   const accepted = await q.admit(request('restart', 'restart-key'))
   await expect(q.cancel(accepted.record.publicRunId)).rejects.toMatchObject({ status: 409 })
+  // An operator request starts its worker before Hermes acknowledges it: a refused acknowledgement keeps the guard.
+  answer = () => { throw upstreamError(409, JSON.stringify({ error: { code: 'session_busy', message: 'busy' } })) }
+  const operator = await q.admit({ ...request('worker', 'worker-key'), runtime: 'operator', requestHash: queueRequestHash('operator', request('worker', 'worker-key').body) })
+  expect(q.get(operator.record.publicRunId)).toMatchObject({ status: 'queued', dispatchAttempted: true })
+  await expect(q.cancel(operator.record.publicRunId)).rejects.toMatchObject({ status: 409 })
 })
 it.each([429, 503])('Retry-After %s survives queue restart and cannot be steered', async status => {
   let attempts = 0, q: any; const options = { launch: async (r: any) => { q.freezeDispatchBody(r.publicRunId, r.body); attempts++; throw upstreamError(status, '{}', '120') } }
