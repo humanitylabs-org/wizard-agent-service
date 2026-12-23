@@ -180,7 +180,27 @@ export const runErrorCode = (payload) => typeof payload?.error === 'string' ? pa
   : typeof payload?.error?.code === 'string' ? payload.error.code : ''
 // A send Wizard could not start keeps why (wizard-os issue 1195): Hermes' own error, else the thrown error's words and
 // code (the model-locked start fails inside Wizard), so a failed run can be named and investigated afterwards.
+const REFUSED_MARK = 'wizard_last_refusal'
 export const NOT_STARTED_ERROR = 'Wizard could not start this queued work.'
+// wizard-os issue 1828: Hermes refuses a send into a thread it no longer has (deleted, or gone from its store) with a 409
+// `not_found` admission refusal. That never clears, so it ends the send instead of the 2 s capacity retry, which kept
+// one chat on Working for hours. Only the POST's refusal counts here: a failed run's payload is projected unchanged.
+const SESSION_GONE_ERROR = 'This chat no longer exists on your Wizard’s agent, so this message can’t be sent into it. Your message is saved: start a new chat to send it.'
+const SESSION_GONE_CODES = new Set(['not_found', 'session_not_found'])
+const refusalCode = (error) => (typeof error?.code === 'string' && error.code) || (typeof error?.upstreamError?.code === 'string' ? error.upstreamError.code : '')
+function permanentAdmissionFailure(error) {
+  const code = refusalCode(error)
+  return admissionFailure({ code }) || (SESSION_GONE_CODES.has(code) ? SESSION_GONE_ERROR : null)
+}
+// A send Hermes answered with a clear refusal was never admitted: Hermes drops a refused admission's run and key
+// (api_server_runs `_admit_run_to_authority`). Only its `admission_queued` 503 keeps the run (accepted, waiting for
+// the restart), and a timeout, gateway error or lost response may have reached it, so neither counts.
+function clearRefusal(error, status) {
+  if (error instanceof TypeError || !error?.upstreamError) return null
+  const code = refusalCode(error)
+  if (status === 409 || status === 429 || (status === 503 && code !== 'admission_queued')) return { status, code }
+  return null
+}
 function startError(error) {
   if (error?.upstreamError) return error.upstreamError
   const message = typeof error?.message === 'string' ? error.message.slice(0, 500) : ''
@@ -1710,8 +1730,15 @@ export class DurableRunQueue {
     const record = this.get(publicRunId)
     if (!record) throw requestError('queued run not found', 404)
     if (TERMINAL.has(record.status)) return record
-    if (record.dispatchAttempted) throw requestError('Delivery outcome is not yet confirmed; refresh before stopping', 409)
+    // Issue 1828: a send whose every attempt Hermes refused never reached the agent, so Stop withdraws it like a
+    // never-sent one. Without a clear refusal on the last attempt the outcome is unknown and Stop waits for it.
+    const refused = record.status === 'queued' && !record.mergedInto && !record.upstreamRunId && Boolean(record.payload?.[REFUSED_MARK])
+    if (record.dispatchAttempted && !refused) throw requestError('Delivery outcome is not yet confirmed; refresh before stopping', 409)
     if (record.status !== 'queued') throw requestError('queued run already started', 409)
+    if (refused) {
+      const { [REFUSED_MARK]: _lastRefusal, ...kept } = record.payload
+      return this._update(publicRunId, { status: 'cancelled', payload: kept, waitingReason: '', terminalAt: nowSeconds() })
+    }
     return this._update(publicRunId, { status: 'cancelled', waitingReason: '', terminalAt: nowSeconds() })
   }
 
@@ -1926,7 +1953,7 @@ export class DurableRunQueue {
         return this._update(record.publicRunId, { status: 'cancelled', payload: { status: 'cancelled', safe_error: 'The helper request is no longer current.' }, waitingReason: '', terminalAt: nowSeconds() })
       }
       // Permanent admission failures never enter provider backoff or capacity retry.
-      const failure = admissionFailure(error)
+      const failure = permanentAdmissionFailure(error)
       const retry = !failure && (error instanceof TypeError || RETRIABLE.has(status))
       let delay = this.retryDelayMs / 1000
       if (retry && (status === 429 || error?.retryAfter)) {
@@ -1937,8 +1964,12 @@ export class DurableRunQueue {
         delay = Math.max(retryDelaySeconds(String(error?.retryAfter ?? ''), delay), Math.min(60, delay * 2 ** (failures - 1)), Number(previous?.retry_after || 0) - nowSeconds())
         if (Number(previous?.failures) !== -1) this.database.prepare('INSERT OR REPLACE INTO wizard_provider_backoff VALUES(?,?,?)').run(scope, nowSeconds() + delay, failures)
       }
+      // Issue 1828: what the last attempt got back decides whether Stop may still withdraw the send (cancel()).
+      const { [REFUSED_MARK]: _lastRefusal, ...kept } = current.payload && typeof current.payload === 'object' ? current.payload : {}
+      const refusal = retry ? clearRefusal(error, status) : null
       return this._update(record.publicRunId, retry
-        ? { status: 'queued', waitingReason: status === 429 || error?.retryAfter ? 'provider_busy' : 'admission_retry', retryAfter: nowSeconds() + delay }
+        ? { status: 'queued', waitingReason: status === 429 || error?.retryAfter ? 'provider_busy' : 'admission_retry', retryAfter: nowSeconds() + delay,
+          payload: refusal ? { ...kept, [REFUSED_MARK]: refusal } : kept }
         : { status: 'failed', payload: { status: 'failed', error: startError(error), safe_error: failure || NOT_STARTED_ERROR }, terminalAt: nowSeconds() })
     }
   }
