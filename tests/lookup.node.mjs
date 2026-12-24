@@ -480,7 +480,7 @@ test('completion rules: format and length are tidied; only an empty answer or th
   assert.ok(plain('x'.repeat(5000)).length <= 700)
   // An answer that never finished keeps only its full sentences.
   assert.equal(plain('A late dialogue by Plato. It says that the', { partial: true }), 'A late dialogue by Plato.')
-  assert.throws(() => plain('It says that the', { partial: true, shown: true }))
+  for (const cut of ['It says that the', 'An incomplete explanation '.repeat(40)]) assert.throws(() => plain(cut, { partial: true, shown: true }))
   for (const bad of ['', ' \n ', '**', 'Term', '**Term**.', 'https://example.com/a']) assert.throws(() => plain(bad, { shown: true }), undefined, bad)
   // Two words: not worth a pop on their own, but never taken back once read.
   assert.throws(() => plain('Too short')); assert.equal(plain('Too short', { shown: true }), 'Too short')
@@ -495,6 +495,7 @@ test('an answer that streamed in stays: a long, formatted or oddly ended one is 
   const cases = [
     [[...pieces(long), { type: 'done', model: 'claude-haiku-4-5' }], 'claude-haiku-4-5', /^Timaeus is by Plato\. The Timaeus .* craftsman\.$/],
     [[...pieces(sentence.repeat(40)), { type: 'done', model: 'claude-haiku-4-5' }], 'claude-haiku-4-5', /^The Timaeus .* craftsman\.$/],
+    [[...pieces('and one endless sentence '.repeat(80)), { type: 'done', model: 'claude-haiku-4-5' }], 'claude-haiku-4-5', /^and one endless .*…$/],
     [[...pieces(ANSWER), { type: 'done', model: 'claude-sonnet-5' }], 'claude-sonnet-5', /^The Timaeus .* chaos\.$/],
     [pieces(`${ANSWER} And then it`), 'claude-haiku-4-5', /^The Timaeus .* chaos\.$/], // the stream ends without its done
   ]

@@ -122,7 +122,8 @@ const errorCode = (value) => {
 
 /**
  * Ask one connection app's `/api/infer` once: returns {text, model, partial?} or throws {code}. Once text has gone out, a
- * stream that is only malformed or too long is not a failed route (issue 1027): what arrived comes back as `partial`.
+ * stream that is only malformed or too long is not a failed route (issue 1027): what arrived comes back, `partial` when it
+ * never finished.
  */
 async function inferOnce(fetchImpl, route, input, signal, onDelta = () => {}, research) {
   const passage = passageOf(input)
@@ -164,8 +165,8 @@ async function inferOnce(fetchImpl, route, input, signal, onDelta = () => {}, re
       const piece = event.text.slice(0, MAX_STREAMED - text.length)
       text += piece
       if (piece) onDelta(piece)
-      // Long enough: stop reading and keep the full sentences that arrived.
-      return piece.length < event.text.length ? { text, model: route.model, partial: true } : null
+      // Longer than any answer the pop shows: stop reading, completion() cuts it.
+      return piece.length < event.text.length ? { text, model: route.model } : null
     }
     if (kind === 'done') {
       if (event.ok === false) throw failed(errorCode(event))

@@ -79,7 +79,7 @@ export function plainAnswer(value, { partial = false } = {}) {
   const text = oneParagraph(raw.slice(0, MAX_RAW))
   if (fits(text) && !partial && raw.length <= MAX_RAW) return text
   const whole = fullSentences(text)
-  if (fits(text) || whole.length >= 12) return whole
+  if (partial || fits(text) || whole.length >= 12) return whole
   // One endless sentence (or a bare "Yes." before one): end on a word.
   const head = text.split(' ').slice(0, MAX_ANSWER_WORDS).join(' ').slice(0, MAX_ANSWER_CHARS - 1)
   const space = head.lastIndexOf(' ')
