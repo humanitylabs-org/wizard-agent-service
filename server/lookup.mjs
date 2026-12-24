@@ -10,8 +10,9 @@
 // ChatGPT, ...) directly at their box-only `POST /api/infer`, the stateless contract the Connection Router uses: one
 // explicit passage, the fast-tier model of that subscription, no Hermes, thread, memory, profile or tools. The owner's
 // primary subscription (the main agent's provider) goes first; when a route is unavailable, signed out, at its limit,
-// times out or returns a bad answer, the next connected subscription is tried. Routes are read again on every request,
-// so Retry re-checks them. Nothing is persisted or logged.
+// times out or has nothing usable to say, the next connected subscription is tried. An answer the owner has seen stream in
+// stays (issue 1027): a format or length miss is tidied, never answered again by another subscription.
+// Routes are read again on every request, so Retry re-checks them. Nothing is persisted or logged.
 //
 // Privacy: text of a private (Tinfoil) agent, an incognito or a hidden thread never leaves for a cloud model: refused
 // with 403 before any route is read. A private (Tinfoil) primary uses only its own app's fast private model and never
@@ -19,6 +20,7 @@
 import { StringDecoder } from 'node:string_decoder'
 import { SYSTEM_RESEARCH, citedSource, researchMessage, searchQuery, searchWeb, threadContext } from './lookup-research.mjs'
 import { LOCAL_MS, SYSTEM_OWN_CONTEXT, keyWord, ownContextMessage, ownSource, ownWebQuery } from './lookup-own-context.mjs'
+import { plainAnswer } from './lookup-answer.mjs'
 import { transientSocketError } from './transient-socket.mjs'
 
 export const LOOKUP_MODEL = 'claude-haiku-4-5'
@@ -36,6 +38,7 @@ const NO_PROVIDER = 'Ask AI needs a connected Claude, ChatGPT or Tinfoil subscri
 const PRIVATE_PRIMARY = 'Your main subscription is private (Tinfoil or a local model), and no private app can answer Ask AI, so nothing was sent to a cloud model. Update the Tinfoil app, then tap Retry.'
 const PRIMARY_UNKNOWN = 'Ask AI could not check which subscription your agent uses, so nothing was sent. Tap Retry in a moment.'
 const PER_ROUTE_MS = 20_000
+const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/u
 const MAX_UPSTREAM = 256 * 1024
 // What each connection-app failure code means to the owner (wizard.ai-connection codes plus this module's own).
 const WHY = {
@@ -55,7 +58,6 @@ const WHY = {
 const QUIET = new Set(['no_fast_model', 'no_grant'])
 const why = (code, name) => (WHY[code] || WHY.provider_error)(name)
 
-const compact = (text) => text.replace(/\s+/gu, '')
 const badControl = (text) => [...text].some((char) => char.charCodeAt(0) < 32 && !/\s/u.test(char))
 
 export class LookupInputError extends Error {
@@ -95,15 +97,16 @@ export function passageOf({ text, before, after }) {
   return `${before}${text}${after}`.replace(/[ \t]+\n/gu, '\n').replace(/\n{3,}/gu, '\n\n').trim()
 }
 
-/** Validate the model's final text. Throws on anything not a plain 1-2 sentence answer. */
-export function completion(value, term) {
+/**
+ * The model's final text as the plain answer the owner sees (lookup-answer.mjs tidies format and length). Throws only
+ * when nothing usable is left: empty, or just the selected term. `shown`: the owner already read it as it streamed, so a
+ * very short answer stays too; unseen, it is not worth showing.
+ */
+export function completion(value, term, { shown = false, partial = false } = {}) {
   if (typeof value !== 'string') throw new Error('invalid completion')
-  // A source marker ([2], or [N1] / [T1] with the own-context switch on, issue 996) is not part of the answer.
-  const text = value.replace(/\s*\[[NT]?\d+\]/gu, '').trim()
-  const words = text.split(/\s+/u).length
-  if (text.length < 12 || text.length > 700 || words < 3 || words > 70
-    || compact(text).toLowerCase() === compact(term).toLowerCase()
-    || /\n/u.test(text) || /(^[#*\-•]|^\d+[.)]\s|\*\*|```|\[[^\]]+\]\(|https?:\/\/)/u.test(text) || badControl(text)) {
+  const text = plainAnswer(value, { partial })
+  const letters = (part) => part.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')
+  if (!letters(text) || letters(text) === letters(term) || (!shown && text.length < 12)) {
     throw new Error('invalid completion')
   }
   return text
@@ -117,7 +120,10 @@ const errorCode = (value) => {
   return WHY[code] ? code : 'provider_error'
 }
 
-/** Ask one connection app's `/api/infer` once: returns {text, model} or throws {code}. */
+/**
+ * Ask one connection app's `/api/infer` once: returns {text, model, partial?} or throws {code}. Once text has gone out, a
+ * stream that is only malformed or too long is not a failed route (issue 1027): what arrived comes back as `partial`.
+ */
 async function inferOnce(fetchImpl, route, input, signal, onDelta = () => {}, research) {
   const passage = passageOf(input)
   // The connection apps' /api/infer streams SSE by default (their contract check defaults `stream` to true), so no
@@ -129,6 +135,7 @@ async function inferOnce(fetchImpl, route, input, signal, onDelta = () => {}, re
   const body = { model: route.model, system: research.own ? SYSTEM_OWN_CONTEXT : SYSTEM_RESEARCH, max_tokens: 1024,
     messages: [{ role: 'user', content }] }
   const failed = (code) => Object.assign(new Error(code), { code })
+  const malformed = () => Object.assign(failed('invalid'), { malformed: true })
   let upstream
   try {
     // A private route carries the gateway's grant key for that app (service.mjs); no redirects, so it never leaves it.
@@ -153,26 +160,28 @@ async function inferOnce(fetchImpl, route, input, signal, onDelta = () => {}, re
   // its agent's frames: `delta {text}`, `done {ok, model}`, `error {ok:false, error:{code}}`).
   const take = (kind, event) => {
     if (kind === 'delta' || kind === 'text') {
-      if (typeof event.text !== 'string') throw failed('invalid')
-      text += event.text
-      if (text.length > MAX_STREAMED) throw failed('invalid')
-      if (event.text) onDelta(event.text)
-      return null
+      if (typeof event.text !== 'string') throw malformed()
+      const piece = event.text.slice(0, MAX_STREAMED - text.length)
+      text += piece
+      if (piece) onDelta(piece)
+      // Long enough: stop reading and keep the full sentences that arrived.
+      return piece.length < event.text.length ? { text, model: route.model, partial: true } : null
     }
     if (kind === 'done') {
-      // The answer must come from the fast model asked for, never a silent substitute.
       if (event.ok === false) throw failed(errorCode(event))
-      if (!sameModel(event.model, route.model)) throw failed('invalid')
+      // The answer must come from the fast model asked for, never a silent substitute: another model's answer is refused
+      // before anything was shown; one the owner already read stays, under the name of the model that wrote it.
+      if (!sameModel(event.model, route.model) && !text.trim()) throw malformed()
       const full = [event.text, event.content].find((value) => typeof value === 'string' && value.trim())
-      return { text: full ?? text, model: event.model }
+      return { text: full ?? text, model: MODEL_ID.test(event.model || '') ? event.model : route.model }
     }
     if (kind === 'error') throw failed(errorCode(event))
-    throw failed('invalid')
+    throw malformed()
   }
   try {
     for await (const chunk of upstream.body) {
       total += chunk.length
-      if (total > MAX_UPSTREAM) throw failed('invalid')
+      if (total > MAX_UPSTREAM) throw malformed()
       buffer += decoder.write(Buffer.from(chunk)).replace(/\r\n/gu, '\n')
       if (json) continue
       let at
@@ -182,8 +191,8 @@ async function inferOnce(fetchImpl, route, input, signal, onDelta = () => {}, re
         if (!data) continue // heartbeat comment or empty frame
         const name = (frame.find((line) => line.startsWith('event:')) || '').slice(6).trim()
         let event
-        try { event = JSON.parse(data) } catch { throw failed('invalid') }
-        if (!event || typeof event !== 'object' || (event.type && name && event.type !== name)) throw failed('invalid')
+        try { event = JSON.parse(data) } catch { throw malformed() }
+        if (!event || typeof event !== 'object' || (event.type && name && event.type !== name)) throw malformed()
         const done = take(event.type || name, event)
         if (done) return done
       }
@@ -191,16 +200,19 @@ async function inferOnce(fetchImpl, route, input, signal, onDelta = () => {}, re
     if (json) {
       // A non-streaming answer: {ok, model, content} (or a done-shaped object).
       let value
-      try { value = JSON.parse(buffer) } catch { throw failed('invalid') }
+      try { value = JSON.parse(buffer) } catch { throw malformed() }
       return take(value?.type || 'done', value || {})
     }
   } catch (error) {
     // An abort (per-route deadline or a closed client) surfaces as AbortError, whose own `code` is not ours.
     if (signal.aborted) throw failed('timeout')
+    if (error?.malformed && text.trim()) return { text, model: route.model, partial: true }
     if (error?.code && WHY[error.code]) throw error
     throw Object.assign(failed('unreachable'), { transient: !text && transientSocketError(error) })
   } finally { await upstream.body?.cancel?.().catch(() => undefined) }
-  throw failed('invalid')
+  // The stream ended without its done.
+  if (text.trim()) return { text, model: route.model, partial: true }
+  throw malformed()
 }
 
 /**
@@ -298,6 +310,7 @@ export function createLookup({ routes = async () => ({ routes: [], skipped: [] }
       const reasons = skipped.filter((row) => !QUIET.has(row.code)).map((row) => why(row.code, row.name))
       const quiet = skipped.filter((row) => QUIET.has(row.code)).map((row) => why(row.code, row.name))
       let started = false
+      const stopped = [] // the routes whose shown text was dropped, in plain words
       const emit = (event) => { if (!response.writableEnded && !response.destroyed) response.write(`${JSON.stringify(event)}\n`) }
       const begin = () => {
         if (started) return
@@ -311,28 +324,32 @@ export function createLookup({ routes = async () => ({ routes: [], skipped: [] }
         controller.signal.addEventListener('abort', stop, { once: true })
         const timer = setTimeout(stop, perRouteMs)
         let shown = false
+        let answer
         try {
-          // Deltas go out as they arrive (provisional); only the validated done is the answer.
-          const onDelta = (text) => { begin(); shown = true; emit({ type: 'delta', text }) }
-          let answer
+          // Deltas go out as they arrive (provisional); the done carries the same answer, tidied.
+          const onDelta = (text) => { begin(); if (text.trim()) shown = true; emit({ type: 'delta', text }) }
           try { answer = await inferOnce(fetchImpl, route, input, step.signal, onDelta, study) }
           catch (error) {
             if (!error?.transient || shown || step.signal.aborted) throw error
             answer = await inferOnce(fetchImpl, route, input, step.signal, onDelta, study)
           }
-          const text = completion(answer.text, input.text)
+          const text = completion(answer.text, input.text, { shown, partial: answer.partial === true })
           // Issue 988: an answer that used a web search carries its one source link.
           const source = study.own ? ownSource(answer.text, { agent: study.own.agent, notes: study.own.notes, threads: study.own.threads, results: study.search.results })
             : study?.search.query ? citedSource(answer.text, study.search.results) : null
           if (response.destroyed) return true
           begin()
-          emit({ type: 'done', text, model: answer.model, provider: route.provider, ...(source ? { source } : {}) })
+          emit({ type: 'done', text, model: answer.model, provider: route.provider, ...(source ? { source } : {}),
+            ...(stopped.length ? { note: `${stopped.join('; ')}; answered by ${route.name}` } : {}) })
           response.end()
           return true
         } catch (error) {
           reasons.push(why(error?.code || 'invalid', route.name))
           // The next route starts over: clients drop the partial text they were shown.
-          if (shown) emit({ type: 'reset' })
+          if (shown) {
+            stopped.push(error?.code || answer?.partial ? `${route.name} stopped part-way` : why('invalid', route.name))
+            emit({ type: 'reset' })
+          }
         } finally {
           clearTimeout(timer)
           controller.signal.removeEventListener('abort', stop)

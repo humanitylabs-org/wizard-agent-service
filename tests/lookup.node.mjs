@@ -12,6 +12,7 @@ import { dirname, join } from 'node:path'
 import { createWizardServer, listen } from '../server/service.mjs'
 import { createLookup, parseLookup, completion, passageOf } from '../server/lookup.mjs'
 import { SYSTEM_RESEARCH } from '../server/lookup-research.mjs'
+import { SYSTEM_OWN_CONTEXT } from '../server/lookup-own-context.mjs'
 import { fastModelRoutes, connectionProviderOf } from '../server/ai-usage.mjs'
 import { transientSocketError } from '../server/transient-socket.mjs'
 
@@ -130,8 +131,9 @@ test('the primary subscription goes first; when it fails the next connected one 
   for (const failure of [
     (_c, res) => { res.writeHead(409, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ type: 'error', code: 'signed_out', message: 'x' })) },
     (_c, res) => sse(res, [{ type: 'error', code: 'limit', message: 'x' }]),
-    (_c, res) => sse(res, [{ type: 'delta', text: 'Half an ans' }, { type: 'done', model: 'claude-sonnet-5' }]), // wrong model
-    (_c, res) => sse(res, [{ type: 'delta', text: '## Heading\n- list' }, { type: 'done', model: 'claude-haiku-4-5' }]), // bad answer
+    (_c, res) => sse(res, [{ type: 'delta', text: 'Half an ans' }, { type: 'error', code: 'provider_error' }]), // breaks part-way
+    (_c, res) => sse(res, [{ type: 'done', model: 'claude-sonnet-5', text: ANSWER }]), // wrong model, nothing shown
+    (_c, res) => sse(res, [{ type: 'delta', text: "**Plato's Timaeus**" }, { type: 'done', model: 'claude-haiku-4-5' }]), // only the selected words
     async (_c, res) => { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); await new Promise((r) => setTimeout(r, 2500)); res.end() }, // timeout
   ]) {
     const claude = await fakeApp('claude', failure)
@@ -386,7 +388,7 @@ test('a word, a sentence and a full paragraph each reach the model whole with th
       assert.ok(content.includes(`${before}${text}${after}`), 'with its passage')
     }
     assert.match(SYSTEM_RESEARCH, /1–3 plain English sentences/)
-    assert.match(SYSTEM_RESEARCH, /never exceeding 70 words/)
+    for (const prompt of [SYSTEM_RESEARCH, SYSTEM_OWN_CONTEXT]) assert.match(prompt, /never exceeding 70 words or 700 characters\. Write one single paragraph with no line breaks/)
     assert.match(SYSTEM_RESEARCH, /Never say that the context, thread, passage or excerpt does not provide or explain it/)
     // Over the limit is still a plain 400 that names it, before any inference.
     const n = claude.calls.length
@@ -456,10 +458,77 @@ test('no persistence: nothing is written under the state directory', async () =>
   } finally { await t.close() }
 })
 
-test('completion rules', () => {
-  assert.equal(completion('A short but valid plain sentence here.', 'term'), 'A short but valid plain sentence here.')
-  for (const bad of ['', 'Too short', 'x'.repeat(701), 'line one\nline two here ok', '**bold** answer text here', 'See https://example.com for more', '- list item here ok ok']) {
-    assert.throws(() => completion(bad, 'term'), undefined, bad)
+test('completion rules: format and length are tidied; only an empty answer or the term itself is refused', () => {
+  const plain = (value, options) => completion(value, 'term', options)
+  assert.equal(plain('A short but valid plain sentence here.'), 'A short but valid plain sentence here.')
+  for (const [raw, tidy] of [
+    ['line one\nline two here ok', 'line one line two here ok'],
+    ['**bold** answer text here', 'bold answer text here'],
+    ['## Timaeus\n\nA late dialogue *by* `Plato`.', 'A late dialogue by Plato.'],
+    ['It has two parts\n- the body of the world\n- its soul', 'It has two parts: the body of the world; its soul.'],
+    ['1. A dialogue by Plato.\n2) It is late.', 'A dialogue by Plato. It is late.'],
+    ['See [the dialogue](https://example.com/a_(b)) by Plato [2].', 'See the dialogue by Plato.'],
+    ['Plato wrote this dialogue late (https://example.com/x). Source: https://example.com.', 'Plato wrote this dialogue late.'],
+    ['The init_file and 2 * 3 * 4 stay as written.', 'The init_file and 2 * 3 * 4 stay as written.'],
+  ]) assert.equal(plain(raw), tidy)
+  // Over the limits: the last full sentence inside them, never one split at an abbreviation.
+  const sentence = 'Here Dr. Smith explains how the U.S. approach differs from the older one in a few plain words. '
+  assert.equal(plain(sentence.repeat(12)), sentence.repeat(3).trim())
+  assert.equal(plain('这是一个关于宇宙起源的对话。'.repeat(80)), '这是一个关于宇宙起源的对话。'.repeat(50))
+  const endless = plain('word '.repeat(300))
+  assert.equal(endless.split(' ').length, 70); assert.match(endless, /word…$/)
+  assert.ok(plain('x'.repeat(5000)).length <= 700)
+  // An answer that never finished keeps only its full sentences.
+  assert.equal(plain('A late dialogue by Plato. It says that the', { partial: true }), 'A late dialogue by Plato.')
+  assert.throws(() => plain('It says that the', { partial: true, shown: true }))
+  for (const bad of ['', ' \n ', '**', 'Term', '**Term**.', 'https://example.com/a']) assert.throws(() => plain(bad, { shown: true }), undefined, bad)
+  // Two words: not worth a pop on their own, but never taken back once read.
+  assert.throws(() => plain('Too short')); assert.equal(plain('Too short', { shown: true }), 'Too short')
+})
+
+// Issue 1027: Ask AI showed a whole answer, wiped it and streamed a different one from the next subscription.
+const pieces = (text) => text.match(/[\s\S]{1,80}/gu).map((part) => ({ type: 'delta', text: part }))
+test('an answer that streamed in stays: a long, formatted or oddly ended one is tidied by the same route, with no reset', async () => {
+  const sentence = 'The Timaeus is a late dialogue by Plato about a divine craftsman. '
+  const long = `**Timaeus** is by Plato.\n${sentence.repeat(14)}`.trim()
+  assert.ok(long.length >= 900 && long.length < 1400)
+  const cases = [
+    [[...pieces(long), { type: 'done', model: 'claude-haiku-4-5' }], 'claude-haiku-4-5', /^Timaeus is by Plato\. The Timaeus .* craftsman\.$/],
+    [[...pieces(sentence.repeat(40)), { type: 'done', model: 'claude-haiku-4-5' }], 'claude-haiku-4-5', /^The Timaeus .* craftsman\.$/],
+    [[...pieces(ANSWER), { type: 'done', model: 'claude-sonnet-5' }], 'claude-sonnet-5', /^The Timaeus .* chaos\.$/],
+    [pieces(`${ANSWER} And then it`), 'claude-haiku-4-5', /^The Timaeus .* chaos\.$/], // the stream ends without its done
+  ]
+  for (const [events, model, text] of cases) {
+    const claude = await fakeApp('claude', (_c, res) => sse(res, events))
+    const chatgpt = await fakeApp('chatgpt', good('gpt-5.4-mini'))
+    const t = await boot([claude, chatgpt], { primary: 'anthropic' })
+    try {
+      const got = lines((await post(t.port, ok)).text)
+      assert.deepEqual(got.filter((e) => e.type !== 'delta').map((e) => e.type), ['done'], 'one done, no reset')
+      assert.equal(got.at(-1).provider, 'claude'); assert.equal(got.at(-1).model, model); assert.match(got.at(-1).text, text)
+      assert.ok(got.at(-1).text.length <= 700 && got.at(-1).text.split(' ').length <= 70 && !/[*\n]/.test(got.at(-1).text))
+      assert.equal(got.at(-1).note, undefined)
+      assert.equal(inferCalls(chatgpt).length, 0, 'no second subscription')
+    } finally { await t.close() }
+  }
+})
+
+test('a route that breaks part-way still resets and falls back, and the done says so; one that fails unseen does neither', async () => {
+  for (const [failure, resets, note] of [
+    [(_c, res) => sse(res, [...pieces(ANSWER), { type: 'error', code: 'provider_error' }]), 1, 'Claude stopped part-way; answered by ChatGPT'],
+    [(_c, res) => sse(res, pieces('The Timaeus is a')), 1, 'Claude stopped part-way; answered by ChatGPT'],
+    [(_c, res) => sse(res, [...pieces(ok.text), { type: 'done', model: 'claude-haiku-4-5' }]), 1, 'Claude gave an unusable answer; answered by ChatGPT'],
+    [(_c, res) => { res.writeHead(429); res.end() }, 0, undefined],
+    [(_c, res) => sse(res, [{ type: 'error', code: 'signed_out' }]), 0, undefined],
+  ]) {
+    const claude = await fakeApp('claude', failure)
+    const chatgpt = await fakeApp('chatgpt', good('gpt-5.4-mini'))
+    const t = await boot([claude, chatgpt], { primary: 'anthropic' })
+    try {
+      const got = lines((await post(t.port, ok)).text)
+      assert.equal(got.filter((e) => e.type === 'reset').length, resets)
+      assert.deepEqual([got.at(-1).type, got.at(-1).provider, got.at(-1).text, got.at(-1).note], ['done', 'chatgpt', ANSWER, note])
+    } finally { await t.close() }
   }
 })
 
