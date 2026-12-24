@@ -32,7 +32,7 @@ async function start(kind: string, extra: any = {}, { rows = ROWS(), create = ['
 }
 const patch = (s: any, id: string, body: any) => s.request(`/api/sessions/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
 const marks = async (s: any) => Object.fromEntries(((await (await fetch(`${s.origin()}/wizard/v1/sent?limit=100`, { headers: s.ownerHeaders })).json()).rows || [])
-  .map((r: any) => [r.id.slice(5, 6), { archived: r.thread_archived === true, hidden: r.thread_hidden === true, keys: ['thread_archived', 'thread_hidden'].filter(k => k in r) }]))
+  .map((r: any) => [r.id.slice(5, 6), { archived: r.thread_archived === true, hidden: r.thread_hidden === true, keys: ['thread_archived', 'thread_hidden', 'thread_gone'].filter(k => k in r) }]))
 
 describe('Sent rows of a routed agent carry their thread state (wizard-ux issue 2254)', () => {
   for (const kind of ['host-profile', 'container', 'restricted']) {
@@ -46,10 +46,11 @@ describe('Sent rows of a routed agent carry their thread state (wizard-ux issue 
       expect(t.a).toEqual({ archived: true, hidden: false, keys: ['thread_archived'] })
       expect(t.b).toEqual({ archived: false, hidden: true, keys: ['thread_hidden'] })
       expect(t.c.keys).toEqual([])
-      expect(t.d.keys).toEqual([]) // the runtime has no such thread
+      // The runtime has no such thread (deleted): filed away like an archived one (wizard-os issue 1838).
+      expect(t.d).toEqual({ archived: true, hidden: false, keys: ['thread_archived', 'thread_gone'] })
       expect(t.e.keys).toEqual([])
-      // The same id as a main-agent row is read from main's store only (this scene has none): never the agent's state.
-      expect(t.f.keys).toEqual([])
+      // The same id as a main-agent row is read from main's store only (it has no such thread): never the agent's state.
+      expect(t.f.keys).toEqual(['thread_archived', 'thread_gone'])
       // Restored in its runtime: the mark is gone on the next page.
       expect((await patch(s, 'wizard_r_archived', { archived: false })).status).toBe(200)
       expect((await marks(s)).a.keys).toEqual([])
@@ -78,7 +79,7 @@ describe('Sent rows of a routed agent carry their thread state (wizard-ux issue 
       expect(Date.now() - t0).toBeLessThan(2000)
       const { rows } = await r.json()
       expect(rows).toHaveLength(6)
-      expect(rows.some((x: any) => 'thread_archived' in x || 'thread_hidden' in x)).toBe(false)
+      expect(rows.some((x: any) => x.agent_id && ('thread_archived' in x || 'thread_hidden' in x))).toBe(false)
     } finally { sockets.forEach(c => c.destroy()); await new Promise(r => hang.close(r)) }
   })
 
@@ -88,6 +89,6 @@ describe('Sent rows of a routed agent carry their thread state (wizard-ux issue 
     expect(r.status).toBe(200)
     const { rows } = await r.json()
     expect(rows).toHaveLength(6)
-    expect(rows.some((x: any) => 'thread_archived' in x || 'thread_hidden' in x)).toBe(false)
+    expect(rows.some((x: any) => x.agent_id && ('thread_archived' in x || 'thread_hidden' in x))).toBe(false)
   })
 })

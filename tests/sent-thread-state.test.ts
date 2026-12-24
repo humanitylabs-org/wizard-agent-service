@@ -80,11 +80,12 @@ describe('Sent rows carry their thread state (wizard-ux issue 2187)', () => {
     expect(rows.some((x: any) => 'thread_archived' in x || 'thread_hidden' in x)).toBe(false)
   })
 
-  it('readSessionStates: only the asked ids, unknown ids absent, no database = empty', () => {
+  it('readSessionStates: only the asked ids, ids the database lacks are gone (wizard-os issue 1838), no database = empty', () => {
     const d = home()
     const path = stateDb(d, [['wizard_a', 1, 0], ['wizard_b', 0, 1], ['wizard_c', 0, 0]])
     const m = readSessionStates(path, ['wizard_a', 'wizard_b', 'wizard_missing', 'wizard_a'])
-    expect([...m.entries()].sort()).toEqual([['wizard_a', { archived: true, hidden: false }], ['wizard_b', { archived: false, hidden: true }]])
+    expect([...m.entries()].sort()).toEqual([['wizard_a', { archived: true, hidden: false }], ['wizard_b', { archived: false, hidden: true }],
+      ['wizard_missing', { archived: false, hidden: false, gone: true }]])
     expect(readSessionStates(join(d, 'none.db'), ['wizard_a']).size).toBe(0)
     expect(readSessionStates(path, []).size).toBe(0)
   })

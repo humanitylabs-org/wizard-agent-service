@@ -153,13 +153,13 @@ describe('archive memory and session state reads', () => {
     expect(typeof memory.read).toBe('function')
   })
 
-  it('reads each id once per ttl, keeps 404 as unknown, stops a page on a failure', async () => {
+  it('reads each id once per ttl, keeps 404 as gone (wizard-os issue 1838), stops a page on a failure', async () => {
     let t = 0
     const reads = createSessionStateReads({ ttlMs: 10_000, now: () => t })
     const asked: string[] = []
     const fetchRow = async (id: string) => { asked.push(id); return id === 'gone' ? { ok: false, status: 404 } : { ok: true, status: 200, row: { archived: id === 'arch', hidden: false } } }
     const first = await reads.states('hermes', ['arch', 'open', 'gone'], fetchRow)
-    expect([...first]).toEqual([['arch', { archived: true, hidden: false }], ['open', { archived: false, hidden: false }]])
+    expect([...first]).toEqual([['arch', { archived: true, hidden: false }], ['open', { archived: false, hidden: false }], ['gone', { archived: false, hidden: false, gone: true }]])
     await reads.states('hermes', ['arch', 'open', 'gone'], fetchRow)
     expect(asked.sort()).toEqual(['arch', 'gone', 'open'])
     reads.forget('hermes', 'arch')

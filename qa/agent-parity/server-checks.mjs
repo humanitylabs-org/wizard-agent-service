@@ -2398,8 +2398,9 @@ export const serverChecks = {
         assert.ok([200, 202].includes(typed.status))
         await new Promise(r => setTimeout(r, 100))
         assert.equal((await rows()).length, 7, `${s.kind}: this agent's own turns are not main Sent rows`)
-        // wizard-ux issue 2187: thread marks come only from main's own store; this kind's rows carry none.
-        assert.ok(!(await rows()).some(x => 'thread_archived' in x || 'thread_hidden' in x), `${s.kind}: no thread marks without main's store`)
+        // wizard-ux issue 2187: thread marks come only from main's own store; this kind's rows carry none, except that
+        // main has none of their threads, so a row that no longer runs reads as gone (wizard-os issue 1838).
+        assert.ok((await rows()).every(x => !('thread_hidden' in x) && (!('thread_archived' in x) || (x.thread_gone === true && !['routing', 'running'].includes(x.state)))), `${s.kind}: no thread marks without main's store but gone`)
         await spoken()
         return
       }
@@ -5460,7 +5461,10 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     const ownWindow = () => listed(`/wizard/hermes/api/sessions?view=list&window=archive-50&agent=${s.kind === 'main' ? 'hermes' : 'parity-agent'}`)
     const patch = archived => s.request(`/api/sessions/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', 'X-Wizard-Archive-Source': 'owner-tap' }, body: JSON.stringify({ archived }) })
     let got = await rows()
-    assert.ok(!('thread_archived' in got[mainRow]) && !('thread_archived' in got[routedRow]), `${s.kind}: nothing archived yet: no mark`)
+    assert.ok(!('thread_archived' in got[routedRow]), `${s.kind}: nothing archived yet: no mark`)
+    // wizard-os issue 1838: main's row reads as gone where main has no such thread (a routed kind's scene), else unmarked.
+    if (s.kind === 'main') assert.ok(!('thread_archived' in got[mainRow]), 'main: nothing archived yet: no mark')
+    else assert.ok(got[mainRow].thread_gone === true && got[mainRow].thread_archived === true, `${s.kind}: main has no such thread: gone`)
     assert.equal((await patch(true)).status, 200)
     got = await rows()
     if (s.kind === 'main') {

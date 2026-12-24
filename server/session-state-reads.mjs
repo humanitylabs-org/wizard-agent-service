@@ -5,8 +5,9 @@
 // Reads are kept for `ttlMs`, so the shell's Sent poll and the chat list ask each thread at most that often, and one
 // page waits at most `pageMs`: what isn't read by then is left out of this page and lands in the kept reads for the
 // next one. Every thread of the page is asked (4 at a time); a runtime that stops answering (a read throws) is asked
-// nothing more for this page. A thread the runtime no longer has (404) is kept as unknown; a failed read is asked
-// again next time.
+// nothing more for this page. A thread the runtime no longer has (404) is kept as gone (wizard-os issue 1838: a deleted
+// chat otherwise read as neither archived nor hidden and its Sent rows stayed for good); a failed read is asked again
+// next time and says nothing.
 
 /** @param {any} row */
 export function sessionStateOf(row) {
@@ -41,7 +42,7 @@ export function createSessionStateReads({ ttlMs = 10_000, pageMs = 3000, max = 2
       try {
         const { ok, status, row } = await fetchRow(id)
         const value = ok && row && typeof row === 'object' ? row : null
-        if (ok || status === 404) cache.set(key(scope, id), { at: now(), row: value })
+        if (ok || status === 404) cache.set(key(scope, id), { at: now(), row: value, gone: !ok && status === 404 })
       } catch { stalled = true }
     }
     const queue = [...ask]
@@ -59,12 +60,15 @@ export function createSessionStateReads({ ttlMs = 10_000, pageMs = 3000, max = 2
   }
   return {
     rows,
-    /** Map id → { archived, hidden }, added to `out` (ids already in it are not asked). */
+    /** Map id → { archived, hidden } (plus gone: true for a thread the runtime answered 404 for), added to `out` (ids
+     * already in it are not asked). */
     async states(scope, ids, fetchRow, out = new Map()) {
-      for (const [id, row] of await rows(scope, ids, fetchRow, new Set(out.keys()))) {
+      const skip = new Set(out.keys())
+      for (const [id, row] of await rows(scope, ids, fetchRow, skip)) {
         const state = sessionStateOf(row)
         if (state) out.set(id, state)
       }
+      for (const id of new Set(ids)) if (!skip.has(id) && !out.has(id) && fresh(scope, id)?.gone) out.set(id, { archived: false, hidden: false, gone: true })
       return out
     },
     /** A thread changed here (archived, restored): its next read asks the runtime again. */

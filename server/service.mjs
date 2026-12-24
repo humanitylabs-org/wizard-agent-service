@@ -9085,6 +9085,9 @@ function buildWizardServer(options, lifetime) {
               const state = !row.thread_id ? null : isMain(row) ? states.get(row.thread_id) : routed.get(row.agent_id)?.get(row.thread_id)
               if (state?.archived) view.thread_archived = true
               if (state?.hidden) view.thread_hidden = true
+              // wizard-os issue 1838: a thread its runtime no longer has (deleted) is filed away like an archived one, once
+              // the send no longer runs; thread_archived is what every shell already leaves out of the active list.
+              if (state?.gone && !['routing', 'running'].includes(view.state)) Object.assign(view, { thread_gone: true, thread_archived: true })
               return judged ? { ...view, typed_guess: judged.guess, typed_verdict: judged.verdict } : view
             })
             sendJson(response, 200, { rows, next: page.next, check: sentLog.lastCheck(), typed_routing: typed.view }, { 'Cache-Control': 'no-store' })
