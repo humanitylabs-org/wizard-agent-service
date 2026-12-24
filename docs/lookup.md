@@ -14,18 +14,22 @@ Request (owner session, same-origin JSON): `{text, before?, after?, frame?, agen
 
 Response: `application/x-ndjson`, `{type:'delta',text}`… then exactly one `{type:'done',text,model,provider}` or
 `{type:'error',status,error}`. The model reads the selection whole plus its ≤800-character context each side
-(at most 2,800 characters). Deltas are provisional; `{type:'reset'}` means the route that streamed them failed and
-the next one starts over (drop the partial text). `done.text` is validated (3-70 words, ≤700 chars, one paragraph, no
-markdown/links/lists, not just the term); `done.model` is the fast model that answered (for example
-`claude-haiku-4-5`), never a fixed literal.
+(at most 2,800 characters). Deltas are provisional; `{type:'reset'}` means the route that streamed them really failed and
+the next one starts over (drop the partial text). `done.text` is always one plain paragraph (≤70 words, ≤700 chars, no
+markdown/links/lists): an answer that streamed in stays (issue 1027), so a format or length miss is tidied
+(`server/lookup-answer.mjs`: markup and links stripped, lines joined, cut at the last full sentence), never thrown away.
+Only an answer that is empty or just the term counts as unusable (one that arrives whole also needs 12
+characters). `done.model` is the model that answered (for example `claude-haiku-4-5`), never a fixed literal. `done.note` is
+present only when a route's shown text was dropped: one line to show under the answer (`Claude stopped part-way;
+answered by ChatGPT`).
 
 Routes (read fresh on every request, so Retry re-checks them): every running, connected `ai-connection` app in
 apps.json that serves `wizard.ai-connection/2`, using the first `tier: fast` model of its `/api/connection` catalogue,
 called at its box-only `POST /api/infer` (the Connection Router's stateless contract: `{model, system, messages,
 max_tokens}` → SSE `delta` … `done{model}` / `error{code}`; no Hermes, thread, memory, persona or tools). The
 owner's primary subscription (the main agent's provider in Hermes `GET /api/model/options`) goes first, then the other
-connected subscriptions. A route that is refused, signed out, at its limit, slower than 20 s, answers with another model
-or with an unusable answer is skipped and the next one is tried (30 s in all). A private (Tinfoil) primary never falls
+connected subscriptions. A route that is refused, signed out, at its limit, slower than 20 s, breaks part-way, has nothing
+usable to say, or names another model before showing any text is skipped and the next one is tried (30 s in all). A private (Tinfoil) primary never falls
 back to a cloud subscription, and when Hermes cannot say which provider the main agent uses (error or 2 s), no route is
 tried at all (`lookup_primary_unknown`).
 

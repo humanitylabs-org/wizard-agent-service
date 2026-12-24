@@ -4996,6 +4996,7 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     // Issue 987: the first connection read is cold (slower than the old 2 s route check), and one infer socket resets.
     let cold = true
     let resetOnce = false
+    let streamed = ['A synthetic term explained in one plain parity sentence.']
     const app = createServer((req, res) => {
       let raw = ''
       req.on('data', chunk => { raw += chunk })
@@ -5008,7 +5009,7 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
         }
         if (resetOnce) { resetOnce = false; return req.socket.destroy() }
         res.writeHead(200, { 'Content-Type': 'text/event-stream' })
-        res.write(`event: delta\ndata: ${JSON.stringify({ type: 'delta', text: 'A synthetic term explained in one plain parity sentence.' })}\n\n`)
+        for (const text of streamed) res.write(`event: delta\ndata: ${JSON.stringify({ type: 'delta', text })}\n\n`)
         res.end(`event: done\ndata: ${JSON.stringify({ type: 'done', model: 'claude-haiku-4-5' })}\n\n`)
       })
     })
@@ -5046,6 +5047,14 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
       assert.equal(retried.status, 200, `${s.kind}: answered after one reset`)
       assert.equal((await retried.text()).trim().split('\n').map(line => JSON.parse(line)).at(-1).provider, 'claude')
       assert.equal(calls.filter(call => call.path === '/api/infer').length, inferBefore + 2, `${s.kind}: same route asked twice`)
+      // A long, formatted answer that streamed in stays (issue 1027): tidied by the same route, never reset.
+      streamed = ['**A synthetic term** explained at length.\n', '- Each further synthetic sentence makes this answer longer than the pop shows. '.repeat(12)]
+      const longBefore = calls.filter(call => call.path === '/api/infer').length
+      const long = (await (await ask({})).text()).trim().split('\n').map(line => JSON.parse(line))
+      assert.deepEqual(long.map(event => event.type), ['delta', 'delta', 'done'], `${s.kind}: a long answer is not reset`)
+      assert.match(long.at(-1).text, /^A synthetic term explained at length\. Each [^*\n]* shows\.$/)
+      assert.ok(long.at(-1).text.length <= 700 && long.at(-1).text.split(' ').length <= 70)
+      assert.equal(calls.filter(call => call.path === '/api/infer').length, longBefore + 1, `${s.kind}: asked once`)
       // Incognito is refused before any app is read, on every kind.
       const before = calls.length
       const refused = await ask({ session: 'incog_parity' })
