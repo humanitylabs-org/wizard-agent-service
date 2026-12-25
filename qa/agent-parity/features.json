@@ -2577,12 +2577,14 @@
       "id": "copy-share",
       "description": "Copy and share user/assistant text and attachment links in both thread kinds",
       "layer": "ux",
-      "how_to_test": "Copy and share user/assistant text and attachment links in both thread kinds; verify no reserved markers or local paths escape.",
+      "how_to_test": "Copy and share user/assistant text and attachment links in both thread kinds; verify no reserved markers or local paths escape. With wizard/quick-file-share on, Share on a file card and the picker behind Messages' + hand over the exact file from a main, host-profile and sealed container thread.",
       "source_refs": [
-        "wizard-ux/web/live.js"
+        "wizard-ux/web/live.js",
+        "wizard-ux/web/core/files.js"
       ],
       "reference_tests": [
-        "wizard-ux/qa-chats-parity.cjs"
+        "wizard-ux/qa-chats-parity.cjs",
+        "wizard-ux/tests/qa-quick-file-share.cjs"
       ],
       "fixture": null,
       "policy_exemptions": []
