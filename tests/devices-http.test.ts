@@ -39,24 +39,23 @@ async function stack(extra = {}) {
   const tailnet = await listen(createTailnetIngress(server))
   return { base, tailnet, seen, upstream }
 }
+const report = (extra: any = {}) => JSON.stringify({ schema: 1, session: { ...session, ...extra.session }, events: extra.events ?? [] })
+const saved = (name: string) => JSON.parse(readFileSync(join(root, 'phone-reports', name), 'utf8'))
 const post = (body: string, headers: Record<string, string> = owner) => ({ method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body })
 
-it('intercept records owner session metadata and still forwards the exact body and upstream 404', async () => {
+it('records owner session metadata and keeps the report on the box, on every shell prefix (wizard-ux 3263)', async () => {
   const s = await stack({ uxPrefix: 'custom-shell' })
-  const body = JSON.stringify({ session, events: [{ secret: 'must-not-store' }] })
+  const body = report({ events: [{ secret: 'must-not-store' }] })
   for (const prefix of ['wizard-os-home', 'wizard-ux', 'custom-shell']) {
     const response = await fetch(`${s.base}/${prefix}/api/diagnostics/scroll-capture?fixture=1`, post(body))
-    expect(response.status).toBe(404)
-    expect(await response.text()).toBe('existing diagnostics response')
-    expect(s.seen.at(-1).body).toBe(body)
-    expect(s.seen.at(-1).headers['content-type']).toBe('application/json')
-    expect(s.seen.at(-1).headers['x-wizard-owner-proof']).toBeUndefined()
+    expect(response.status).toBe(201)
+    const { record } = await response.json()
+    expect(saved(record)).toMatchObject({ session: { model: session.model }, events: [{}], dropped: ['events.secret'] })
   }
-  await fetch(`${s.base}/wizard-os-home/api/diagnostics/scroll-capture`, post(body, { ...owner, origin: 'https://wizard.example.test' }))
-  expect(s.seen.at(-1).headers.origin).toBe('https://wizard.example.test')
+  expect(s.seen).toHaveLength(0) // the static shell never gets a report
   const response = await fetch(`${s.base}/wizard/v1/devices`, { headers: owner })
   expect(response.status).toBe(200)
-  expect((await response.json()).devices).toEqual([expect.objectContaining({ model: session.model, report_count: 4 })])
+  expect((await response.json()).devices).toEqual([expect.objectContaining({ model: session.model, report_count: 3 })])
   const stored = readFileSync(join(root, 'devices.json'), 'utf8')
   for (const omitted of ['events', 'accessibilityServices', 'must-not-store', 'discard']) expect(stored).not.toContain(omitted)
 })
@@ -69,22 +68,23 @@ it('rejects unauthenticated requests, and records verified tailnet owners', asyn
   expect((await fetch(`${s.base}/wizard/v1/devices`)).status).toBe(403)
   expect(s.seen).toHaveLength(0)
   expect((await (await fetch(`${s.base}/wizard/v1/devices`, { headers: owner })).json()).devices).toEqual([])
-  const res = await fetch(`${s.tailnet}${path}`, post(JSON.stringify({ session }), { 'x-fixture-owner': 'yes' } as any))
-  expect(res.status).toBe(404)
-  expect(s.seen).toHaveLength(1)
+  const res = await fetch(`${s.tailnet}${path}`, post(report(), { 'x-fixture-owner': 'yes' } as any))
+  expect(res.status).toBe(201)
   expect((await (await fetch(`${s.base}/wizard/v1/devices`, { headers: owner })).json()).devices).toHaveLength(1)
 })
 
-it('keeps forwarding malformed reports and tolerates recording failure; bounds the body', async () => {
-  const s = await stack({ devicesStatePath: join(root, 'apps.json', 'impossible.json') })
-  const path = `${s.base}/wizard-os-home/api/diagnostics/scroll-capture`
-  for (const body of ['not-json', JSON.stringify({ session })]) {
-    const res = await fetch(path, post(body)); expect(res.status).toBe(404)
-    expect(await res.text()).toBe('existing diagnostics response')
-    expect(s.seen.at(-1).body).toBe(body)
+it('refuses only what is no phone report, says so in the log, and asks for a retry when the box cannot save', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const s = await stack()
+  const path = '/wizard-os-home/api/diagnostics/scroll-capture'
+  for (const body of ['not-json', '[]', '{}', JSON.stringify({ session }), '['.repeat(50000)]) {
+    expect((await fetch(`${s.base}${path}`, post(body))).status).toBe(400)
   }
-  expect((await fetch(path, post('x'.repeat(256 * 1024 + 1)))).status).toBe(413)
-  expect(s.seen).toHaveLength(2)
+  expect(warn.mock.calls.filter(([line]) => String(line).includes('[phone-reports] refused'))).toHaveLength(5)
+  expect((await fetch(`${s.base}${path}`, post('x'.repeat(256 * 1024 + 1)))).status).toBe(413)
+  const full = await stack({ devicesStatePath: join(root, 'apps.json', 'impossible.json') })
+  expect((await fetch(`${full.base}${path}`, post(report()))).status).toBe(503)
+  warn.mockRestore()
 })
 
 it('lets a container agent read the builtin but never count its requests as phone check-ins', async () => {
@@ -116,29 +116,31 @@ it('lists and calls wizard_devices through the main gateway without adding it to
   expect((await rpc('tools/call', { name: 'wizard_devices', arguments: {} })).content[0].text).toContain('Google Pixel 10 Pro XL (Android SDK 37): WizardOS 0.10.18 (code 82), WebView app.vanadium.webview 156.0.8078.47.0')
 })
 
-it('a box diagnostics receiver gets the report instead of the shell, with its Origin', async () => {
+it("a box's own receiver gets a copy with its Origin, and its refusal never reaches the phone (wizard-ux 3263)", async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
   const got: any[] = []
   const receiver = await listen(createServer(async (req, res) => {
     const parts = []; for await (const p of req) parts.push(p)
     got.push({ url: req.url, body: Buffer.concat(parts).toString(), origin: req.headers.origin })
-    res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"ok":true}')
+    res.writeHead(400, { 'content-type': 'application/json' }); res.end('{"error":"schema"}')
   }))
   const s = await stack({ diagnosticsOrigin: receiver })
-  const body = JSON.stringify({ session })
+  const body = report({ events: [{ method: 'Activity.onResume', data: { window: 'main' } }] })
   const response = await fetch(`${s.base}/wizard-os-home/api/diagnostics/scroll-capture`, post(body, { ...owner, origin: 'https://wizard.example.test' }))
-  expect(response.status).toBe(200)
+  expect(response.status).toBe(201)
+  expect(saved((await response.json()).record).events[0].data).toEqual({ window: 'main' })
+  await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(expect.stringContaining('did not take its copy: 400')))
   expect(got).toEqual([{ url: '/wizard-os-home/api/diagnostics/scroll-capture', body, origin: 'https://wizard.example.test' }])
-  expect(s.seen).toEqual([])
-  expect((await (await fetch(`${s.base}/wizard/v1/devices`, { headers: owner })).json()).devices).toHaveLength(1)
+  warn.mockRestore()
 })
 
-it('a phone report through the real route keeps its restart reasons on the box, also when no receiver takes it (wizard-messenger 620)', async () => {
+it('a phone report through the real route keeps its restart reasons on the box (wizard-messenger 620)', async () => {
   const s = await stack()
   const hangs = [{ at: Date.parse('2026-12-04T05:06:24Z'), kind: 'touch', ms: 3317, frames: ['ignored taps reported, page not rebuilt', 'main window', 'missed tap at div.dv-scrim'] },
     { at: Date.parse('2026-12-04T05:06:03Z'), kind: 'renderer', ms: 0, frames: ['renderer ended by Android'] }]
   const body = JSON.stringify({ schema: 1, session: { ...session, hangs }, events: [{ method: 'arm', data: { reason: 'hang' } }] })
   const res = await fetch(`${s.base}/wizard-os-home/api/diagnostics/scroll-capture`, post(body))
-  expect(res.status).toBe(404) // the shell behind it has no receiver: the box still keeps why the phone restarted
+  expect(res.status).toBe(201)
   const devices = (await (await fetch(`${s.base}/wizard/v1/devices`, { headers: owner })).json()).devices
   expect(devices[0].restarts.map((r: any) => [r.kind, r.ms, r.why[0]])).toEqual([['touch', 3317, 'ignored taps reported, page not rebuilt'], ['renderer', 0, 'renderer ended by Android']])
   expect(readFileSync(join(root, 'devices.json'), 'utf8')).toContain('missed tap at div.dv-scrim')
