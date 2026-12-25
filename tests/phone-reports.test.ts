@@ -26,7 +26,7 @@ const events = [event('arm', { reason: 'window-focus-lost' }), event('Activity.o
   event('Activity.onWindowFocusChanged', { hasFocus: true, window: 'app-session:wizard-messenger' }, { callers: ['android.view.ViewRootImpl.performTraversals'] }),
   event('Reach.noPaint', { window: 'main', health: 200, hung: false, failed: true, answered: false, marks: 1, recoveries: 0, decision: 'RELOAD', deviceNet: 'online' }),
   event('Reach.quiet-retry', { window: 'main', try: 1, after: 900, error: 'net::ERR_NETWORK_CHANGED' }),
-  event('Reach.restart', { window: 'main', safe: true, taps: 2 })]
+  event('Reach.fresh', { window: 'main', why: 'box answers' }), event('Reach.restart', { window: 'main', safe: true, taps: 2 })]
 
 it('keeps every hang kind, can\'t-reach reason and event the current app sends, whole', async () => {
   const hangs = kinds.map((kind, n) => ({ at: at + n, kind, ms: 4200, frames: ['main window', '- waiting to lock <0x0a1b> (a ai.wizards.os.Store) held by thread 27'] }))

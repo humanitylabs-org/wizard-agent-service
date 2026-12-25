@@ -12,10 +12,10 @@ const KEEP = 50, MAX_DEPTH = 8, MAX_NOTES = 40
 const CODE = /^[A-Za-z0-9._:$#<>()/+-]{0,120}$/, WORDS = /^[A-Za-z0-9 ._$<>:(),#-]{0,200}$/
 const RECT = /^(?:|null|Rect\(-?\d+, -?\d+ - -?\d+, -?\d+\))$/
 const TEXT = {}
-for (const name of ['id', 'appVersion', 'oneui', 'webviewPackage', 'webviewVersion', 'accessibilityServices', 'kind', 'reasonName', 'why',
+for (const name of ['id', 'appVersion', 'oneui', 'webviewPackage', 'webviewVersion', 'accessibilityServices', 'kind', 'reasonName',
   'method', 'callers', 'window', 'decision', 'deviceNet', 'direction', 'action', 'source', 'toolType', 'code', 'mode', 'phase', 'db',
   'scroller', 'floaters', 'el', 'pos', 'z', 'pe', 'up']) TEXT[name] = CODE
-for (const name of ['manufacturer', 'model', 'thread', 'frames', 'error', 'reason', 'result', 'proxy']) TEXT[name] = WORDS
+for (const name of ['manufacturer', 'model', 'thread', 'frames', 'error', 'why', 'reason', 'result', 'proxy']) TEXT[name] = WORDS
 for (const name of ['granted', 'ours']) TEXT[name] = RECT
 // Android's own exit record, in the system's words.
 for (const name of ['process', 'description']) TEXT[name] = /^[^\p{Cc}]{0,200}$/u
