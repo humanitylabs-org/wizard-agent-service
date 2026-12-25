@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url'
 import { createRemoteJWKSet, jwtVerify } from 'jose'
 import { contentDisposition } from './content-disposition.mjs'
 import { createDevices, devicesTool } from './devices.mjs'
+import { createPhoneReports } from './phone-reports.mjs'
 import { ffmpegMedia, sealWav, transcribeTool } from './transcribe.mjs'
 import { createVoiceJobs, postWithoutTransportDeadline, voiceJobCapMs, voiceJobKey } from './voice-jobs.mjs'
 import { CHAT_FIELD, CHAT_TAB_SWITCH, chatRunInstructions, createChatThreads } from './chat-threads.mjs'
@@ -2982,7 +2983,7 @@ const SHELL_RESPONSE_HEADERS = ['content-type', 'content-length', 'content-encod
 
 // Fetch one static shell file for a verified tailnet request. Only plain request headers go out (no identity,
 // cookies or credentials), and only content headers come back; redirects must stay on this origin.
-function proxyShellStatic(request, response, shellOrigin, url, body, browserBoundary = false) {
+function proxyShellStatic(request, response, shellOrigin, url, browserBoundary = false) {
   return new Promise((resolvePromise) => {
     // Build on the shell origin explicitly: a path such as "//other.host/x" must never become the host.
     const target = new URL(shellOrigin)
@@ -2992,12 +2993,6 @@ function proxyShellStatic(request, response, shellOrigin, url, body, browserBoun
     for (const name of SHELL_REQUEST_HEADERS) if (typeof request.headers[name] === 'string') headers[name] = request.headers[name]
     if (browserBoundary) for (const name of ['sec-fetch-dest', 'sec-fetch-mode', 'sec-fetch-site']) {
       if (typeof request.headers[name] === 'string') headers[name] = request.headers[name]
-    }
-    if (body !== undefined) {
-      // The forwarded POST keeps its Origin so a same-origin receiver can still check it.
-      if (typeof request.headers.origin === 'string') headers.origin = request.headers.origin
-      headers['content-type'] = request.headers['content-type'] || 'application/json'
-      headers['content-length'] = String(body.length)
     }
     const upstream = httpRequest(target, { method: request.method, headers }, (reply) => {
       const out = {}
@@ -3011,8 +3006,22 @@ function proxyShellStatic(request, response, shellOrigin, url, body, browserBoun
     })
     upstream.setTimeout(30000, () => upstream.destroy(new Error('timeout')))
     upstream.on('error', () => { if (!response.headersSent) sendJson(response, 502, { error: 'upstream_unavailable' }); else response.destroy(); resolvePromise() })
-    upstream.end(body)
+    upstream.end()
   })
+}
+
+// A copy of a phone report for the box's own receiver, with its Origin so a same-origin receiver can still check it.
+function forwardPhoneReport(request, origin, url, body) {
+  const target = new URL(origin)
+  target.pathname = url.pathname
+  target.search = url.search
+  const headers = { host: target.host, 'content-type': request.headers['content-type'] || 'application/json', 'content-length': String(body.length) }
+  if (typeof request.headers.origin === 'string') headers.origin = request.headers.origin
+  const failed = why => console.warn(`[phone-reports] the box's own receiver did not take its copy: ${why}`)
+  const upstream = httpRequest(target, { method: 'POST', headers }, reply => { reply.resume(); if (reply.statusCode >= 300) failed(reply.statusCode) })
+  upstream.setTimeout(30000, () => upstream.destroy(Object.assign(new Error('timeout'), { code: 'timeout' })))
+  upstream.on('error', error => failed(error?.code || 'error'))
+  upstream.end(body)
 }
 
 /**
@@ -3435,7 +3444,9 @@ function buildWizardServer(options, lifetime) {
   // and nothing else: no pointer skills written, no kernel in the main agent's runs, no main-token gateway.
   const gatewayOnly = options.agentBridge === 'gateway'
   const containerAgent = (request) => { const id = bridge?.agentFor(request) || ''; return id && id !== GATEWAY_MAIN_AGENT ? id : '' }
-  const devices = createDevices({ statePath: options.devicesStatePath || (options.mediaIndexPath ? join(dirname(options.mediaIndexPath), 'devices.json') : ''), now: options.devicesNow ?? Date.now })
+  const devicesStatePath = options.devicesStatePath || (options.mediaIndexPath ? join(dirname(options.mediaIndexPath), 'devices.json') : '')
+  const devices = createDevices({ statePath: devicesStatePath, now: options.devicesNow ?? Date.now })
+  const phoneReports = createPhoneReports({ dir: devicesStatePath ? join(dirname(devicesStatePath), 'phone-reports') : '' })
   const deviceTools = devicesTool({ devices, now: options.devicesNow ?? Date.now })
   lifetime.own(() => { try { devices.flush() } catch { /* optional metadata must not block shutdown */ } })
   // wizard_remind / wizard_tips on the gateway (server/onboarding.mjs); bound once the scheduler exists below.
@@ -8568,7 +8579,7 @@ function buildWizardServer(options, lifetime) {
         if (!accessVerifier || !await accessVerified(request, accessVerifier)) { sendJson(response, 403, { error: 'access_required' }); return }
         if (url.pathname === '/wizard/standard-chats/mcp' || url.pathname === '/wizard/mcp' || url.pathname.startsWith('/wizard/mcp/') || url.pathname === '/wizard/v1/agent-context') { sendJson(response, 403, { error: 'box_only' }); return }
         if (tailnetShellOrigin && shellStaticPath(url.pathname, uxPrefix) && ['GET', 'HEAD'].includes(request.method ?? '')) {
-          await proxyShellStatic(request, response, tailnetShellOrigin, url, undefined, browserBoundary.enabled)
+          await proxyShellStatic(request, response, tailnetShellOrigin, url, browserBoundary.enabled)
           return
         }
       }
@@ -8581,10 +8592,11 @@ function buildWizardServer(options, lifetime) {
         if (principal.kind !== 'owner' || (requireAccess && !await accessVerified(request, accessVerifier))) { sendJson(response, 403, { error: 'owner_required' }); return }
         const body = await readBoundedBody(request, 256 * 1024)
         try { devices.record(JSON.parse(body.toString('utf8'))?.session) } catch { /* recording must never break diagnostics */ }
-        // A box may keep its own diagnostics receiver (WIZARD_DIAGNOSTICS_ORIGIN); otherwise the shell answers as before.
-        const receiver = diagnosticsOrigin || tailnetShellOrigin
-        if (receiver) await proxyShellStatic(request, response, receiver, url, body)
-        else sendJson(response, 404, { error: 'not_found' })
+        // The box keeps the report itself, so the phone's answer never depends on what sits behind the Service (wizard-ux
+        // issue 3263). A box's own receiver (WIZARD_DIAGNOSTICS_ORIGIN) still gets its copy; its answer only goes to the log.
+        const kept = await phoneReports.store(body)
+        if (diagnosticsOrigin && kept.status !== 400) forwardPhoneReport(request, diagnosticsOrigin, url, body)
+        sendJson(response, kept.status, kept.body)
         return
       }
       if (url.pathname === '/wizard/v1/devices' && request.method === 'GET') {

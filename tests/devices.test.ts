@@ -93,7 +93,7 @@ it('keeps the latest restart reasons from phone reports, words only, newest firs
   const hangs = [
     { at: Date.parse('2026-12-04T05:06:24Z'), kind: 'touch', ms: 3317, frames: ['ignored taps reported, page not rebuilt', 'main window', 'missed tap at div.dv-scrim', 'Plain words\u0000 <script>'] },
     { at: Date.parse('2026-12-04T05:05:02Z'), kind: 'renderer', ms: 0, frames: ['renderer ended by Android', 'priority waived'] },
-    { at: Date.parse('2026-12-04T05:04:00Z'), kind: 'nonsense', ms: 1, frames: [] },
+    { at: Date.parse('2026-12-04T05:04:00Z'), kind: 'Not a kind!', ms: 1, frames: [] },
     { at: 9000000000000000, kind: 'touch', ms: 1, frames: [] }, // past the Date range: dropped, the phone still recorded
   ]
   const processExits = [{ timestamp: Date.parse('2026-12-04T05:00:00Z'), pid: 4242, process: 'ai.wizards.os', reason: 3, reasonName: 'low_memory', description: 'lmk', importance: 125, pssKb: 1 }]
@@ -115,7 +115,7 @@ it('keeps the latest restart reasons from phone reports, words only, newest firs
   // A report without any keeps them; stored garbage is dropped on load.
   d.record(session); expect(d.list()[0].restarts).toEqual(kept)
   const stored = JSON.parse(readFileSync(path, 'utf8'))
-  stored.devices[0].restarts.push({ at: 'never', kind: 'touch', ms: 1, why: [] }, { at: '2026-12-04T07:00:00Z', kind: 'evil', ms: 1, why: [] })
+  stored.devices[0].restarts.push({ at: 'never', kind: 'touch', ms: 1, why: [] }, { at: '2026-12-04T07:00:00Z', kind: '<evil>', ms: 1, why: [] })
   writeFileSync(path, JSON.stringify(stored))
   expect(registry().list()[0].restarts).toEqual(kept)
 })

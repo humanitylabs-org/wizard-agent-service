@@ -1,7 +1,7 @@
 // Owner phone metadata only. Diagnostics events and accessibility services never enter this store. Since
 // wizard-messenger issue 620 it also keeps each phone's latest restart reasons (the report's `hangs` and Android's
-// `processExits`): kind, time, length and short code words only (element names, code locations, Android's own exit
-// words), never page content. They reach the box here whatever the diagnostics receiver behind it does.
+// `processExits`) and can't-reach reports: kind, time, length and short code words only (element names, code locations,
+// Android's own exit words), never page content. The whole report is kept by phone-reports.mjs.
 import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 
@@ -10,15 +10,16 @@ const VERSIONS = ['sdk', 'appVersion', 'versionCode', 'webviewPackage', 'webview
 const MAX_DEVICES = 20
 const integer = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max
 const key = (device) => JSON.stringify(['android', device.manufacturer, device.model])
-// The kinds the phone's HangLog writes (wizard-ux android HangLog.KINDS), and an Android process exit.
-const RESTART_KINDS = new Set(['main', 'webview', 'touch', 'renderer', 'silent', 'exit'])
+// A kind is one short code word: the phone's HangLog kinds (wizard-ux android HangLog.KINDS), 'exit' for an Android process
+// exit, 'reach' for a can't-reach report. One a newer app adds is kept under its own name (wizard-ux issue 3263).
+const KIND = /^[a-z][a-z_-]{0,19}$/
 const KEEP_RESTARTS = 8, KEEP_WHY = 8, WHY_MAX = 120
 // The phone's own frame charset (HangLog.frame): letters, digits, space and . _ $ < > : ( ) , # -
 const word = (value) => typeof value === 'string' ? value.replace(/[^A-Za-z0-9 ._$<>:(),#-]/g, '').trim().slice(0, WHY_MAX) : ''
 const words = (list) => (Array.isArray(list) ? list : []).map(word).filter(Boolean).slice(0, KEEP_WHY)
 const when = (value) => typeof value === 'string' ? Date.parse(value) : value
 function restart(row) {
-  if (!row || typeof row !== 'object' || !RESTART_KINDS.has(row.kind)) return null
+  if (!row || typeof row !== 'object' || typeof row.kind !== 'string' || !KIND.test(row.kind)) return null
   const at = when(row.at)
   // Within JavaScript's Date range (8.64e15 ms), or toISOString throws and the phone would go unrecorded.
   if (!Number.isSafeInteger(at) || at <= 0 || at > 8.64e15 || !integer(row.ms ?? 0, 0, 86400000)) return null
@@ -34,6 +35,11 @@ function reported(session) {
   }
   for (const e of Array.isArray(session?.processExits) ? session.processExits.slice(0, 20) : []) {
     const r = restart({ at: e?.timestamp, kind: 'exit', ms: 0, reason: e?.reasonName, why: [e?.description, e?.process].filter(Boolean) }); if (r) out.push(r)
+  }
+  const reach = session?.reach
+  if (reach && typeof reach === 'object') {
+    const r = restart({ at: reach.at, kind: 'reach', ms: 0, why: [reach.why, reach.error, `box health ${reach.health}`,
+      `network ${reach.network}, vpn ${reach.vpn}`, `restart taps ${reach.restarts}, safe mode ${reach.safe}`] }); if (r) out.push(r)
   }
   return out
 }
@@ -126,7 +132,8 @@ export function createDevices({ statePath = '', now = Date.now } = {}) {
 
 // How a restart reason reads in the tool's answer (HangLog.KINDS, plus an Android process exit).
 const RESTART_WORDS = { main: 'app froze (UI thread)', webview: 'page stopped answering', touch: 'page ignored taps', renderer: 'page process gone, page rebuilt',
-  silent: 'page ran no script after a tap, page rebuilt', exit: 'app process ended' }
+  silent: 'page ran no script after a tap, page rebuilt', exit: 'app process ended',
+  load: 'page never loaded', reach: 'phone could not reach the Wizard' }
 const TOOL = {
   name: 'wizard_devices',
   description: "[WizardOS] The owner's phones running the WizardOS app: model, Android, app version, WebView version, when each last checked in, and its latest restarts and freezes with their reasons. Check this first when the owner reports a phone or app problem (a crash, a restart, a freeze) or asks what version they have; never ask them.",
@@ -146,7 +153,7 @@ export function devicesTool({ devices, now = Date.now }) {
       if (name !== TOOL.name) return undefined
       if (!args || typeof args !== 'object' || Array.isArray(args) || Object.keys(args).length) return { isError: true, content: [{ type: 'text', text: 'wizard_devices takes no arguments.' }] }
       const text = devices.list().map(d => `- ${d.manufacturer} ${d.model} (Android SDK ${d.sdk}): WizardOS ${d.appVersion} (code ${d.versionCode}), WebView ${d.webviewPackage} ${d.webviewVersion}, last seen ${ago(d.last_seen, now())}`
-        + (d.restarts || []).slice(0, 5).map(r => `\n  - ${RESTART_WORDS[r.kind]} ${ago(r.at, now())} (${r.at})${r.ms ? `, ${r.ms} ms` : ''}${r.reason ? `, ${r.reason}` : ''}${r.why.length ? `: ${r.why.slice(0, 5).join('; ')}` : ''}`).join('')).join('\n')
+        + (d.restarts || []).slice(0, 5).map(r => `\n  - ${Object.hasOwn(RESTART_WORDS, r.kind) ? RESTART_WORDS[r.kind] : `reported "${r.kind}"`} ${ago(r.at, now())} (${r.at})${r.ms ? `, ${r.ms} ms` : ''}${r.reason ? `, ${r.reason}` : ''}${r.why.length ? `: ${r.why.slice(0, 5).join('; ')}` : ''}`).join('')).join('\n')
         || 'No phones have checked in yet. The WizardOS phone app reports itself while it is open.'
       return { content: [{ type: 'text', text }] }
     },
