@@ -8,6 +8,7 @@ import { createOwnedOpenWorkReader } from './owned-open-work-follow-through.mjs'
 import { createHistoryMarkReader } from './history-mark.mjs'
 import { readUndeliveredHelperReceipts } from './delegation-receipts.mjs'
 import { readHelperStatuses } from './helper-status.mjs'
+import { readHelperWork } from './helper-reads.mjs'
 import { pendingHeavyJobs, heavyResultOwed } from './heavy-wait.mjs'
 import { readSupervisorBuildWaits, readSupervisorWaitStamps } from './supervisor-wait.mjs'
 import { readActiveHumanSessionIds, readSessionLeaseHeld } from './active-sessions.mjs'
@@ -32,7 +33,7 @@ export function createListEvidenceReader(hermesStatePath) {
   return {
     close: () => { listTruthReader.close(); ownedWork.close(); historyMark.close(); for (const reader of agentTruthReaders.values()) reader.close(); agentTruthReaders.clear() },
     stats: () => ({ truth: listTruthReader.stats(), agents: [...agentTruthReaders.values()].map(reader => reader.stats()) }),
-    read({ kind, ids, activeSessionIds, heavyJobs, supervisorStatePath, operator, now, posts, path, limit, mark, since }) {
+    read({ kind, ids, activeSessionIds, heavyJobs, supervisorStatePath, operator, now, posts, path, limit, mark, since, ask }) {
       // Chats list reads of Hermes' state.db (issue 584). A cold read of a large state.db waits on the disk for
       // seconds; here it waits off the HTTP thread. A failure comes back as { failed } (the caller re-throws it for
       // its health report), so one bad read never takes the worker down.
@@ -54,6 +55,13 @@ export function createListEvidenceReader(hermesStatePath) {
       // Whole-transcript reads (issue 1039), asked through the slow-reads worker only.
       if (kind === 'history-mark') return { value: historyMark.read(ids?.[0]) }
       if (kind === 'receipts') return { value: readUndeliveredHelperReceipts(hermesStatePath, { now, maxAgeSeconds: Number.MAX_SAFE_INTEGER, sessionIds: ids }) }
+      // A helper follow-up's reads (issue 1041), also through the slow-reads worker only. `ask` is helper-reads.mjs' request.
+      if (kind === 'helper-work') {
+        try { return { value: readHelperWork(hermesStatePath, ask) } }
+        catch (error) { return { failed: { message: String(error?.message ?? error).slice(0, 200), code: error?.errcode ?? error?.code ?? null } } }
+      }
+      // Which of these threads a turn holds (the saved-results scan, issue 1041).
+      if (kind === 'held') return { value: listTruthReader.held(ids, now / 1000) }
       // Running turns and one thread's turn lease (issue 584): asked on every queue tick, health call and list
       // rebuild. Cold, they wait behind the list worker's disk reads; here that wait is off the HTTP thread.
       if (kind === 'active' || kind === 'lease') {

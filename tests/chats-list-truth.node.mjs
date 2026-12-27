@@ -70,10 +70,10 @@ test('prepared truth statements are reused per read-only handle without caching 
   const writer = new DatabaseSync(f.path)
   t.after(() => writer.close())
   writer.prepare('INSERT INTO session_turn_leases VALUES(?,?)').run(ids[0], f.sec + 60)
-  assert.equal(reader.busy(ids[0], f.sec), true)
+  assert.equal(reader.held([ids[0], ids[1]], f.sec).includes(ids[0]), true)
   assert.equal(reader.read(ids, f.sec).get(ids[0]).active, true)
   writer.exec('DELETE FROM session_turn_leases')
-  assert.equal(reader.busy(ids[0], f.sec), false)
+  assert.equal(reader.held([ids[0]], f.sec).includes(ids[0]), false)
 })
 
 test('long-lived truth reader reopens replaced stores and sees schema changes', t => {

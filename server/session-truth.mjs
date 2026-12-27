@@ -274,11 +274,14 @@ export function createHermesSessionTruthReader(path) {
     close: () => { walkMemo.clear(); connection.close() },
     stats: walkMemo.stats,
     read: (ids, nowSeconds = Date.now() / 1000, options = {}) => readHermesSessionTruth(path, ids, nowSeconds, { ...options, db: connection.get(), walkMemo }),
-    busy(id, nowSeconds = Date.now() / 1000) {
-      const db = connection.get()
-      if (!db || !/^(?:wizard_|wizard-assistant-)/.test(String(id))) return false
-      try { return !!preparedRead(db, 'SELECT 1 FROM session_turn_leases WHERE conversation_id=? AND expires_at>? LIMIT 1').get(id, nowSeconds) }
-      catch { return false }
+    // Which of these Wizard threads hold a live turn lease.
+    held(ids, nowSeconds = Date.now() / 1000) {
+      const db = connection.get(), wizard = (ids ?? []).filter(id => /^(?:wizard_|wizard-assistant-)/.test(String(id)))
+      if (!db || !wizard.length) return []
+      try {
+        return preparedRead(db, 'SELECT conversation_id AS id FROM session_turn_leases WHERE conversation_id IN (SELECT value FROM json_each(?)) AND expires_at>?')
+          .all(JSON.stringify(wizard), nowSeconds).map(row => String(row.id))
+      } catch { return [] }
     },
     replySince: (id, at) => hermesReplySince(connection.get(), id, at),
   }

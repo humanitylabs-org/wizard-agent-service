@@ -2069,12 +2069,15 @@
       "id": "helper-continuation",
       "description": "Complete a background helper",
       "layer": "runtime",
-      "how_to_test": "Complete a background helper; verify its result resumes the exact originating thread once, including after restart.",
+      "how_to_test": "Complete a background helper; verify its result resumes the exact originating thread once, including after restart. Issue 1041: the main agent's state.db reads behind this (the tick, the owner's Continue, each re-check) run in the slow-reads worker, never on the HTTP thread, and a failed worker only delays the follow-up: node --test tests/follow-through-off-thread.node.mjs. Routed kinds have no such watcher (their state.db is not read here) and are unchanged.",
       "source_refs": [
-        "server/service.mjs"
+        "server/service.mjs",
+        "server/delegation-follow-through.mjs",
+        "server/helper-reads.mjs"
       ],
       "reference_tests": [
-        "tests/helper-continuation-evidence.test.ts"
+        "tests/helper-continuation-evidence.test.ts",
+        "tests/follow-through-off-thread.node.mjs"
       ],
       "fixture": null,
       "policy_exemptions": []
@@ -2311,13 +2314,14 @@
       "id": "background-continue",
       "description": "One-tap Continue for saved background results (issue 14; the shell button is on for everyone since James's yes at show-and-tell, no switch): a helper result that finished more than two hours ago, for example while the Service was down, stays discoverable in its original thread without resuming on its own. One Continue admits exactly one turn in that thread with the saved findings, a repeat tap replays the same turn, and a thread where the owner wrote meanwhile is never offered or resumed. The saved-result scan reads the main Hermes; routed agents answer an explicit unsupported state.",
       "layer": "server",
-      "how_to_test": "Through each runtime's actual Service HTTP routes (main, host-profile, container TCP, restricted Unix ingress): seed a thread whose completed helper batch is three hours old after 100 filler threads (so it is past session 100), and a second one with an owner message after the batch. Main: /wizard/background-results lists only the untouched thread (state ready, action Continue) with its thread row, several listings start no run, POST continue answers 202 and a repeat tap answers 202 with Idempotency-Replayed true and the same run id, exactly one /v1/runs reaches Hermes for the originating thread with the saved findings and without the internal recovery marker, the moved-on thread is never resumed, a valid result tapped for another thread (before the real tap, starting nothing) and an unknown result are refused (409), and the continued result is no longer listed. Routed kinds: the listing and Continue answer 409 unsupported_action, routed lists carry no saved-result row and nothing starts. tests/background-results.test.ts covers compressed and assistant-prefix lineage, restart around admission, duplicate clicks, receipts and stale dispatch. Synthetic HTTP fixture evidence, not live box proof.",
+      "how_to_test": "Through each runtime's actual Service HTTP routes (main, host-profile, container TCP, restricted Unix ingress): seed a thread whose completed helper batch is three hours old after 100 filler threads (so it is past session 100), and a second one with an owner message after the batch. Main: /wizard/background-results lists only the untouched thread (state ready, action Continue) with its thread row, several listings start no run, POST continue answers 202 and a repeat tap answers 202 with Idempotency-Replayed true and the same run id, exactly one /v1/runs reaches Hermes for the originating thread with the saved findings and without the internal recovery marker, the moved-on thread is never resumed, a valid result tapped for another thread (before the real tap, starting nothing) and an unknown result are refused (409), and the continued result is no longer listed. Routed kinds: the listing and Continue answer 409 unsupported_action, routed lists carry no saved-result row and nothing starts. tests/background-results.test.ts covers compressed and assistant-prefix lineage, restart around admission, duplicate clicks, receipts and stale dispatch. Issue 1041: the scan asks a worker which threads a turn holds, so it reads no state.db on the HTTP thread, and a thread with a live turn is still not offered (node --test tests/follow-through-off-thread.node.mjs). Synthetic HTTP fixture evidence, not live box proof.",
       "source_refs": [
         "server/background-results.mjs",
         "server/service.mjs"
       ],
       "reference_tests": [
-        "tests/background-results.test.ts"
+        "tests/background-results.test.ts",
+        "tests/follow-through-off-thread.node.mjs"
       ],
       "fixture": "background-continue",
       "policy_exemptions": []

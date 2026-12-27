@@ -91,12 +91,14 @@ function snapshot(rows, at) {
 
 export function createBackgroundResults({ request, sessionDbPath = '',
   readReceipts = ({ ids, now }) => readUndeliveredHelperReceipts(sessionDbPath, { now, maxAgeSeconds: Number.MAX_SAFE_INTEGER, sessionIds: ids }),
-  queue, busy = () => false, now = Date.now, refreshMs = 15_000, dismissedPath = '' }) {
+  queue, held = async () => [], now = Date.now, refreshMs = 15_000, dismissedPath = '' }) {
   const dismissals = createDismissals(dismissedPath, now)
   const dismissed = row => dismissals.has(row)
   let cache = { at: 0, records: [], sessions: [], complete: true }
   let inflight = null
   let discovery = null
+  // Marks the running scan step as waiting on a worker (speed-meter.mjs trackWork).
+  let parked = promise => promise
   let completedUnreported = false
   let retryAt = 0
   // Catalog enrichment has a substantial fixed cost even for small pages. Give
@@ -145,7 +147,13 @@ export function createBackgroundResults({ request, sessionDbPath = '',
     return [...unique.values()]
   }
   const admitted = key => queue()?.byIdempotencyKey('direct', key)
-  const isBusy = (id, sessionTruth) => (sessionTruth?.has(id) ? sessionTruth.get(id)?.active === true : busy(id)) || ACTIVE.has(queue()?.latestStatus(id))
+  // Which of these threads a turn holds: Hermes' leases (`held`, read off the HTTP thread: issue 1041) or our own queue.
+  // `sessionTruth` answers for the threads it knows, so only the others are asked for.
+  const busyIn = async (ids, sessionTruth) => {
+    const wanted = [...new Set(ids)], ask = wanted.filter(id => !sessionTruth?.has(id))
+    const leased = new Set(ask.length ? await held(ask) : [])
+    return new Set(wanted.filter(id => (sessionTruth?.has(id) ? sessionTruth.get(id)?.active === true : leased.has(id)) || ACTIVE.has(queue()?.latestStatus(id))))
+  }
   const consumed = (rows, delegationId, at, messageId, sourceKind = 'transcript') => rows.some(row => {
     if (delegationId && row.role === 'user' && textOf(row).includes(`${RECEIPT_PREFIX}${delegationId}\n`)) return true
     if (delegationId && Number(row.timestamp) > at && (row.role === 'tool' || row.role === 'assistant' && row.tool_calls?.length)) {
@@ -155,10 +163,11 @@ export function createBackgroundResults({ request, sessionDbPath = '',
     return sourceKind === 'transcript' && row.role === 'assistant' && !row.tool_calls?.length && !['commentary', 'hidden'].includes(row.display_kind)
       && (Number(row.timestamp) > at || Number(row.id) > Number(messageId)) && ['stop', 'end_turn'].includes(row.finish_reason)
   })
-  const acceptable = (candidate, rows) => {
+  const acceptable = async (candidate, rows) => {
     const snap = snapshot(rows, candidate.at)
     if (candidate.stopped && doneBefore(rows, candidate.at)) return null
-    if (snap.moved || snap.gated || isBusy(candidate.sessionId) || isBusy(candidate.readId) || consumed(rows, candidate.delegationId, candidate.at, candidate.messageId, candidate.sourceKind)) return null
+    if (snap.moved || snap.gated || consumed(rows, candidate.delegationId, candidate.at, candidate.messageId, candidate.sourceKind)) return null
+    if ((await busyIn([candidate.sessionId, candidate.readId])).size) return null
     return { ...candidate, boundary: snap.boundary }
   }
   // A large history is a finite scan, not a slow individual request. Advance it in
@@ -197,8 +206,9 @@ export function createBackgroundResults({ request, sessionDbPath = '',
       if (offset >= CATALOG_ROW_LIMIT) { complete = false; break }
     }
     for (let offset = 0; offset < sessions.length; offset += HISTORY_CONCURRENCY) {
-      await Promise.all(sessions.slice(offset, offset + HISTORY_CONCURRENCY).map(async ({ row, id, root }) => {
-        if (isBusy(root) || isBusy(id)) return
+      const slice = sessions.slice(offset, offset + HISTORY_CONCURRENCY), busy = await busyIn(slice.flatMap(({ id, root }) => [root, id]))
+      await Promise.all(slice.map(async ({ row, id, root }) => {
+        if (busy.has(root) || busy.has(id)) return
         let rows
         try { rows = await threadRows(root, id, false, `${row.last_active || row.started_at}:${row.message_count}`) }
         catch (failure) {
@@ -212,7 +222,7 @@ export function createBackgroundResults({ request, sessionDbPath = '',
           const source = delegationId || `message-${root}-${message.id}`
           const key = delegationId ? receiptKey(delegationId) : `wizard-follow-through-${root}-${message.id}`
           if (admitted(key)) continue
-          const candidate = acceptable({ id: identity(root, source), sourceKind: 'transcript', source, sessionId: root, readId: id, at, messageId: message.id, delegationId, key, stopped: allStopped(batchTaskStatuses(text)),
+          const candidate = await acceptable({ id: identity(root, source), sourceKind: 'transcript', source, sessionId: root, readId: id, at, messageId: message.id, delegationId, key, stopped: allStopped(batchTaskStatuses(text)),
             input: delegationId ? `${RECEIPT_PREFIX}${delegationId}\nThe owner pressed Continue for these saved helper findings. Finish the original request, including any other saved results above, under its latest instructions and release authority; verify helper claims yourself.\n\n${text}`
               : `[Wizard follow-through] The owner pressed Continue for the saved result below. Finish the original request, including any other saved results above, under its latest instructions and release authority; verify the findings yourself.\n\n${text}` }, rows)
           if (candidate && !records.some(row => row.id === candidate.id)) records.push(candidate)
@@ -228,7 +238,7 @@ export function createBackgroundResults({ request, sessionDbPath = '',
     // Each receipt is checked against its thread's messages, so the read is asked for in batches of threads and, on a
     // box, done off the HTTP thread (issue 1039: it held every request for seconds). Oldest result first, as one read.
     const threads = [...aliases.keys()], receipts = []
-    for (let at = 0; at < threads.length; at += RECEIPT_THREADS) receipts.push(...await readReceipts({ ids: threads.slice(at, at + RECEIPT_THREADS), now: now() }))
+    for (let at = 0; at < threads.length; at += RECEIPT_THREADS) receipts.push(...await parked(readReceipts({ ids: threads.slice(at, at + RECEIPT_THREADS), now: now() })))
     receipts.sort((a, b) => a.at - b.at)
     for (const receipt of receipts) {
       if (now() / 1000 - receipt.at <= 7200 || admitted(receipt.key)) continue
@@ -241,7 +251,7 @@ export function createBackgroundResults({ request, sessionDbPath = '',
         complete = false; failures.set(root, Number(failure?.status) || 503)
         continue
       }
-      const candidate = acceptable({ ...receipt, stopped: allStopped(receipt.statuses), sourceKind: 'receipt', id: identity(root, receipt.delegationId), source: receipt.delegationId, sessionId: root, readId: receipt.sessionId,
+      const candidate = await acceptable({ ...receipt, stopped: allStopped(receipt.statuses), sourceKind: 'receipt', id: identity(root, receipt.delegationId), source: receipt.delegationId, sessionId: root, readId: receipt.sessionId,
         input: receipt.input.replace('These are saved helper findings,', 'The owner pressed Continue. These are saved helper findings,') }, rows)
       if (candidate && !records.some(row => row.id === candidate.id)) records.push(candidate)
       yield
@@ -261,7 +271,7 @@ export function createBackgroundResults({ request, sessionDbPath = '',
     if (!fresh && !discovery && cache.at && now() - cache.at < refreshMs) return cache
     if (!inflight) {
       discovery ??= scan()
-      inflight = trackWork('background-results scan', () => discovery.next()).then(({ done, value }) => {
+      inflight = trackWork('background-results scan', idle => { parked = idle; return discovery.next() }).then(({ done, value }) => {
         if (!done && value?.failure) return unavailable(value.failure)
         retryAt = 0
         if (done) { discovery = null; completedUnreported = true }
@@ -294,7 +304,9 @@ export function createBackgroundResults({ request, sessionDbPath = '',
       if (completedUnreported && !inflight && !discovery) completedUnreported = false
       else void refresh()
       const c = cache
-      const pending = c.records.filter(row => !admitted(row.key) && !dismissed(row) && !isBusy(row.sessionId) && !isBusy(row.readId))
+      const open = c.records.filter(row => !admitted(row.key) && !dismissed(row))
+      const busy = await busyIn(open.flatMap(row => [row.sessionId, row.readId]))
+      const pending = open.filter(row => !busy.has(row.sessionId) && !busy.has(row.readId))
       const bySession = new Map(pending.map(row => [row.sessionId, row]))
       // Include the minimal public thread metadata for an unresolved result that the normal 30-day display
       // window omitted. Full helper findings and host paths never cross into this listing.
@@ -312,12 +324,9 @@ export function createBackgroundResults({ request, sessionDbPath = '',
       let payload
       try { payload = JSON.parse(result.toString('utf8')) } catch { return result }
       const ids = new Set([...rowsOf(payload), ...(payload.session ? [payload.session] : [])].map(row => String(row._lineage_root_id || row.id || '')))
-      const busyById = new Map()
-      const busyFor = id => {
-        if (!busyById.has(id)) busyById.set(id, isBusy(id, sessionTruth))
-        return busyById.get(id)
-      }
-      const bySession = new Map(c.records.filter(row => ids.has(row.sessionId) && !admitted(row.key) && !dismissed(row) && !busyFor(row.sessionId) && !busyFor(row.readId)).map(row => [row.sessionId, row]))
+      const open = c.records.filter(row => ids.has(row.sessionId) && !admitted(row.key) && !dismissed(row))
+      const busy = await busyIn(open.flatMap(row => [row.sessionId, row.readId]), sessionTruth)
+      const bySession = new Map(open.filter(row => !busy.has(row.sessionId) && !busy.has(row.readId)).map(row => [row.sessionId, row]))
       const decorate = row => {
         const id = String(row._lineage_root_id || row.id || '')
         const pending = bySession.get(id)
@@ -378,7 +387,7 @@ export function createBackgroundResults({ request, sessionDbPath = '',
       try { rows = await threadRows(pending.sessionId, pending.readId, true) }
       catch (failure) { throw error(Number(failure?.status) === 404 ? 'the thread no longer exists' : 'history is temporarily unavailable', Number(failure?.status) === 404 ? 400 : 503) }
       let current
-      try { current = acceptable(pending, rows) }
+      try { current = await acceptable(pending, rows) }
       catch { throw error('lease information is temporarily unavailable', 503) }
       if (!current || current.boundary !== pending.boundary) throw error('the thread changed')
       const body = JSON.stringify({ session_id: pending.sessionId, input: pending.input,
@@ -396,7 +405,7 @@ export function createBackgroundResults({ request, sessionDbPath = '',
       // A turn holds the thread right now: wait (retryable, no history read while it is held) and re-check
       // everything once it ends, rather than failing the owner's Continue for good. Nothing dispatches meanwhile.
       let leased
-      try { leased = busy(body.session_id) || busy(marker.read_id) }
+      try { leased = (await held([body.session_id, marker.read_id])).length > 0 }
       catch { throw error('lease information is temporarily unavailable', 503) }
       if (leased) throw error('the thread is busy', 503)
       let rows

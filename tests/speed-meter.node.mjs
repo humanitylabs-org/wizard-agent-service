@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createSpeedMeter, createSlowTickLogger, routeTemplate, lagLine, beginWork, trackWork, workDuring, startupLine, blockingStretches, createStallProfiler } from '../server/speed-meter.mjs'
+import { createSpeedMeter, createSlowTickLogger, routeTemplate, lagLine, beginWork, trackWork, takeWorkTotals, workDuring, startupLine, blockingStretches, createStallProfiler } from '../server/speed-meter.mjs'
 import { createHybridProjector } from '../server/session-list-cache.mjs'
 
 test('voice transcribe and POST runs expose independent bounded rolling p95 rows', t => {
@@ -208,6 +208,26 @@ test('a long-poll parked with done.idle() is left out of route time, stall attri
 // Issue 584: the running routes say what waited, not what held the thread. With the stall profile on, a logged window
 // names the functions that ran longest in each long busy stretch.
 function holdTheLoopForIssue584(ms) { const until = Date.now() + ms; while (Date.now() < until) { /* hold the loop */ } }
+test('background work waiting on a worker (idle) is left out of its ms and of stall attribution (issue 1041)', async () => {
+  let time = 0
+  const now = () => time
+  let answer, settle
+  takeWorkTotals()
+  const work = trackWork('follow-through tick', async (idle) => {
+    time = 100
+    await idle(new Promise(resolve => { answer = resolve }))
+    await new Promise(resolve => { settle = resolve })
+  }, { now })
+  time = 9000
+  assert(!workDuring(1000, 9000).includes('follow-through tick'), 'something else held the thread while the worker read')
+  answer(); await new Promise(resolve => setImmediate(resolve))
+  time = 9500
+  assert(workDuring(9000, 9500).includes('follow-through tick'), 'and it is named again once it runs on')
+  settle(); await work
+  assert.deepEqual(takeWorkTotals().find(row => row.name === 'follow-through tick'), { name: 'follow-through tick', count: 1, ms: 600 })
+  assert(!workDuring(9600, 9700).includes('follow-through tick'))
+})
+
 test('a logged window names what held the thread, from the stall profile (issue 584)', async t => {
   const logs = []
   const meter = createSpeedMeter({ windowMs: 700, stallCheckMs: 50, stallProfile: true, log: line => logs.push(line) })
