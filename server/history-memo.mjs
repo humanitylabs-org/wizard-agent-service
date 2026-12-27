@@ -24,10 +24,11 @@ import { createHash } from 'node:crypto'
 export const HISTORY_MEMO_TTL_MS = 60_000
 // Issue 761, round 7: the shell's re-read pace for a chat with any unfinished status.
 export const HISTORY_LIVE_PEEK_MS = 15_000
-// mark_walks / marks_kept (round 14): how often service.mjs walked a thread's state.db rows for its mark, and how often
+// mark_walks / marks_kept (round 14): how often history-mark.mjs walked a thread's state.db rows for its mark, and how often
 // it reused the walk because state.db had no new commit since.
+// marks_late (issue 1039): reads that went on without the mark because its walk was slow.
 // bare (round 20): history reads without view=wizard that the memo now covers too (a helper app polling a chat).
-export const historyMemoStats = { hits: 0, misses: 0, unchanged: 0, mark_walks: 0, marks_kept: 0, skipped: 0, plain: 0, reads: 0, bare: 0 }
+export const historyMemoStats = { hits: 0, misses: 0, unchanged: 0, mark_walks: 0, marks_kept: 0, marks_late: 0, skipped: 0, plain: 0, reads: 0, bare: 0 }
 // Issue 761, round 16: the same counters for routed agents' open chats (agents-http.mjs proxyToAgent), kept apart so a
 // box's /wizard/list-cache shows which side its history reads land on.
 // Round 17: `skipped` counts open-chat reads the memo was asked for but could not use (not a 200 JSON page; a routed

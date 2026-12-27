@@ -4,9 +4,11 @@ import { createListEvidenceReader } from './list-evidence.mjs'
 // One worker per service, bounded request batches supplied by projectListSlices, plus the Chats list's other reads of
 // Hermes' state.db (issue 584: revision, first posts, archive, and a routed agent's own state.db). No controllers, write
 // handles or credentials cross here; a routed agent's path is only the state.db file the Service already reads.
+// `restartMs` (issue 1039) is for reads too slow for the HTTP thread: when the worker fails they are refused, never read
+// in-thread, and the worker starts again on the first read after that long.
 export function createListEvidenceLane({ hermesStatePath, enabled = true, log = console.log, label = 'evidence',
-  workerUrl = new URL('./list-evidence-worker.mjs', import.meta.url), timeoutMs = 120_000 } = {}) {
-  let worker, failed = false, closed = false, sequence = 0, fallback
+  workerUrl = new URL('./list-evidence-worker.mjs', import.meta.url), timeoutMs = 120_000, restartMs = 0, now = Date.now } = {}) {
+  let worker, failed = false, failedAt = 0, closed = false, sequence = 0, fallback
   // The worker thread's own CPU so far (ms), as of its last reply (issue 761, round 21): the speed windows' split.
   let workerCpuMs = 0
   const pending = new Map()
@@ -15,18 +17,20 @@ export function createListEvidenceLane({ hermesStatePath, enabled = true, log = 
   const kinds = {}
   const fail = () => {
     if (failed || closed) return
-    failed = true
-    log(`[list-cache] ${label} worker unavailable; using the in-thread reader`)
+    failed = true; failedAt = now()
+    log(`[list-cache] ${label} worker unavailable; ${restartMs ? 'its reads wait for a new worker' : 'using the in-thread reader'}`)
     const old = worker; worker = null; void old?.terminate().catch(() => undefined)
     for (const entry of pending.values()) { clearTimeout(entry.timer); entry.reject(new Error('list evidence worker unavailable')) }
     pending.clear()
   }
   const start = () => {
+    if (failed && restartMs && now() - failedAt >= restartMs) failed = false
     if (worker || failed || closed || !enabled) return
     try {
-      worker = new Worker(workerUrl, { workerData: { hermesStatePath } })
-      worker.on('error', fail)
-      worker.on('exit', () => { if (!closed) fail() })
+      const started = worker = new Worker(workerUrl, { workerData: { hermesStatePath } })
+      // A terminated worker's late exit says nothing about the one that replaced it.
+      worker.on('error', () => { if (worker === started) fail() })
+      worker.on('exit', () => { if (!closed && worker === started) fail() })
       worker.on('message', ({ id, value, error, cpu_ms: cpuMs }) => {
         if (Number.isFinite(cpuMs)) workerCpuMs = cpuMs
         const entry = pending.get(id)
@@ -60,6 +64,7 @@ export function createListEvidenceLane({ hermesStatePath, enabled = true, log = 
           return value
         } catch { if (closed) throw new Error('list evidence lane closed') }
       }
+      if (enabled && restartMs) throw new Error(`${label} worker unavailable`)
       stats.fallbacks++
       fallback ??= createListEvidenceReader(hermesStatePath)
       const at = performance.now(), value = fallback.read(input)

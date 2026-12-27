@@ -164,6 +164,7 @@ import { createPhoneReplyNotes, CHATS_APP, CHAT_REPLY_TAG } from './phone-reply-
 import { ATTENTION_TRIAGE_SWITCH, createAttentionTriage } from './attention-triage.mjs'
 import { privatePushes, contentFreePing } from './private-edges.mjs'
 import { createHistoryMemo, etagMatches, historyMemoStats, routedHistoryMemoStats } from './history-memo.mjs'
+import { createHistoryMarks } from './history-mark.mjs'
 import { createReadOnlySqlite, preparedRead } from './read-only-sqlite.mjs'
 export { readArchivedSessions }
 
@@ -4622,80 +4623,15 @@ function buildWizardServer(options, lifetime) {
   const agentInboxOn = () => channelOn(options.agentInbox)
   // Issue 761, round 4: the main agent's open-chat history answers, kept while what they were built from is unchanged.
   const historyMemo = options.historyMemo === false ? null : createHistoryMemo()
-  // The thread's own rows in Hermes' state.db, as one O(index) mark: a new, removed or compacted row moves it.
-  const historyStateDb = hermesReadDb
-  // Issue 761, round 7: the mark also counts the rows' sizes, order and compaction (Hermes edits rows in place: display
-  // metadata, a merged or cleared message, a compaction) and the messages of the thread's child sessions (a compression
-  // continues the chat in a child), so a chat whose turn is running can skip Hermes while its rows are as they were.
-  // Columns a state.db lacks are left out. `live`: Hermes holds a turn lease on the thread.
-  const historyMarkSql = new WeakMap()
-  const historyMarkQueries = (db) => {
-    let sql = historyMarkSql.get(db)
-    if (sql) return sql
-    const columns = (table) => { try { return new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name)) } catch { return new Set() } }
-    const messageColumns = columns('messages'), sessionColumns = columns('sessions')
-    const parts = (m) => {
-      const out = ['count(*) AS n', `max(${m}id) AS last`, `total(${m}active) AS live`, `max(${m}timestamp) AS at`, `total(${m}timestamp) AS times`]
-      for (const column of ['content', 'tool_calls', 'reasoning', 'reasoning_content', 'display_kind', 'display_metadata']) {
-        if (messageColumns.has(column)) out.push(`total(octet_length(${m}${column}) * (${m}id % 9973 + 1)) AS size_${column}`)
-      }
-      for (const column of ['compacted', 'display_order']) if (messageColumns.has(column)) out.push(`total(${m}${column} * (${m}id % 9973 + 1)) AS sum_${column}`)
-      return out.join(', ')
-    }
-    sql = {
-      own: `SELECT ${parts('')} FROM messages WHERE session_id = ?`,
-      // The same over every session below it (a compressed chat goes on in a child, and again in the child's child after
-      // the next compression; Hermes edits those rows in place too). Depth capped at 32, as Hermes' own resolver.
-      children: sessionColumns.has('parent_session_id')
-        ? `WITH RECURSIVE below(id, depth) AS (SELECT id, 1 FROM sessions WHERE parent_session_id = ?
-            UNION SELECT s.id, below.depth + 1 FROM sessions s JOIN below ON s.parent_session_id = below.id WHERE below.depth < 32)
-          SELECT ${parts('m.')} FROM below CROSS JOIN messages m ON m.session_id = below.id` : '',
-    }
-    historyMarkSql.set(db, sql)
-    return sql
-  }
-  // Issue 761, round 14: the shell reads a long chat in pages of 500, oldest first (wizard-ux live.js messages()), so
-  // one re-read of a 2,000-row chat asks for this mark four times within a few milliseconds, and each time SQLite walked
-  // every row of the chat and its compression children again. The rows' part of the mark is kept per thread while no
-  // other connection has committed to state.db since (PRAGMA data_version moves on every commit Hermes makes), so it
-  // is exactly what a fresh walk would give. The lease part is read every time (it ends by the clock, not by a write).
-  const historyMarkKept = new WeakMap()
-  const historyThreadMark = (sessionId) => {
-    const none = { mark: '', live: false }
-    const db = historyStateDb?.get()
-    if (!db) return none
-    try {
-      let rows = null
-      let kept = historyMarkKept.get(db)
-      let version = null
-      try { version = preparedRead(db, 'PRAGMA data_version').get()?.data_version ?? null } catch { version = null }
-      if (version != null) {
-        if (!kept || kept.version !== version) { kept = { version, marks: new Map() }; historyMarkKept.set(db, kept) }
-        rows = kept.marks.get(sessionId) ?? null
-        if (rows) historyMemoStats.marks_kept++
-      }
-      if (!rows) {
-        historyMemoStats.mark_walks++
-        const sql = historyMarkQueries(db)
-        const row = preparedRead(db, sql.own).get(sessionId)
-        if (!row) return none
-        const children = sql.children ? preparedRead(db, sql.children).get(sessionId) : null
-        rows = [...Object.values(row), ...(children ? Object.values(children) : [])]
-        if (version != null) {
-          kept.marks.set(sessionId, rows)
-          while (kept.marks.size > 64) kept.marks.delete(kept.marks.keys().next().value)
-        }
-      }
-      // Hermes running a turn in this thread (from any surface).
-      let live = false
-      try { live = Boolean(preparedRead(db, 'SELECT 1 FROM session_turn_leases WHERE conversation_id = ? AND expires_at > ? LIMIT 1').get(sessionId, Date.now() / 1000)) } catch { /* no lease table */ }
-      return { mark: JSON.stringify([...rows, live]), live }
-    } catch { return none }
-  }
-  const historyMemoAsk = (upstreamPath, searchParams, trustedPaths) => {
+  // The thread's own rows in Hermes' state.db, as one mark (history-mark.mjs): a new, removed, edited or compacted row
+  // moves it. Issue 1039: the walk behind it reads the text of every message of the chat and its child sessions, which
+  // held this thread for up to 57 s on a large state.db. It runs in the slow-reads worker, and a history read only waits
+  // briefly for it.
+  const historyMarks = createHistoryMarks({ read: (thread) => slowRead('history-mark', { ids: [thread] }), waitMs: options.historyMarkWaitMs, stats: historyMemoStats })
+  const historyMemoAsk = async (upstreamPath, searchParams, trustedPaths) => {
     const thread = decodeURIComponent(upstreamPath.split('/')[3])
     const sweep = agentInboxOn() ? agentInbox.latestSweep({ thread, agent: MAIN_AGENT_ID }) : null
-    const { mark: threadMark, live } = historyThreadMark(thread)
+    const { mark: threadMark, live } = hermesStatePath ? await historyMarks.mark(thread) : { mark: '', live: false }
     return {
       key: `${upstreamPath}?${searchParams}`, thread, threadMark, live,
       queue: runQueue ? { mark: () => runQueue.changeMark(), turns: () => sessionTurnsOf(runQueue, thread),
@@ -6142,6 +6078,16 @@ function buildWizardServer(options, lifetime) {
   // One running-turns read at a time: every caller that asks while it runs shares its answer.
   const hermesStateLane = createListEvidenceLane({ hermesStatePath, enabled: options.listEvidenceWorker !== false, label: 'state' })
   lifetime.own(() => hermesStateLane.close(), () => hermesStateLane.close())
+  // Reads of Hermes' state.db that walk whole transcripts (issue 1039): an open chat's history mark and the saved helper
+  // receipts. They can take a minute on a large, cold state.db, so they have a worker of their own (the Chats list and
+  // the queue never wait behind them) and never fall back to this thread: a failed worker starts again later.
+  const slowReadLane = createListEvidenceLane({ hermesStatePath, enabled: options.listEvidenceWorker !== false, label: 'slow-reads', timeoutMs: 600_000, restartMs: 30_000 })
+  lifetime.own(() => slowReadLane.close(), () => slowReadLane.close())
+  const slowRead = async (kind, input = {}) => {
+    const got = await slowReadLane.read({ kind, ...input })
+    if (got?.failed) throw Object.assign(new Error(got.failed.message), { code: got.failed.code ?? undefined })
+    return got?.value
+  }
   const hermesStateRead = async (kind, input = {}) => {
     if (!hermesStatePath) throw new Error('Hermes session state is unavailable')
     const got = await hermesStateLane.read({ kind, ...input })
@@ -6531,6 +6477,7 @@ function buildWizardServer(options, lifetime) {
   }
   if (runQueue) backgroundResults = createBackgroundResults({
     request: (path, init) => hermesJson(path, init, true), sessionDbPath: hermesStatePath, queue: () => runQueue,
+    readReceipts: input => slowRead('receipts', input),
     now: options.backgroundResultsNow ?? Date.now,
     refreshMs: options.backgroundResultsRefreshMs ?? 15_000,
     busy: options.backgroundResultsBusyReader ?? (id => listTruthReader.busy(id)),
@@ -8452,7 +8399,7 @@ function buildWizardServer(options, lifetime) {
   const standardRetrievalRate = new Map()
   const speedMeter = createSpeedMeter({ stallProfile: options.stallProfile === true, ...(Number.isInteger(options.stallProfileEvery) && options.stallProfileEvery >= 1 ? { profileEvery: options.stallProfileEvery } : {}),
     // Issue 761, round 21: the list worker threads' own CPU, and how many Chats list builds (and re-rank pokes) ran.
-    cpuParts: () => ({ list_worker: listEvidenceLane.cpuMs(), state_worker: hermesStateLane.cpuMs() }),
+    cpuParts: () => ({ list_worker: listEvidenceLane.cpuMs(), state_worker: hermesStateLane.cpuMs(), slow_reads_worker: slowReadLane.cpuMs() }),
     counters: () => ({ list_builds: listCache.buildCounts().builds, list_build_ms: listCache.buildCounts().build_ms, triage_pokes: triagePokes }) })
   lifetime.own(() => speedMeter.close(), () => speedMeter.close())
   // One looping device only slows itself (issue 513): identical writes share a result, the rest are capped per device + route.
@@ -8680,7 +8627,7 @@ function buildWizardServer(options, lifetime) {
       }
       if (url.pathname === '/wizard/list-cache' && request.method === 'GET') {
         if (requireAccess && !await accessVerified(request, accessVerifier)) { sendJson(response, 403, { error: 'access_required' }); return }
-        sendJson(response, 200, { ...listCache.stats(), state_reads: hermesStateLane.stats(), speed: speedMeter.stats(), history_memo: { ...historyMemoStats, held: historyMemo?.size ?? 0 }, routed_history_memo: { ...routedHistoryMemoStats, held: agentCtx?.historyMemo?.size ?? 0 } })
+        sendJson(response, 200, { ...listCache.stats(), state_reads: hermesStateLane.stats(), slow_reads: slowReadLane.stats(), speed: speedMeter.stats(), history_memo: { ...historyMemoStats, held: historyMemo?.size ?? 0 }, routed_history_memo: { ...routedHistoryMemoStats, held: agentCtx?.historyMemo?.size ?? 0 } })
         return
       }
       if (url.pathname === '/wizard/background-results' && request.method === 'GET') {
@@ -11144,7 +11091,7 @@ function buildWizardServer(options, lifetime) {
         // chat it asked in, ?limit=200&order=latest), and each one fetched and projected the page again.
         const historyAsk = historyMemo && !operator && !queuedProxyRecord && request.method === 'GET'
           && /^\/api\/sessions\/[^/]+\/messages$/.test(upstreamPath) && (!runQueue || typeof runQueue.changeMark === 'function')
-          ? historyMemoAsk(upstreamPath, url.searchParams, trustedPaths) : null
+          ? await historyMemoAsk(upstreamPath, url.searchParams, trustedPaths) : null
         if (historyRead && !historyAsk) historyMemoStats.plain++
         if (historyAsk && url.searchParams.get('view') !== 'wizard') historyMemoStats.bare++
         const unchangedHistory = historyAsk ? historyMemo.peek(historyAsk.key, historyAsk) : null
