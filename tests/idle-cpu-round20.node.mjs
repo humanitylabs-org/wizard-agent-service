@@ -44,7 +44,7 @@ test('a plain history read (no view=wizard) of an unchanged chat is answered fro
   }); servers.push(up); const u = await listen(up)
   mkdirSync(join(root, 'a'))
   const server = createWizardServer({ upstreamOrigin: `http://127.0.0.1:${u.port}`, hermesKey: 'synthetic-api-key', requireAccess: false, agents: false, agentBridge: false,
-    followThrough: false, joinedDelegation: 'off', hermesStatePath: state, archivedSessionReader: () => [], pendingFirstSendReader: () => [], runQueuePollIntervalMs: 0,
+    followThrough: false, joinedDelegation: 'off', hermesStatePath: state, historyMarkWaitMs: 10_000, archivedSessionReader: () => [], pendingFirstSendReader: () => [], runQueuePollIntervalMs: 0,
     activeSessionReader: async () => [], dispatchHealthReader: () => false, canonicalSessionReader: () => [], wizardOsHome: join(root, 'a'), runQueueStatePath: join(root, 'a', 'queue.sqlite3') })
   servers.push(server)
   const s = await listen(server)

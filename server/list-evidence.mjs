@@ -5,6 +5,8 @@ import { createHermesSessionTruthReader, readHermesFirstRequests, readHermesList
 import { readFirstPostPages } from './first-post.mjs'
 import { readArchivedSessions } from './archived-sessions.mjs'
 import { createOwnedOpenWorkReader } from './owned-open-work-follow-through.mjs'
+import { createHistoryMarkReader } from './history-mark.mjs'
+import { readUndeliveredHelperReceipts } from './delegation-receipts.mjs'
 import { readHelperStatuses } from './helper-status.mjs'
 import { pendingHeavyJobs, heavyResultOwed } from './heavy-wait.mjs'
 import { readSupervisorBuildWaits, readSupervisorWaitStamps } from './supervisor-wait.mjs'
@@ -14,6 +16,7 @@ const AGENT_TRUTH_READERS_MAX = 16
 export function createListEvidenceReader(hermesStatePath) {
   const listTruthReader = createHermesSessionTruthReader(hermesStatePath)
   const ownedWork = createOwnedOpenWorkReader(hermesStatePath)
+  const historyMark = createHistoryMarkReader(hermesStatePath)
   // A routed agent's own state.db gets the same remembered transcript walks as the main list (issue 584).
   const agentTruthReaders = new Map()
   const agentTruthReader = (path) => {
@@ -27,7 +30,7 @@ export function createListEvidenceReader(hermesStatePath) {
     return reader
   }
   return {
-    close: () => { listTruthReader.close(); ownedWork.close(); for (const reader of agentTruthReaders.values()) reader.close(); agentTruthReaders.clear() },
+    close: () => { listTruthReader.close(); ownedWork.close(); historyMark.close(); for (const reader of agentTruthReaders.values()) reader.close(); agentTruthReaders.clear() },
     stats: () => ({ truth: listTruthReader.stats(), agents: [...agentTruthReaders.values()].map(reader => reader.stats()) }),
     read({ kind, ids, activeSessionIds, heavyJobs, supervisorStatePath, operator, now, posts, path, limit, mark, since }) {
       // Chats list reads of Hermes' state.db (issue 584). A cold read of a large state.db waits on the disk for
@@ -48,6 +51,9 @@ export function createListEvidenceReader(hermesStatePath) {
           return { value: readHermesFirstRequests(db, ids) }
         } catch (error) { return { failed: { message: String(error?.message ?? error).slice(0, 200), code: error?.errcode ?? error?.code ?? null } } }
       }
+      // Whole-transcript reads (issue 1039), asked through the slow-reads worker only.
+      if (kind === 'history-mark') return { value: historyMark.read(ids?.[0]) }
+      if (kind === 'receipts') return { value: readUndeliveredHelperReceipts(hermesStatePath, { now, maxAgeSeconds: Number.MAX_SAFE_INTEGER, sessionIds: ids }) }
       // Running turns and one thread's turn lease (issue 584): asked on every queue tick, health call and list
       // rebuild. Cold, they wait behind the list worker's disk reads; here that wait is off the HTTP thread.
       if (kind === 'active' || kind === 'lease') {

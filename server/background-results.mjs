@@ -13,6 +13,7 @@ const ACTIVE = new Set(['queued', 'running', 'waiting_for_approval', 'stopping']
 const CATALOG_PAGE_SIZE = 50
 const CATALOG_ROW_LIMIT = 50_000
 const HISTORY_CONCURRENCY = 2
+const RECEIPT_THREADS = 200
 const READ_DEADLINE_MIN_MS = 5000
 const READ_DEADLINE_MAX_MS = 10_000
 const PREFIX = '[ASYNC DELEGATION BATCH COMPLETE'
@@ -88,7 +89,9 @@ function snapshot(rows, at) {
   return { boundary: String(user?.id || ''), moved: Number(user?.timestamp || 0) > at, gated: ['needs_you', 'check'].includes(gate) }
 }
 
-export function createBackgroundResults({ request, sessionDbPath = '', queue, busy = () => false, now = Date.now, refreshMs = 15_000, dismissedPath = '' }) {
+export function createBackgroundResults({ request, sessionDbPath = '',
+  readReceipts = ({ ids, now }) => readUndeliveredHelperReceipts(sessionDbPath, { now, maxAgeSeconds: Number.MAX_SAFE_INTEGER, sessionIds: ids }),
+  queue, busy = () => false, now = Date.now, refreshMs = 15_000, dismissedPath = '' }) {
   const dismissals = createDismissals(dismissedPath, now)
   const dismissed = row => dismissals.has(row)
   let cache = { at: 0, records: [], sessions: [], complete: true }
@@ -222,7 +225,12 @@ export function createBackgroundResults({ request, sessionDbPath = '', queue, bu
     // Optional read-only history opt-in: dropped/pending receipts that never produced a transcript row.
     // The existing receipt reader still enforces consumption, moved-on and owner-gate fences. Only its age
     // horizon is expanded here; automatic recovery keeps the original two-hour horizon unchanged.
-    for (const receipt of readUndeliveredHelperReceipts(sessionDbPath, { now: now(), maxAgeSeconds: Number.MAX_SAFE_INTEGER })) {
+    // Each receipt is checked against its thread's messages, so the read is asked for in batches of threads and, on a
+    // box, done off the HTTP thread (issue 1039: it held every request for seconds). Oldest result first, as one read.
+    const threads = [...aliases.keys()], receipts = []
+    for (let at = 0; at < threads.length; at += RECEIPT_THREADS) receipts.push(...await readReceipts({ ids: threads.slice(at, at + RECEIPT_THREADS), now: now() }))
+    receipts.sort((a, b) => a.at - b.at)
+    for (const receipt of receipts) {
       if (now() / 1000 - receipt.at <= 7200 || admitted(receipt.key)) continue
       if (!aliases.has(receipt.sessionId)) continue
       const root = aliases.get(receipt.sessionId)

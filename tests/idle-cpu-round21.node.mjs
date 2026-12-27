@@ -79,7 +79,7 @@ test('the list worker reports its own thread CPU with each read', { timeout: 300
   db.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, started_at REAL, message_count INTEGER, parent_session_id TEXT, hidden INTEGER DEFAULT 0,
     last_activity_at REAL, last_activity_description TEXT); CREATE TABLE session_turn_leases (conversation_id TEXT, expires_at REAL);`)
   db.close()
-  const lane = createListEvidenceLane({ hermesStatePath: state, label: 'state' })
+  const lane = createListEvidenceLane({ hermesStatePath: state, historyMarkWaitMs: 10_000, label: 'state' })
   t.after(async () => { await lane.close(); rmSync(root, { recursive: true, force: true }) })
   assert.equal(lane.cpuMs(), 0)
   for (let i = 0; i < 5; i++) assert.deepEqual(await lane.read({ kind: 'active', now: Date.now() }), { value: [] })

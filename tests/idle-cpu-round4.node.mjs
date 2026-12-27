@@ -184,7 +184,7 @@ test('with Hermes\' state.db, an unchanged open chat is answered without asking 
   }); servers.push(up); const u = await listen(up)
   mkdirSync(join(root, 'os'))
   const server = createWizardServer({ upstreamOrigin: `http://127.0.0.1:${u.port}`, hermesKey: 'synthetic-api-key', requireAccess: false, agents: false, agentBridge: false,
-    followThrough: false, joinedDelegation: 'off', wizardOsHome: join(root, 'os'), hermesStatePath: state, runQueueStatePath: join(root, 'queue.sqlite3'), archivedSessionReader: () => [],
+    followThrough: false, joinedDelegation: 'off', wizardOsHome: join(root, 'os'), hermesStatePath: state, historyMarkWaitMs: 10_000, runQueueStatePath: join(root, 'queue.sqlite3'), archivedSessionReader: () => [],
     pendingFirstSendReader: () => [], runQueuePollIntervalMs: 0, activeSessionReader: async () => [], dispatchHealthReader: () => false, canonicalSessionReader: () => [] })
   servers.push(server); const a = await listen(server)
   const path = '/wizard/hermes/api/sessions/wizard_open/messages?order=oldest&limit=500&offset=0&include_compacted=true&view=wizard'

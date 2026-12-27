@@ -153,7 +153,7 @@ test('a Working chat with Hermes\' state.db skips the page fetch while nothing i
     res.end(JSON.stringify({ data: [], has_more: false }))
   }); servers.push(up); const u = await listen(up)
   const base = { upstreamOrigin: `http://127.0.0.1:${u.port}`, hermesKey: 'synthetic-api-key', requireAccess: false, agents: false, agentBridge: false, followThrough: false,
-    joinedDelegation: 'off', hermesStatePath: state, archivedSessionReader: () => [], pendingFirstSendReader: () => [], runQueuePollIntervalMs: 0, activeSessionReader: async () => [],
+    joinedDelegation: 'off', hermesStatePath: state, historyMarkWaitMs: 10_000, archivedSessionReader: () => [], pendingFirstSendReader: () => [], runQueuePollIntervalMs: 0, activeSessionReader: async () => [],
     dispatchHealthReader: () => false, canonicalSessionReader: () => [] }
   const write = (dir, fn) => { const queue = new DurableRunQueue({ statePath: join(root, dir, 'queue.sqlite3'), pollIntervalMs: 0, launch: async () => { throw Error('no dispatch') }, lookup: async () => ({}) }); try { fn(queue) } finally { queue.close() } }
   for (const dir of ['a', 'b']) {
