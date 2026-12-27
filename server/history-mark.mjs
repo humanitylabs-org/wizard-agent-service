@@ -97,34 +97,42 @@ const RESTING_MAX = 500
 
 /**
  * The HTTP side. `read(thread)` asks the worker. A mark is only ever used by the read that asked for it, so it is never
- * older than the page it stands for; one that comes too late is dropped, and nothing more is asked while one is late
- * (the worker does one read at a time).
+ * older than the page it stands for; one that comes too late is dropped. The worker does one read at a time, so only one
+ * is ever asked for: others take their turn here, and those whose wait runs out first are never asked.
  * @param {{ read: (thread: string) => Promise<any>, waitMs?: number, now?: () => number, stats?: Record<string, number> }} options
  */
 export function createHistoryMarks({ read, waitMs = HISTORY_MARK_WAIT_MS, now = Date.now, stats = {} }) {
   const resting = new Map()
   const count = (name) => { stats[name] = (stats[name] ?? 0) + 1 }
-  let late = 0
+  const rests = (thread) => (resting.get(thread) ?? 0) > now()
+  const ask = async (thread) => {
+    const got = await read(thread)
+    count(got?.walked ? 'mark_walks' : 'marks_kept')
+    resting.delete(thread)
+    if (got?.ms > SLOW_WALK_MS) {
+      resting.set(thread, now() + Math.min(REST_MAX_MS, got.ms * REST_FACTOR))
+      while (resting.size > RESTING_MAX) resting.delete(resting.keys().next().value)
+    }
+    return got?.mark ? { mark: got.mark, live: got.live === true } : NONE
+  }
+  let late = false, turn = Promise.resolve()
   return {
     /** @returns {Promise<{ mark: string, live: boolean }>} */
     async mark(thread) {
-      if (late || (resting.get(thread) ?? 0) > now()) { count('marks_late'); return NONE }
-      const asked = Promise.resolve().then(() => read(thread)).then((got) => {
-        count(got?.walked ? 'mark_walks' : 'marks_kept')
-        resting.delete(thread)
-        if (got?.ms > SLOW_WALK_MS) {
-          resting.set(thread, now() + Math.min(REST_MAX_MS, got.ms * REST_FACTOR))
-          while (resting.size > RESTING_MAX) resting.delete(resting.keys().next().value)
-        }
-        return got?.mark ? { mark: got.mark, live: got.live === true } : NONE
-      }).catch(() => NONE)
-      let timer
-      const timeUp = new Promise((resolve) => { timer = setTimeout(resolve, waitMs, null) })
-      const answer = await Promise.race([asked, timeUp])
+      if (late || rests(thread)) { count('marks_late'); return NONE }
+      let waiting = true, asking = false, done = false, timer
+      const answer = turn.then(async () => {
+        if (!waiting || rests(thread)) return null
+        asking = true
+        try { return await ask(thread) } catch { return NONE } finally { done = true; late = false }
+      })
+      turn = answer
+      const got = await Promise.race([answer, new Promise((resolve) => { timer = setTimeout(resolve, waitMs, null) })])
       clearTimeout(timer)
-      if (answer) return answer
-      count('marks_late'); late++
-      void asked.then(() => { late-- })
+      waiting = false
+      if (got) return got
+      count('marks_late')
+      if (asking && !done) late = true
       return NONE
     },
   }

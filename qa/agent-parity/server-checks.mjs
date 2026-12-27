@@ -130,6 +130,20 @@ export const serverChecks = {
     assert.equal(plainNew.status, 200)
     assert.match(plainNew.text, /Synthetic reply for the plain reader/)
     assert.match((await read()).text, /Synthetic reply for the plain reader/, `${s.kind}: the open chat shows it too`)
+    // Issue 1039: the main agent's mark is read in a worker, one mark (or one read that went on without it) per history
+    // read; routed kinds never ask for one. No kind walks a chat's rows on the HTTP thread, and new rows still show.
+    const marks = async () => { const m = (await (await fetch(`${s.origin()}/wizard/list-cache`, { headers: s.ownerHeaders })).json()).history_memo; return m.mark_walks + m.marks_kept + m.marks_late }
+    const prepare = DatabaseSync.prototype.prepare, walks = []
+    DatabaseSync.prototype.prepare = function (sql, ...rest) { if (/octet_length/u.test(sql)) walks.push(sql); return prepare.call(this, sql, ...rest) }
+    try {
+      const before = await marks()
+      row.messages.push({ id: 'memo-worker-new', role: 'assistant', content: 'Synthetic reply after the worker mark', timestamp: at + 50 })
+      const after = await read()
+      assert.match(after.text, /Synthetic reply after the worker mark/, `${s.kind}: a new message shows`)
+      assert.equal((await read({ 'If-None-Match': after.etag })).status, 304, `${s.kind}: unchanged after it`)
+      assert.equal(await marks() - before, s.kind === 'main' ? 2 : 0, `${s.kind}: marks asked for`)
+      assert.deepEqual(walks, [], `${s.kind}: no walk on the HTTP thread`)
+    } finally { DatabaseSync.prototype.prepare = prepare }
   },
   // Issue 764: who archived a chat. Every archive change through this kind's sessions PATCH names its source (body
   // `source` or the X-Wizard-Archive-Source header, else unknown), `source` never reaches Hermes (it refuses unknown

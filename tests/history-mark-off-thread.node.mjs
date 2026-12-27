@@ -105,6 +105,23 @@ test('a slow mark is not waited for, not asked twice at once, and its chat rests
   assert.deepEqual(await broken.mark('a'), { mark: '', live: false })
 })
 
+test('reads of open chats at the same moment ask the worker one at a time', async () => {
+  let running = 0, most = 0
+  const asked = []
+  const marks = createHistoryMarks({ waitMs: 5000, read: async (thread) => {
+    asked.push(thread); most = Math.max(most, ++running); await new Promise((r) => setTimeout(r, 2)); running--
+    return { mark: `m-${thread}`, live: false, walked: true, ms: thread === 'slow' ? 2000 : 2 }
+  } })
+  const got = await Promise.all(['a', 'b', 'a', 'slow', 'slow', 'slow', 'c'].map((thread) => marks.mark(thread)))
+  assert.equal(most, 1)
+  assert.deepEqual(asked, ['a', 'b', 'a', 'slow', 'c'], 'a chat found slow is not walked again by the reads behind it')
+  assert.deepEqual(got.map((entry) => entry.mark), ['m-a', 'm-b', 'm-a', 'm-slow', '', '', 'm-c'])
+  // Those whose wait ran out while another read was slow are never asked for.
+  const hung = [], blocked = createHistoryMarks({ waitMs: 20, read: (thread) => { hung.push(thread); return new Promise(() => {}) } })
+  await Promise.all(Array.from({ length: 20 }, () => blocked.mark('a')))
+  assert.deepEqual(hung, ['a'])
+})
+
 test('slow reads are refused, never read in-thread, while their worker is down, and it starts again', { timeout: 30_000 }, async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'history-mark-lane-'))
   const { path, db } = stateDb(root); db.close()
