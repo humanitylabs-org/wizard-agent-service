@@ -336,6 +336,11 @@ class Agents:
         except PermissionError:   # a restricted agent's home belongs to its container user after the first start
             raise RuntimeFailure("agent_home_not_writable", 409) from None
         os.chmod(tmp, 0o600)
+        # Rootless Docker (wizard-app-manager#1852): this helper then runs as root of the daemon's user namespace, not
+        # as the Service's user. The Service and Hermes both read this file, so it goes to the folder's owner.
+        owner = env_path.parent.stat()
+        if owner.st_uid != os.getuid():
+            os.chown(tmp, owner.st_uid, owner.st_gid)
         tmp.replace(env_path)
 
 

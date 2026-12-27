@@ -707,6 +707,22 @@ class TinfoilKeyFromVolumeTest(unittest.TestCase):
                 ar.Agents(Path(d), None).add_provider_keys(agent)
             self.assertEqual(raised.exception.code, "provider_not_configured")
 
+    def test_the_env_file_stays_with_the_agent_when_the_helper_is_another_user(self):
+        # wizard-app-manager#1852: on rootless Docker the helper is root of the daemon's user namespace, while the
+        # Service and Hermes (uid 1000 there) read this file. A plain rewrite would lock both out of it.
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d) / "a" / "home"; home.mkdir(parents=True); (home / ".env").write_text("A=1\n")
+            own = home.stat()
+            agent = {"id": "a", "model": {"provider": "anthropic"}}
+            with mock.patch.object(ar.os, "chown") as chown:
+                ar.Agents(Path(d), None).add_provider_keys(agent)
+                chown.assert_not_called()   # rootful Docker: helper and Service are one user, nothing changes
+                with mock.patch.object(ar.os, "getuid", return_value=own.st_uid + 1):
+                    ar.Agents(Path(d), None).add_provider_keys(agent)
+            (path, uid, gid), _ = chown.call_args
+            self.assertEqual((Path(path).parent, uid, gid), (home, own.st_uid, own.st_gid))
+            self.assertEqual((home / ".env").stat().st_mode & 0o777, 0o600)
+
     def test_the_flag_is_accepted(self):
         self.assertIn('"--tinfoil-key-volume"', Path(ar.__file__).read_text())
 
