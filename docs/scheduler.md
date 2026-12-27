@@ -2,6 +2,8 @@
 
 Deterministic host commands (backups, watchdogs and disk maintenance) have a separate [host system jobs](system-jobs.md) owner registry and systemd user timers. Agent prompts stay here; script-only migration is disabled by default and never writes the Hermes source.
 
+A fixed read-only app action on a schedule, with no agent turn, is a [scheduled app check](app-checks.md).
+
 The Agent Service owns schedules. It does not scan cron output, append finished
 reports to Chats, or run another agent's cron process. A scheduled occurrence is
 an ordinary run in the destination thread; Hermes writes the answer there.

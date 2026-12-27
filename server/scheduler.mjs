@@ -178,7 +178,7 @@ export function normalizeWhen(when, timezone, now) {
   throw fail('invalid when (every is minutes; once requires an ISO timestamp with offset)')
 }
 
-function nextInstant(job, after) {
+export function nextInstant(job, after) {
   if (job.when.once) return null
   if (job.when.every) {
     const step = job.when.every * 60_000
@@ -186,7 +186,7 @@ function nextInstant(job, after) {
   }
   return CronExpressionParser.parse(job.when.cron, { tz: job.timezone, currentDate: after }).next().getTime()
 }
-function latestInstant(job, now) {
+export function latestInstant(job, now) {
   if (job.when.once) return Date.parse(job.when.once)
   if (job.when.every) return nextInstant(job, now) - job.when.every * 60_000
   return CronExpressionParser.parse(job.when.cron, { tz: job.timezone, currentDate: now + 1 }).prev().getTime()
@@ -343,7 +343,11 @@ export class Scheduler {
     this.lastAdmitAt = -Infinity
     this.stopped = false
     this.inflight = null
+    // Scheduled app checks (issue 1035): the same clock and database, their own rows and their own pass, so a slow app
+    // never holds up a chat's schedule. null = the box has none.
+    this.appChecks = null
   }
+  ownerTimezone() { return typeof this.timezone === 'function' ? this.timezone() : this.timezone }
   transaction(fn) {
     this.db.exec('BEGIN IMMEDIATE')
     try { const result = fn(); this.db.exec('COMMIT'); return result } catch (error) {
@@ -606,7 +610,7 @@ export class Scheduler {
     const job = { ...(prior ?? {}), ...input }
     job.id = prior?.id ?? randomUUID()
     job.name = text(job.name, 160, 'name')
-    job.timezone = text(job.timezone ?? (typeof this.timezone === 'function' ? this.timezone() : this.timezone), 100, 'timezone')
+    job.timezone = text(job.timezone ?? this.ownerTimezone(), 100, 'timezone')
     try { new Intl.DateTimeFormat('en', { timeZone: job.timezone }).format() } catch { throw fail('invalid timezone') }
     if (input.when && typeof input.when === 'object' && Object.hasOwn(input.when, 'at') && Object.keys(input.when).length === 1) {
       const name = String(input.when.at)
@@ -901,13 +905,16 @@ export class Scheduler {
   }
   start() {
     if (this.timer || this.stopped) return
-    const tick = () => { void this.tick().catch(() => { console.error('[scheduler] tick failed') }) }
+    const tick = () => {
+      void this.tick().catch(() => { console.error('[scheduler] tick failed') })
+      void this.appChecks?.tick()
+    }
     this.timer = setInterval(tick, this.intervalMs)
     this.timer.unref?.()
     tick()
   }
   running() { return Boolean(this.timer && !this.stopped) }
-  quiesce() { this.stopped = true; clearInterval(this.timer); this.timer = null; return Promise.all([this.inflight, this.refreshing]) }
+  quiesce() { this.stopped = true; clearInterval(this.timer); this.timer = null; return Promise.all([this.inflight, this.refreshing, this.appChecks?.inflight]) }
   async close() { await this.quiesce(); this.db.close() }
 }
 

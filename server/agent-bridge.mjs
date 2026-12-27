@@ -472,13 +472,14 @@ export function createGatewayGrants({ osHome, file = osHome ? join(osHome, GATEW
   const MAX = 64 * 1024
   let stamp = null
   let keys = new Map()
+  let door = ''
   // One bounded read through a no-follow handle; the stamp comes from that same handle. A stamp younger than 2 s is
   // not trusted (an in-place rewrite within one mtime tick keeps inode and size), so the file is read again next time.
   let told = ''
   const drop = (why) => { if (told !== `${stamp}:${why}`) { told = `${stamp}:${why}`; log(JSON.stringify({ event: 'gateway-grants', ok: false, why })) } }
   const load = () => {
     let fd
-    try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK) } catch { stamp = null; keys = new Map(); return }
+    try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK) } catch { stamp = null; keys = new Map(); door = ''; return }
     try {
       const st = fstatSync(fd)
       // ctime too: a chmod/chown fix is seen, and utime cannot fake it.
@@ -486,6 +487,7 @@ export function createGatewayGrants({ osHome, file = osHome ? join(osHome, GATEW
       if (next === stamp) return
       stamp = Date.now() - Math.max(st.mtimeMs, st.ctimeMs) > 2000 ? next : null
       keys = new Map()
+      door = ''
       // Owner-only, as the spec says (0600, the gateway's user): a file others can read or write holds no key.
       if (!st.isFile() || st.size > MAX) return drop('not a regular file under 64 KiB')
       if ((st.mode & 0o077) || (process.getuid && st.uid !== process.getuid())) return drop('not mode 0600 owned by the Agent Service user')
@@ -496,19 +498,26 @@ export function createGatewayGrants({ osHome, file = osHome ? join(osHome, GATEW
       let doc
       try { doc = JSON.parse(buf.toString('utf8', 0, n)) } catch { return drop('not JSON') }
       const out = doc && typeof doc === 'object' && doc.outgoing && typeof doc.outgoing === 'object' && !Array.isArray(doc.outgoing) ? doc.outgoing : {}
+      if (typeof doc?.owner_door === 'string' && GRANT_KEY.test(doc.owner_door)) door = doc.owner_door
       const bad = []
       for (const [id, key] of Object.entries(out)) {
         if (APP_ID.test(id) && typeof key === 'string' && GRANT_KEY.test(key)) keys.set(id, key)
         else bad.push(APP_ID.test(id) ? id : '?')
       }
       if (bad.length) drop(`malformed key for ${bad.slice(0, 5).join(', ')}`)
-    } catch { stamp = null; keys = new Map() } finally { closeSync(fd) }
+    } catch { stamp = null; keys = new Map(); door = '' } finally { closeSync(fd) }
   }
   return {
     key(appId) {
       if (!file || !APP_ID.test(String(appId || ''))) return ''
       load()
       return keys.get(appId) || ''
+    },
+    /** The key the App Manager's owner door sends (issue 1035); '' = this box has no door. Never an app's key. */
+    door() {
+      if (!file) return ''
+      load()
+      return door
     },
   }
 }
@@ -905,6 +914,23 @@ export function createAgentBridge({
     return runAppTool(app, name, args, agentId)
   }
 
+  /**
+   * One app's live tools for a scheduled app check (issue 1035), read now, never from the cache. `state` is 'ok' or why
+   * not: 'missing', 'denied' (the owner turned it off for this agent), 'stopped', 'no_key' (no grant), 'unreachable'.
+   */
+  async function appActions(appId, agentId = GATEWAY_MAIN_AGENT) {
+    refresh()
+    const app = apps.find((a) => a.id === appId)
+    let allowed = null
+    try { allowed = appsFor(agentId) } catch { return { state: 'unreachable' } }
+    if (!app) return { state: 'missing' }
+    if (allowed && !allowed.has(app.id)) return { state: app.private ? 'missing' : 'denied' }
+    if (app.status !== 'running') return { state: 'stopped' }
+    if (!gatewayGrants.key(app.id)) return { state: 'no_key' }
+    const found = await discoverTools(app, { fresh: true })
+    return found.complete ? { state: 'ok', name: app.name, tools: found.tools } : { state: 'unreachable' }
+  }
+
   // ---------- streamable HTTP server side ----------
 
   /** The agent this request speaks for: the main agent's token, or another agent's own token. '' = refused. */
@@ -1033,7 +1059,7 @@ export function createAgentBridge({
   refresh()
 
   return {
-    handle, kernel, listTools, callTool, callAppTool, refresh: () => { if (refresh()) notifyChanged() }, agentFor: authorized,
+    handle, kernel, listTools, callTool, callAppTool, appActions, ownerDoor: () => gatewayGrants.door(), refresh: () => { if (refresh()) notifyChanged() }, agentFor: authorized,
     // An agent's app list changed (#58): rewrite the main agent's pointer skills and tell open sessions.
     appsChanged: () => { refresh(); rewriteSkills(); notifyChanged() },
     // A switch that gates an app's skill changed (appSkillOn): copy or remove those skills, nothing else.

@@ -225,6 +225,8 @@ server = createWizardServer({
   privateFirst: envChoice(process.env.WIZARD_PRIVATE_FIRST),
   // Smart inbox (issue 667): follows the owner's `wizard/smart-inbox` switch; '1' forces it on, '0' off.
   smartInbox: envChoice(process.env.WIZARD_SMART_INBOX),
+  // Scheduled app checks (issue 1035); unset follows the owner's wizard/scheduled-app-checks switch.
+  appChecks: envChoice(process.env.WIZARD_APP_CHECKS),
   // Chat threads (issue 1000): '1' forces the owner's wizard/chat-tab switch on, '0' off; unset follows the Look file.
   chatTab: envChoice(process.env.WIZARD_CHAT_TAB),
   // Answers in Inbox (issue 962): follows the owner's `wizard/answers-in-inbox` switch; '1' forces it on, '0' off.
