@@ -64,6 +64,7 @@ import { readWithChannels, putWithChannels, patchWithChannels, spacesForMigratio
 import { createSpaceFiling } from './thread-spaces.mjs'
 import { createAutoTagger, readRecentChats } from './auto-tags.mjs'
 import { createChannelsSwitch, channelOn, channelPart } from './channels-switch.mjs'
+import { APP_CHECKS_PATH, APP_CHECKS_SWITCH, AppChecks, throughOwnerDoor } from './app-checks.mjs'
 import { PROJECTS_SWITCH, projectNoteFor, projectChannelFor, mainOwnsThread } from './project-notes.mjs'
 import { replyButtonsNote, tapFreeWords } from './reply-buttons.mjs'
 import { createReplyActions, replyActionsNote } from './reply-actions.mjs'
@@ -7982,6 +7983,14 @@ function buildWizardServer(options, lifetime) {
     deliver: deliverBackgroundOccurrence,
   }) : null
   if (scheduler) lifetime.own(() => scheduler.close(), () => scheduler.quiesce())
+  // Scheduled app checks (issue 1035), off unless the owner's switch is on; WIZARD_APP_CHECKS '1' forces it on, '0' off.
+  const appChecksSwitchOn = createChannelsSwitch({ id: APP_CHECKS_SWITCH, readLook: () => pages?.read('wizard-look', 'look.json')?.text, ttlMs: options.appChecksTtlMs ?? 3000 })
+  const appChecksOn = () => channelPart(options.appChecks, appChecksSwitchOn)
+  const appChecks = scheduler && bridge ? new AppChecks({
+    scheduler, bridge, notifier: quietPushes(scheduleNotifier({ bridge, appsJsonPath })), on: appChecksOn, doorKey: () => bridge.ownerDoor(), agent: MAIN_AGENT_ID,
+    log: line => process.stdout.write(`[app-checks] ${line}\n`),
+  }) : null
+  if (appChecks) scheduler.appChecks = appChecks
   // Chat replies on the phone through the per-app notification path (wizard-ux issue 1619, on for everyone; switch
   // wizard/phone-chat-replies removed): the phone hands an accepted send here, the box follows the run and posts the
   // reply to the Notifications app under Chats, so the phone's per-app reader delivers it (no run polling there).
@@ -8545,6 +8554,8 @@ function buildWizardServer(options, lifetime) {
         || (url.pathname.startsWith('/wizard/v1/agent-inbox') && agentInboxOn() && Boolean(inboxAppOf(request)))
         // An app's wake event (wizard-os issue 634) with its own app token; the route still checks the app's grants.
         || (url.pathname === '/wizard/v1/agent-events' && appWakeOn() && Boolean(inboxAppOf(request)))
+        // The App Manager's owner door for scheduled app checks (issue 1035), with the key only it and this Service hold.
+        || (url.pathname === APP_CHECKS_PATH && throughOwnerDoor(request, bridge?.ownerDoor()))
       )
       // Passive owner media (<img>/<video>/<audio>, a download link) of a known attachment or saved file id.
       const mediaRequest = browserBoundary.enabled && passiveMediaPath(request.method, url.pathname)
@@ -9886,6 +9897,19 @@ function buildWizardServer(options, lifetime) {
           try { return JSON.parse((await readBoundedBody(req, 128 * 1024)).toString('utf8')) }
           catch { throw Object.assign(new Error('Invalid system job body'), { status: 400 }) }
         } })
+        return
+      }
+      if (url.pathname === APP_CHECKS_PATH) {
+        if (!appChecks || !appChecksOn()) { sendJson(response, 404, { error: 'not_found' }); return }
+        // The principal proves nothing here (every caller on a stock box is the owner): only the door counts.
+        if (tailnetIngress || isAgentIngress(request) || !throughOwnerDoor(request, bridge.ownerDoor())) { sendJson(response, 403, { error: 'owner_door_required' }); return }
+        if (request.method !== 'POST') { sendJson(response, 405, { error: 'method_not_allowed' }, { Allow: 'POST' }); return }
+        try { sendJson(response, 200, await appChecks.handle(parseJsonBody(await readBoundedBody(request, 32 * 1024)))) }
+        catch (error) {
+          // Only this feature's own words reach the owner, never an app's or an exception's text.
+          if (!Number.isInteger(error?.status)) throw error
+          sendJson(response, error.status, { error: error.code || 'invalid_request', ...(error.status < 500 ? { message: String(error.message).slice(0, 200) } : {}) })
+        }
         return
       }
       if (url.pathname === '/wizard/v1/schedules' || url.pathname.startsWith('/wizard/v1/schedules/')) {
