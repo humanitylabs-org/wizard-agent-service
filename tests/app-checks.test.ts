@@ -237,6 +237,30 @@ describe('on a box', () => {
     expect((await s.door({ op: 'list' })).body.checks[0]).toMatchObject({ enabled: false, lastRun: null })
   })
 
+  it('a check paused while another one is being read is never called', async () => {
+    const b = await box(), s = await b.start()
+    await s.door(approval({ name: 'First' }))
+    const second = (await s.door(approval({ name: 'Second', when: { cron: '1 9 * * *' } }))).body.id
+    let release = () => {}
+    b.state.hold = new Promise<void>(done => { release = done })
+    b.money.calls.length = 0
+    b.advance(2 * HOUR); const pass = s.checks.tick()
+    await new Promise(done => setTimeout(done, 60))
+    await s.door({ op: 'pause', id: second }); release(); await pass
+    expect(b.money.calls).toHaveLength(1)
+    expect(b.notes.calls.map(call => call.arguments.title)).toEqual(['First'])
+  })
+
+  it('runs the very tool it checked, also when its name looks like the app\'s prefix plus another tool', async () => {
+    const b = await box(), s = await b.start()
+    b.state.tools[0].name = 'money__pay'
+    const made = await s.door(approval({ tool: 'money__pay' }))
+    expect(made.status).toBe(200)
+    await s.door({ op: 'preview', check: approval({ tool: 'money__pay' }).check })
+    b.advance(HOUR); await s.checks.tick()
+    expect(b.money.calls.map(call => call.name)).toEqual(['money__pay', 'money__pay'])
+  })
+
   it('with the switch off the route is not there and nothing runs', async () => {
     const b = await box({ on: false }), s = await b.start()
     expect((await s.door({ op: 'list' })).status).toBe(404)

@@ -107,7 +107,8 @@ export function pick(answer, path) {
   return scalar(value)
 }
 
-const labelOf = path => line(path.map(part => (part === 'length' ? 'count' : /^\d+$/u.test(part) ? `#${Number(part) + 1}` : part.replace(/[_-]+/gu, ' '))).join(' · '), 80)
+const upper = text => text.charAt(0).toUpperCase() + text.slice(1)
+const labelOf = path => upper(line(path.map(part => (part === 'length' ? 'count' : /^\d+$/u.test(part) ? `#${Number(part) + 1}` : part.replace(/[_-]+/gu, ' '))).join(' · '), 80))
 
 /** The fields the owner can tick, from one real answer. Secret-looking names are never offered. */
 export function fieldsOf(answer) {
@@ -267,7 +268,7 @@ export class AppChecks {
     this.db.prepare('INSERT OR IGNORE INTO app_check_runs(key, check_id, instant, seal) VALUES (?, ?, ?, ?)').run(`app-check:${check.id}:${iso(instant)}`, check.id, instant, check.seal)
   }
   async ask({ app, tool, input }) {
-    const result = await this.bridge.callAppTool(app, tool, input, this.agent)
+    const result = await this.bridge.runAppAction(app, tool, input, this.agent)
     if (!result || result.isError) return { error: 'refused' }
     const value = answerOf(result)
     return value ? { value } : { error: 'no_answer' }
@@ -329,12 +330,16 @@ export class AppChecks {
     let check
     try { check = this.get(row.check_id) } catch { this.db.prepare('DELETE FROM app_check_runs WHERE key=?').run(row.key); return }
     if (check.stopped) return this.finish(row, 'failed', { error: check.stopped })
-    this.db.prepare("UPDATE app_check_runs SET state='calling', attempts=attempts+1 WHERE key=?").run(row.key)
+    // Paused, removed, approved again or switched off (dropOpen) at any await below: no call, nothing kept or sent.
+    if (!this.db.prepare("UPDATE app_check_runs SET state='calling', attempts=attempts+1 WHERE key=? AND state='pending'").run(row.key).changes) return
+    const wanted = () => {
+      if (!this.on()) this.dropOpen(check.id)
+      return Boolean(this.db.prepare("SELECT 1 FROM app_check_runs WHERE key=? AND state='calling'").get(row.key))
+    }
     let answer = await this.allowed(check, row)
+    if (!wanted()) return
     if (!answer.error) answer = await this.ask(check)
-    // Paused, removed, approved again or switched off while the app was answering: nothing is kept or sent.
-    if (!this.db.prepare("SELECT 1 FROM app_check_runs WHERE key=? AND state='calling'").get(row.key)) return
-    if (!this.on()) { this.dropOpen(check.id); return }
+    if (!wanted()) return
     let result = null
     if (!answer.error) {
       result = check.fields.map(field => ({ label: field.label, value: pick(answer.value, field.path) }))

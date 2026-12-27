@@ -931,6 +931,13 @@ export function createAgentBridge({
     return found.complete ? { state: 'ok', name: app.name, tools: found.tools } : { state: 'unreachable' }
   }
 
+  /** Run exactly the tool appActions listed. callAppTool takes prefixed names, so there one name can mean another tool. */
+  async function runAppAction(appId, tool, args, agentId = GATEWAY_MAIN_AGENT) {
+    refresh()
+    const app = visible(agentId).find((a) => a.id === appId)
+    return app ? runAppTool(app, tool, args, agentId) : null
+  }
+
   // ---------- streamable HTTP server side ----------
 
   /** The agent this request speaks for: the main agent's token, or another agent's own token. '' = refused. */
@@ -1059,7 +1066,7 @@ export function createAgentBridge({
   refresh()
 
   return {
-    handle, kernel, listTools, callTool, callAppTool, appActions, ownerDoor: () => gatewayGrants.door(), refresh: () => { if (refresh()) notifyChanged() }, agentFor: authorized,
+    handle, kernel, listTools, callTool, callAppTool, appActions, runAppAction, ownerDoor: () => gatewayGrants.door(), refresh: () => { if (refresh()) notifyChanged() }, agentFor: authorized,
     // An agent's app list changed (#58): rewrite the main agent's pointer skills and tell open sessions.
     appsChanged: () => { refresh(); rewriteSkills(); notifyChanged() },
     // A switch that gates an app's skill changed (appSkillOn): copy or remove those skills, nothing else.
