@@ -57,6 +57,7 @@ import socketserver
 from pathlib import Path
 import hermes_lock
 from incognito_runtime import IncognitoManager
+from usb_phone import PhoneError, UsbPhone
 
 ID_RE = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
 STORE = "wizardapps"
@@ -2245,6 +2246,8 @@ def make_handler(token: str, agents: Agents, driver, main_container: str = "", r
     # Production constructs/reaps the manager before serving. Non-Incognito helper clients and
     # lightweight handler fixtures must not gain a Docker dependency or background reaper.
     manager_lock = threading.Lock()
+    phone = UsbPhone()
+
     class Handler(BaseHTTPRequestHandler):
         server_version = "wizard-agent-runtime"
         incognito_manager = None
@@ -2313,6 +2316,21 @@ def make_handler(token: str, agents: Agents, driver, main_container: str = "", r
                 sys.stderr.write(f"[agent-runtime] prepare {provider} failed: {type(error).__name__} at {failure_where(error)}\n")
                 self._json(502, {"error": "prepare_failed"})
 
+        def _usb_phone(self, action: str) -> None:
+            """POST /usb-phone/<action> (wizard-os#1916): the Android phone on the box's USB port, see usb_phone.py."""
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                payload = json.loads(self.rfile.read(length) or b"{}") if 0 <= length <= 16384 else None
+            except ValueError:
+                payload = None
+            try:
+                self._json(200, phone.handle(action, payload))
+            except PhoneError as error:
+                self._json(error.status, {"error": error.code})
+            except Exception as error:  # noqa: BLE001
+                sys.stderr.write(f"[agent-runtime] usb-phone {action} failed: {type(error).__name__} at {failure_where(error)}\n")
+                self._json(502, {"error": "phone_failed"})
+
         def do_GET(self):  # noqa: N802
             if self.path == "/healthz":
                 self._json(200, {"ok": True})
@@ -2326,6 +2344,9 @@ def make_handler(token: str, agents: Agents, driver, main_container: str = "", r
                 return
             if self.path == "/prepare":
                 self._prepare()
+                return
+            if self.path.startswith("/usb-phone/"):
+                self._usb_phone(self.path.removeprefix("/usb-phone/"))
                 return
             m = re.fullmatch(r"/agents/([a-z][a-z0-9-]{0,30})/(apply|start|stop|deliver|place|place-stream|fetch|inspect|census|incognito/start|incognito/stop|incognito/lease)", self.path)
             if not m:

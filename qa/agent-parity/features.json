@@ -4363,6 +4363,23 @@
       ],
       "fixture": null,
       "policy_exemptions": []
+    },
+    {
+      "id": "usb-phone",
+      "description": "The Android phone on the box's USB port (wizard-os issue 1916, owner switch wizard/usb-phone, off by default, reason personal-data): the main agent gets usb_phone_state, usb_phone_screen, usb_phone_input, usb_phone_open and usb_phone_job on the wizard gateway, served by the host's agent-runtime helper through the box's own adb. Main agent only, because the owner's phone jobs are the main agent's; host-profile, container, restricted and private agents are never offered the tools and a call from them never reaches the helper.",
+      "layer": "runtime",
+      "how_to_test": "tests/usb-phone.test.ts runs the real Service, gateway and host helper (Unix socket) with a stand-in adb: no tools and no adb call while the switch is off, the tools and a tap while it is on, gone again after switching off, and nothing for any other agent id. ops/agent-runtime/test_usb_phone.py covers the helper: phone states, screen parsing without password text, quoting, refused input and the owner's named jobs. Synthetic fixture evidence, not real-phone proof.",
+      "source_refs": [
+        "server/usb-phone.mjs",
+        "server/service.mjs",
+        "ops/agent-runtime/usb_phone.py"
+      ],
+      "reference_tests": [
+        "tests/usb-phone.test.ts",
+        "ops/agent-runtime/test_usb_phone.py"
+      ],
+      "fixture": null,
+      "policy_exemptions": []
     }
   ]
 }
