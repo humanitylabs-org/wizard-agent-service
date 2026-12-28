@@ -521,6 +521,13 @@ export const serverChecks = {
     assert.equal(again.coordinator, id('coord'), `${s.kind}: a second device's claim keeps the first`)
     const noted = await (await s.raw('/wizard/v1/channels', json('PATCH', { id: made.id, note: 'Synthetic rule: answer in French.' }))).json()
     assert.equal(noted.note, 'Synthetic rule: answer in French.', `${s.kind}: the note is saved`)
+    // noteWas (wizard-ux issue 3317): an edit of a text changed since is refused and changes nothing; the retry saves.
+    const edit = (note, noteWas) => s.raw('/wizard/v1/channels', json('PATCH', { id: made.id, note, noteWas })), noteNow = async () => (await (await s.raw('/wizard/v1/channels')).json()).channels.find(c => c.id === made.id).note
+    const stale = await edit('Synthetic lost edit.', 'Synthetic older text.')
+    assert.equal(stale.status, 409, `${s.kind}: a stale note edit is refused`); assert.match(await stale.text(), /note_changed/)
+    assert.equal(await noteNow(), 'Synthetic rule: answer in French.', `${s.kind}: the refused edit changed nothing`)
+    assert.equal((await edit('Synthetic second text.', 'Synthetic rule: answer in French.')).status, 200, `${s.kind}: the retry from the current text saves`)
+    assert.equal((await edit('Synthetic rule: answer in French.', 'Synthetic second text.')).status, 200)
     const listed = (await (await s.raw('/wizard/v1/channels')).json()).channels.find(c => c.id === made.id)
     assert.equal(listed.note, 'Synthetic rule: answer in French.'); assert.equal(listed.coordinator, id('coord'))
     await admit(s, { session_id: id('coord'), input: 'Synthetic project question' })
