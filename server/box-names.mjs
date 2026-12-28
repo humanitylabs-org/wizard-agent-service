@@ -27,8 +27,7 @@ export function createBoxNameCheck({ resolver = new Resolver({ timeout: 1500, tr
   const inFlight = new Map()
   const ask = async (name) => {
     try { await resolver.resolve4(name) } catch (error) {
-      // ENODATA: the name exists without an IPv4 address. The hosts file is not part of DNS.
-      if (error?.code === 'ENODATA' || hostsNames().has(name)) return
+      if (error?.code === 'ENODATA') return // the name exists without an IPv4 address
       const code = error?.code === 'ENOTFOUND' ? 'ENOTFOUND' : 'EAI_AGAIN'
       throw new TypeError('fetch failed', { cause: Object.assign(new Error(`${code} ${name}`), { code, hostname: name }) })
     }
@@ -37,6 +36,7 @@ export function createBoxNameCheck({ resolver = new Resolver({ timeout: 1500, tr
     if (isIP(name.replace(/^\[|\]$/gu, '')) || name === 'localhost') return Promise.resolve()
     let asked = inFlight.get(name)
     if (!asked) {
+      if (hostsNames().has(name)) return Promise.resolve() // answered from the file, not from DNS
       asked = ask(name).finally(() => inFlight.delete(name))
       asked.catch(() => undefined) // every waiter may have aborted
       inFlight.set(name, asked)

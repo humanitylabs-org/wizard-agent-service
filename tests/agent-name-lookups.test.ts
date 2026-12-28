@@ -89,9 +89,9 @@ describe('box name check', () => {
   })
 
   it('lets through addresses, hosts file names and names without an IPv4 address', async () => {
-    const dns = await boxDns({ refused: ['agent-hosts'], noIpv4: ['agent-six'] })
+    const dns = await boxDns({ noIpv4: ['agent-six'] })
     const answers = createBoxNameCheck({ resolver: dns.resolver, hostsNames: () => new Set(['agent-hosts']) })
     for (const name of ['127.0.0.1', '[::1]', 'localhost', 'agent-hosts', 'agent-six']) await answers(name)
-    expect(dns.asked).toEqual(['agent-hosts', 'agent-six'])
+    expect(dns.asked).toEqual(['agent-six'])
   })
 })
