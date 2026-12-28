@@ -105,7 +105,7 @@ import { heavyJobsForSession, pendingHeavyJobs } from './heavy-wait.mjs'
 import { createDetachedJobReader, createLedger, detachedRowsFor } from './detached-job-wait.mjs'
 import { readSupervisorBuildWaits, readSupervisorWaitRevision } from './supervisor-wait.mjs'
 import { resumeHelper } from './helper-resume.mjs'
-import { requireCurrentContinuation, helperContinueRequestAllowed } from './helper-continuation.mjs'
+import { helperContinueRequestAllowed } from './helper-continuation.mjs'
 import { createPhotoProjection, createChatPhotoReconciler, readPhotoBytes } from './chat-photo-projection.mjs'
 import { createCanonicalChatPhotoResolver, photoAuthorityId, createPhotoRuntimeVerifier } from './chat-photo-authority.mjs'
 import { USER_FILES_TARGET, createUserFiles, normalizeFolder, parseDestination } from './user-files.mjs'
@@ -6058,7 +6058,12 @@ function buildWizardServer(options, lifetime) {
       if (!ownedOpenWork) throw Object.assign(new Error('Owned follow-up unavailable'), { status: 410 })
       return ownedOpenWork.requireCurrent(continuation)
     }
-    if (hermesStatePath) return requireCurrentContinuation(hermesStatePath, continuation)
+    if (hermesStatePath) {
+      // A worker that cannot answer is no permission: that is a 503, tried again.
+      const refused = await helperWork({ op: 'require', token: continuation })
+      if (refused) throw Object.assign(new Error(refused.message), { status: refused.status })
+      return
+    }
     return requireHttpContinuation((path) => hermesJson(path), continuation, FOLLOW_THROUGH_PREFIX)
   }
 
@@ -6078,8 +6083,8 @@ function buildWizardServer(options, lifetime) {
   // One running-turns read at a time: every caller that asks while it runs shares its answer.
   const hermesStateLane = createListEvidenceLane({ hermesStatePath, enabled: options.listEvidenceWorker !== false, label: 'state' })
   lifetime.own(() => hermesStateLane.close(), () => hermesStateLane.close())
-  // Reads of Hermes' state.db that walk whole transcripts (issue 1039): an open chat's history mark and the saved helper
-  // receipts. They can take a minute on a large, cold state.db, so they have a worker of their own (the Chats list and
+  // Reads of Hermes' state.db that walk whole transcripts (issue 1039): an open chat's history mark, the saved helper
+  // receipts and everything behind a helper follow-up (issue 1041). They can take a minute on a large, cold state.db, so they have a worker of their own (the Chats list and
   // the queue never wait behind them) and never fall back to this thread: a failed worker starts again later.
   const slowReadLane = createListEvidenceLane({ hermesStatePath, enabled: options.listEvidenceWorker !== false, label: 'slow-reads', timeoutMs: 600_000, restartMs: 30_000 })
   lifetime.own(() => slowReadLane.close(), () => slowReadLane.close())
@@ -6088,6 +6093,8 @@ function buildWizardServer(options, lifetime) {
     if (got?.failed) throw Object.assign(new Error(got.failed.message), { code: got.failed.code ?? undefined })
     return got?.value
   }
+  // A helper follow-up's reads (helper-reads.mjs, issue 1041): the tick, the owner's Continue and each re-check.
+  const helperWork = ask => slowRead('helper-work', { ask }).catch(error => { throw Object.assign(new Error(`Helper request could not be checked: ${error?.message ?? error}`), { status: 503 }) })
   const hermesStateRead = async (kind, input = {}) => {
     if (!hermesStatePath) throw new Error('Hermes session state is unavailable')
     const got = await hermesStateLane.read({ kind, ...input })
@@ -6480,7 +6487,8 @@ function buildWizardServer(options, lifetime) {
     readReceipts: input => slowRead('receipts', input),
     now: options.backgroundResultsNow ?? Date.now,
     refreshMs: options.backgroundResultsRefreshMs ?? 15_000,
-    busy: options.backgroundResultsBusyReader ?? (id => listTruthReader.busy(id)),
+    held: options.backgroundResultsBusyReader ? async ids => ids.filter(id => options.backgroundResultsBusyReader(id))
+      : async ids => hermesStatePath ? hermesStateRead('held', { ids, now: Date.now() }) : [],
     dismissedPath: runQueueStatePath ? resolve(dirname(runQueueStatePath), 'background-dismissed.json') : '',
   })
   // Start the queue only after the manual-Continue validator exists: a recovery record left 'launching' by a
@@ -7585,6 +7593,7 @@ function buildWizardServer(options, lifetime) {
   // Private closure used by authenticated Continue and the watcher. It is not addressable by
   // HTTP; headers/body fields never bypass Access or confer continuation authority.
   const helperAdmissions = new Map()
+  const helperResumes = new Map()
   const helperSessionActive = async (sessionId) => {
     // Direct admission projections otherwise refresh only when a client polls the run.
     // A detached native completion must not depend on an open browser to release that guard.
@@ -8622,7 +8631,13 @@ function buildWizardServer(options, lifetime) {
         if (typeof body.session_id !== 'string' || !/^wizard(?:_|-assistant-)[A-Za-z0-9._:-]+$/.test(body.session_id)) { sendJson(response,400,{error:'invalid_session'}); return }
         mainHistoryPair(request, body.session_id, body)
         if (await helperSessionActive(body.session_id)) { sendJson(response,409,{error:'agent_already_active'}); return }
-        const outcome = await resumeHelper({sessionDbPath:hermesStatePath,sessionId:body.session_id,admit:admitHelperContinuation});
+        // Two taps while the first is still being read and queued are one Continue.
+        let resume = helperResumes.get(body.session_id)
+        if (!resume) {
+          resume = resumeHelper({sessionDbPath:hermesStatePath,sessionId:body.session_id,admit:admitHelperContinuation,read:helperWork}).finally(() => helperResumes.delete(body.session_id))
+          helperResumes.set(body.session_id, resume)
+        }
+        const outcome = await resume
         sendJson(response,outcome.status,outcome.body); return
       }
       if (url.pathname === '/wizard/list-cache' && request.method === 'GET') {
@@ -11595,6 +11610,7 @@ function buildWizardServer(options, lifetime) {
     const LIVE = new Set(['queued', 'running', 'waiting_for_approval', 'stopping'])
     const watcher = startDelegationFollowThrough({
       sessionDbPath: hermesStatePath,
+      read: helperWork,
       // Receipt delivery/gates are not exposed by stock HTTP. Retain the live recovery path
       // only when state is explicitly mounted; otherwise keep the portable HTTP finder.
       find: options.followThroughFinder ?? (hermesStatePath ? undefined : createFollowThroughFinder({

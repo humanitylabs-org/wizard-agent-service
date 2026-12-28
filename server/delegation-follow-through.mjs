@@ -12,8 +12,8 @@
 // inject the HTTP finder; an explicitly configured Hermes state path also enables receipt recovery.
 import { existsSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
-import { findIdleUndeliveredHelperReceipts, readUndeliveredHelperReceipts, completionDelegationId, receiptKey, ownerGate, receiptConsumed, continuationAllowed, RECEIPT_PREFIX } from './delegation-receipts.mjs'
-import { captureContinuation, continuationCurrent } from './helper-continuation.mjs'
+import { readUndeliveredHelperReceipts, completionDelegationId, receiptKey, ownerGate, receiptConsumed, RECEIPT_PREFIX } from './delegation-receipts.mjs'
+import { readHelperWork } from './helper-reads.mjs'
 import { trackWork } from './speed-meter.mjs'
 
 export const FOLLOW_THROUGH_PREFIX = '[ASYNC DELEGATION BATCH COMPLETE'
@@ -153,35 +153,39 @@ export async function resolveHelperAttempt(key, { lookup, upstreamLive = async (
 }
 
 /**
- * Start the watcher. `find()` returns the pending threads ({ sessionId, messageId }).
+ * Start the watcher. `find()` returns the pending threads ({ sessionId, messageId }); without it they are read from state.db.
+ * `read(input)` runs one helper-reads.mjs read of state.db; the Service passes its slow-reads worker (issue 1041),
+ * so no tick reads state.db on the HTTP thread.
  * `admit(sessionId, input, idempotencyKey)` submits one run through the service's normal admission
  * path. `enabled()` is checked every tick so it turns itself off on agents that join delegated work
  * inside the run.
  */
-export function startDelegationFollowThrough({ sessionDbPath = '', find = () => findPendingFollowThroughs(sessionDbPath), admit, enabled, allowSession = () => true, eligible = async () => true, busySession = async () => false, intervalMs = 5000, log = () => {} }) {
+export function startDelegationFollowThrough({ sessionDbPath = '', read: readState = async input => readHelperWork(sessionDbPath, input),
+  find, admit, enabled, allowSession = () => true, eligible = async () => true, busySession = async () => false, intervalMs = 5000, log = () => {} }) {
   const done = new Set()
   let busy = false, stopped = false, pending
-  const runTick = async () => {
+  const runTick = async (idle) => {
+    const read = (input) => idle(readState(input))
     if (busy || stopped) return
     busy = true
     try {
       if (!(await enabled())) return
-      const completions = await find()
+      const completions = find ? await find() : sessionDbPath ? await read({ op: 'completions' }) : []
       const completionSessions = new Set(completions.map(row => row.sessionId))
-      const receipts = findIdleUndeliveredHelperReceipts(sessionDbPath).filter(row => !completionSessions.has(row.sessionId))
+      const receipts = (sessionDbPath ? await read({ op: 'receipts' }) : []).filter(row => !completionSessions.has(row.sessionId))
       const touchedSessions = new Set()
       for (const pending of [...completions, ...receipts].filter(row => allowSession(row.sessionId))) {
         if (!await eligible(pending.sessionId) || await busySession(pending.sessionId)) continue
-        if (touchedSessions.has(pending.sessionId)
-          || (sessionDbPath && !continuationAllowed(sessionDbPath, pending.sessionId, pending.delegationId))) continue
-        touchedSessions.add(pending.sessionId)
+        if (touchedSessions.has(pending.sessionId)) continue
         const key = pending.key ?? `wizard-follow-through-${pending.sessionId}-${pending.messageId}`
         // Portable HTTP installations have no receipt DB. Preserve the exact observed
         // completion identity; the service revalidates it over HTTP at admission/dispatch.
-        const token = sessionDbPath ? captureContinuation(sessionDbPath, pending)
-          : { kind: 'http-completion', sessionId: pending.sessionId, messageId: pending.messageId, at: pending.at }
-        if (sessionDbPath && !continuationCurrent(sessionDbPath, token)) continue
-        if (done.has(key)) continue
+        const { allowed, token } = sessionDbPath ? await read({ op: 'capture', pending })
+          : { allowed: true, token: { kind: 'http-completion', sessionId: pending.sessionId, messageId: pending.messageId, at: pending.at } }
+        if (stopped) return
+        if (!allowed) continue
+        touchedSessions.add(pending.sessionId)
+        if (!token || done.has(key)) continue
         done.add(key)
         try {
           await admit(pending.sessionId, pending.input ?? FOLLOW_THROUGH_INPUT, key, token)
@@ -197,7 +201,7 @@ export function startDelegationFollowThrough({ sessionDbPath = '', find = () => 
         }
       }
     } catch (error) {
-      log(`follow-through scan failed: ${error?.message ?? error}`)
+      if (!stopped) log(`follow-through scan failed: ${error?.message ?? error}`)
     } finally {
       busy = false
     }

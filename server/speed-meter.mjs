@@ -36,26 +36,40 @@ export function takeWorkTotals() {
 }
 export function beginWork(name, { now = () => performance.now() } = {}) {
   const token = ++workToken
-  workRunning.set(token, { name: String(name), at: now() })
-  let finished = false
-  return () => {
-    if (finished) return
-    finished = true
-    const entry = workRunning.get(token)
+  name = String(name)
+  workRunning.set(token, { name, at: now() })
+  let finished = false, idle = false, ms = 0
+  const endSegment = () => {
+    const entry = workRunning.get(token), ended = now()
     workRunning.delete(token)
-    if (!entry) return
-    const ended = now()
-    const total = workTotals.get(entry.name) ?? (workTotals.size < WORK_NAMES_KEEP ? { count: 0, ms: 0 } : null)
-    if (total) { total.count++; total.ms += ended - entry.at; workTotals.set(entry.name, total) }
-    workEnded.push({ name: entry.name, at: entry.at, ended })
+    ms += ended - entry.at
+    workEnded.push({ name, at: entry.at, ended })
     if (workEnded.length > WORK_ENDED_KEEP) workEnded.splice(0, workEnded.length - WORK_ENDED_KEEP)
   }
+  const done = () => {
+    if (finished) return
+    finished = true
+    if (!idle) endSegment()
+    const total = workTotals.get(name) ?? (workTotals.size < WORK_NAMES_KEEP ? { count: 0, ms: 0 } : null)
+    if (total) { total.count++; total.ms += ms; workTotals.set(name, total) }
+  }
+  // Waiting on a worker's read holds no event-loop time: like a request's parked wait (`done.idle` below), it is left out
+  // of the work's ms and of stall attribution, so a stall names what ran during it (issue 1041).
+  done.idle = (promise) => {
+    if (finished || idle) return promise
+    endSegment(); idle = true
+    const resume = () => { if (finished) return; idle = false; workRunning.set(token, { name, at: now() }) }
+    Promise.resolve(promise).then(resume, resume)
+    return promise
+  }
+  return done
 }
-/** Runs `run()` as named background work; a returned promise keeps it registered until it settles. */
+/** Runs `run(idle)` as named background work; a returned promise keeps it registered until it settles. `idle(promise)`
+ * marks a wait on a worker (see beginWork). */
 export function trackWork(name, run, options) {
   const done = beginWork(name, options)
   let result
-  try { result = run() } catch (error) { done(); throw error }
+  try { result = run(done.idle) } catch (error) { done(); throw error }
   if (result && typeof result.then === 'function') return Promise.resolve(result).finally(done)
   done()
   return result
