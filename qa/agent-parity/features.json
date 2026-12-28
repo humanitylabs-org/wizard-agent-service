@@ -158,6 +158,16 @@
       "policy_exemptions": []
     },
     {
+      "id": "disk-space-tool",
+      "description": "How full the box's disk is and what uses it, read-only (wizard-app-manager issue 1887; App Manager switch wizard/disk-space, off by default): the gateway tool wizard_disk is offered only while the App Manager keeps a fresh reading in the Service's home, and names only the apps and files the agent may use.",
+      "layer": "server",
+      "fixture": "disk-space-tool",
+      "how_to_test": "Through each main, host-profile, container and restricted agent's own gateway credential and transport: without disk-space.json the tool is not listed; with a synthetic reading it is listed and returns the percentage and folders, with another app's name (and, for an agent without the shared files, the owner's file names) added up nameless; removing the reading removes the tool. tests/disk-space.test.ts covers bad readings and arguments. Synthetic reading, not a live disk.",
+      "source_refs": ["server/disk-space.mjs", "server/service.mjs"],
+      "reference_tests": ["tests/disk-space.test.ts", "qa/agent-parity/server-checks.mjs"],
+      "policy_exemptions": []
+    },
+    {
       "id": "tools-list-cache-hints",
       "description": "The wizard MCP gateway's tools/list carries SEP-2549 cache hints (ttlMs, cacheScope private) so a caching client such as Hermes lazy: true can register app tools at chat start; only a complete discovery is cacheable (one day), and any visible app that is stopped, failing, malformed, filtered, paginated or replaced during the request makes the reply ttlMs 0. Issue 623: a session served without a running app's tools (failing, slow or empty) is rechecked in the background and sent tools/list_changed once they come back, and wizard_apps says per app whether its tools are temporarily unavailable or not yet in the caller's tool list.",
       "layer": "server",

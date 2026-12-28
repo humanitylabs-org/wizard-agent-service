@@ -4815,6 +4815,26 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
       } finally { s.setSupervisorSeal('standard', true) }
     }
   },
+  'disk-space-tool': async s => {
+    // wizard-app-manager issue 1887: the App Manager's disk reading, offered only while it is there, on every kind.
+    const osHome = join(s.root, 'os'), file = join(osHome, 'disk-space.json'), GB = 1024 ** 3
+    const names = async () => { const r = await s.agentMcp('tools/list'); assert.equal(r.status, 200, 'own gateway credential and transport'); return (await r.json()).result.tools.map(t => t.name) }
+    if (s.kind === 'main') writeFileSync(join(osHome, 'agents', '.main-agent.json'), JSON.stringify({ schema: 1, wizard_apps: ['parity-qa'], agent_apps: [] }))
+    else {
+      const path = join(osHome, 'agents', s.id, 'agent.json'), agent = JSON.parse(readFileSync(path, 'utf8'))
+      agent.permissions.wizard_apps = ['parity-qa']; agent.permissions.agent_apps = []; agent.permissions.files = 'own'
+      writeFileSync(path, JSON.stringify(agent))
+    }
+    assert.ok(!(await names()).includes('wizard_disk'), `${s.kind}: no reading, no tool`)
+    writeFileSync(file, JSON.stringify({ schema: 'wizard.disk-space/1', percent: 81, checked_at: new Date().toISOString(), total_bytes: 100 * GB, used_bytes: 80 * GB, free_bytes: 20 * GB, folders: [{ name: 'Files: Synthetic', bytes: 30 * GB, kind: 'files' }, { name: 'Synthetic Parity App (app data)', bytes: 5 * GB, kind: 'app', app: 'parity-qa' }, { name: 'Synthetic Secret (app data)', bytes: 4 * GB, kind: 'app', app: 'parity-secret' }] }))
+    try {
+      assert.ok((await names()).includes('wizard_disk'), `${s.kind}: tool listed`)
+      const got = JSON.parse((await (await s.agentMcp('tools/call', { name: 'wizard_disk', arguments: {} })).json()).result.content[0].text)
+      assert.equal(got.percent_used, 81); assert.equal(got.free_gb, 20)
+      assert.deepEqual(got.biggest.map(r => r.name), [s.kind === 'main' ? 'Files: Synthetic' : "The owner's files", 'Synthetic Parity App (app data)', 'Other apps'])
+    } finally { rmSync(file, { force: true }) }
+    assert.ok(!(await names()).includes('wizard_disk'), `${s.kind}: gone with the reading`)
+  },
   'app-crash-health': async s => {
     // wizard-troubleshooter issue 78: wizard_apps repeats the guardian's app-health.json, within what this agent may know.
     const osHome = join(s.root, 'os')
