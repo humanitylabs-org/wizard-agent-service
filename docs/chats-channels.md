@@ -51,8 +51,9 @@ Same owner surface as ui-preferences: verified access, no cross-site writes, JSO
 - `POST /wizard/v1/channels {name, agent?}` → 201 with the channel.
 - `PATCH /wizard/v1/channels` with exactly one of:
   - `{id, name?, archived?, pinned?}`: rename, archive or restore, pin (appends to the pin order) or unpin;
-  - `{id, note?, coordinator?, claimCoordinator?}` (Projects, wizard-ux issue 3201, shell switch `wizard/projects`):
-    the project's note (the owner's instructions and memory, at most 4000 characters, `''` clears), its coordinator
+  - `{id, note?, noteWas?, coordinator?, claimCoordinator?}` (Projects, wizard-ux issue 3201, shell switch `wizard/projects`):
+    the project's note (the owner's instructions and memory, at most 4000 characters, `''` clears; with
+    `noteWas`, the text the edit started from, a note changed since is refused: 409 `note_changed`), its coordinator
     chat (a thread id or `null`), or `claimCoordinator` (sets the coordinator only while there is none). Kept in
     `channel_projects`; while the switch is on, runs in a chat filed in the project get its note
     (`server/project-notes.mjs`), the coordinator also its role;
