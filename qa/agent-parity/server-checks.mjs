@@ -4506,6 +4506,29 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     setApps(['parity-qa', 'parity-video'])
     assert.doesNotMatch((await call()).content[0].text, /not allowed/u, 'on again: no restart needed')
   },
+  // Issue 1049: through its own gateway key and transport, an agent sees whether its reminder fired, was admitted and
+  // which chat it opened, without the scheduler's SQLite file.
+  'reminder-outcomes': async s => {
+    const prior = process.env.WIZARD_SCHEDULER
+    process.env.WIZARD_SCHEDULER = '1'
+    try { await s.restart() } finally { if (prior === undefined) delete process.env.WIZARD_SCHEDULER; else process.env.WIZARD_SCHEDULER = prior }
+    const remind = async args => {
+      const r = await s.agentMcp('tools/call', { name: 'wizard_remind', arguments: args })
+      assert.equal(r.status, 200, 'own gateway credential and transport')
+      const result = (await r.json()).result
+      assert.ok(!result.isError, result.content?.[0]?.text)
+      return JSON.parse(result.content[0].text)
+    }
+    const set = await remind({ action: 'set', text: 'Synthetic outcome', when: new Date(Date.now() + 1500).toISOString() })
+    assert.deepEqual((await remind({ action: 'list' })).reminders.find(r => r.id === set.id)?.latest, { fired: false, admitted: false, thread: null, error: null })
+    await new Promise(r => setTimeout(r, 1600))
+    await s.server.scheduler.tick()
+    const answer = await remind({ action: 'list' })
+    assert.ok(!answer.reminders.some(r => r.id === set.id), 'a reminder that came due is no longer pending')
+    const { latest } = answer.recent.find(r => r.id === set.id)
+    assert.equal(latest.fired, true); assert.equal(latest.admitted, true, String(latest.error)); assert.equal(latest.error, null)
+    assert.ok(s.sessions.has(latest.thread), `${s.kind}: it names the chat that opened`)
+  },
   'first-chat-goals': async s => {
     // Issue 650 (on for everyone; the wizard/first-chat-goals switch was removed, and a stored off value changes
     // nothing). Through this kind's own Service routes: a first message's run carries the one note line, wizard_tips

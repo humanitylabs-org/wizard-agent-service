@@ -169,6 +169,13 @@ agent on any box (container agents included, which never load the host-only `wiz
 
 - `wizard_remind` `set` / `list` / `cancel`: a `remind` job for the calling agent (`when` is `morning`,
   `overnight` or an ISO timestamp with offset). It arrives in its own `Reminder · …` thread.
+  `list` answers `{reminders, recent, undelivered?, timezone}`: `reminders` are the pending ones, `recent` those that
+  came due in the last 7 days (newest first, at most 50; one still being retried stays however old). Each carries
+  `latest` (issue 1049), its latest occurrence: `{fired, admitted, thread, error}` and, once fired, `scheduledFor`,
+  `admittedAt` and `outcome` (the run's: `running`, `posted`, `failed`, ...). `thread` is the session id of the chat it
+  arrived in (its own, or today's Daily chat when that channel is on) and is null until the run was admitted; `admitted: false` with an `error` starting `Admission failed` means no
+  chat opened yet, `"Could not be delivered"` that Wizard gave up. A script needs only this call, never the
+  scheduler's SQLite file (which an agent container cannot see).
 - `wizard_tips` `start` / `stop` / `status`: the opt-in five-day drip. Five one-shot `remind` jobs share one
   service-chosen thread titled `Wizard · Tips` (`group: wizard-tips`): tip 1 a minute after opting in, tips 2–5
   at the next 08:30 owner-time mornings. Starting again while tips are pending is a no-op.

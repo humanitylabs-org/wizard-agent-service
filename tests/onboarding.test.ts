@@ -102,6 +102,45 @@ describe('wizard_remind / wizard_tips tools', () => {
     expect(parse(await t.call('wizard_remind', { action: 'list' }, 'hermes')).undelivered).toBeUndefined()
   })
 
+  it('issue 1049: list says whether each reminder fired, was admitted, why not, and which chat it opened', async () => {
+    let refuse: any = null
+    const delivered: any[] = []
+    const s = scheduler(async (o: any) => { if (refuse) throw refuse; delivered.push(o); return { run_id: `run-${delivered.length}` } })
+    const t = tools(s)
+    const set = async (text: string, seconds: number, agent = 'hermes') => parse(await t.call('wizard_remind', { text, when: new Date(clock + seconds * 1000).toISOString() }, agent)).id
+    const list = async (agent = 'hermes') => parse(await t.call('wizard_remind', { action: 'list' }, agent))
+    const first = await set('synthetic review', 90), later = await set('synthetic later', 30 * 86400), other = await set('synthetic private', 90, 'private-1')
+    const never = { fired: false, admitted: false, thread: null, error: null }
+    expect((await list()).reminders.map((r: any) => [r.id, r.latest]).sort()).toEqual([[first, never], [later, never]].sort())
+    expect((await list()).recent).toEqual([])
+
+    // The model or Hermes is away: it fired, but no chat opened yet.
+    clock += 91_000; refuse = Error('synthetic secret detail'); await s.tick()
+    let answer = await list()
+    expect(answer.reminders.map((r: any) => r.id)).toEqual([later])
+    expect(answer.recent).toEqual([{ id: first, name: 'Reminder · synthetic review', text: 'synthetic review',
+      latest: { fired: true, admitted: false, thread: null, error: 'Admission failed; will retry', scheduledFor: '2026-10-23T03:01:30.000Z', admittedAt: null, outcome: 'failed' } }])
+    // Still retrying after the week: never dropped silently.
+    clock += 8 * 86400_000
+    expect((await list()).recent.map((r: any) => r.id)).toEqual([first])
+
+    refuse = null; await s.tick()
+    const chat = delivered.find((o) => o.jobId === first).thread
+    clock -= 8 * 86400_000
+    answer = await list()
+    expect(answer.recent[0].latest).toMatchObject({ fired: true, admitted: true, thread: chat, error: null, outcome: 'running' })
+    // Each agent sees only its own.
+    expect((await list('private-1')).recent.map((r: any) => r.id)).toEqual([other])
+    clock += 8 * 86400_000
+    expect((await list()).recent).toEqual([])
+
+    // Given up: the ledger closes the row, but it was never admitted and opened no chat.
+    const refused = await set('synthetic refused', 60)
+    clock += 60_000; refuse = Object.assign(Error('refused'), { status: 400 })
+    for (let i = 0; i < 3; i++) await s.tick()
+    expect((await list()).recent).toEqual([expect.objectContaining({ id: refused, latest: expect.objectContaining({ fired: true, admitted: false, thread: null, admittedAt: null, error: 'Could not be delivered' }) })])
+  })
+
   it('tips never show up as reminders, and bad input is a tool error, not a throw', async () => {
     const s = scheduler()
     const t = tools(s)

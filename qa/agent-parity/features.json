@@ -3096,6 +3096,22 @@
       "policy_exemptions": []
     },
     {
+      "id": "reminder-outcomes",
+      "description": "An agent's wizard_remind list says whether each reminder fired, was admitted, its error and the chat it opened",
+      "layer": "runtime",
+      "how_to_test": "On each agent kind, call wizard_remind set (about a minute ahead) and list on that agent's own gateway before and after it is due; verify it moves from reminders to recent with latest.fired and latest.admitted true and latest.thread naming the chat it arrived in.",
+      "source_refs": [
+        "server/onboarding.mjs",
+        "server/scheduler.mjs"
+      ],
+      "reference_tests": [
+        "tests/onboarding.test.ts",
+        "qa/agent-parity/server-checks.mjs"
+      ],
+      "fixture": "reminder-outcomes",
+      "policy_exemptions": []
+    },
+    {
       "id": "reminders-and-tips",
       "description": "Set a reminder and opt in to the five-day tips from a chat",
       "layer": "runtime",
