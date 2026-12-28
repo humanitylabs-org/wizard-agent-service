@@ -546,6 +546,7 @@ import { appAgentRuntimes } from './app-agent-runtimes.mjs'
 export function createAgentRegistry(options = {}) {
   const agentsDir = resolve(String(options.agentsDir))
   const fetchImpl = options.fetchImpl ?? fetch
+  const boxNameAnswers = options.boxNameAnswers ?? null
   const runtime = options.runtime ?? null
   const upstreamMode = options.upstreamMode === 'network' ? 'network' : 'host'
   const upstreamHost = options.upstreamHost || '127.0.0.1'
@@ -911,7 +912,11 @@ export function createAgentRegistry(options = {}) {
       if (agent.runtime.ingress_socket && agent.runtime.ingress_socket !== socketPath) throw new Error('agent ingress path mismatch')
       return demote(fetchAgentIngress(socketPath, path, init))
     }
-    return demote(fetchImpl(`${upstream(agent)}${path}`, init))
+    const origin = upstream(agent)
+    const send = () => fetchImpl(`${origin}${path}`, init)
+    // Issue 1047: a container's name is checked off the shared lookup pool first, so a missing one fails alone.
+    // A host profile answers on the main Hermes's own origin.
+    return demote(boxNameAnswers && agent.runtime.kind !== 'profile' ? boxNameAnswers(new URL(origin).hostname, init.signal).then(send) : send())
   }
 
   async function probe(agent, { fresh = false } = {}) {

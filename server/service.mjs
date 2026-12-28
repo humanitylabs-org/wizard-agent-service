@@ -132,6 +132,7 @@ import { agentReachOutTools, reachOutNote } from './agent-reach-out.mjs'
 import { ownerRunReturns } from './owner-run-return.mjs'
 import { RETURN_RUN_PREFIX, Scheduler, handleSchedulesApi, importAgentHistorySchedules, isSilentResult, isScheduleInput, projectFollowUps, projectFollowUpsPayload, scheduledRunEvents, scheduledThreadOf } from './scheduler.mjs'
 import { createAgentSocketGateway } from './agent-sockets.mjs'
+import { createBoxNameCheck } from './box-names.mjs'
 import { handleAgentNotesApi, noteSources } from './agent-notes-http.mjs'
 import { createLookup } from './lookup.mjs'
 import { historyMessages } from './lookup-research.mjs'
@@ -3599,6 +3600,8 @@ function buildWizardServer(options, lifetime) {
   const agents = options.agents !== false && agentsDir ? createAgentRegistry({
     privateFirstAgent: () => (privateFirst?.on() ? privateFirst.privateAgentId() : null),
     mainHome: options.hermesHome || process.env.HERMES_HOME || join(homedir(), '.hermes'),
+    // An injected fetch (tests, fixtures) does its own addressing.
+    boxNameAnswers: options.fetchImpl ? null : createBoxNameCheck(),
     agentsDir, fetchImpl, runtime: agentRuntime, appsJsonPath, settingsPath, mainOrigin: upstreamOrigin, mainUpstreamOrigin: upstreamOrigin, mainKey: hermesKey,
     isBindingTarget: id => appBindings?.list().some(binding => binding.agent === id && !binding.is_default),
     appRuntimeGrantsPath: options.appRuntimeGrantsPath,
