@@ -4796,6 +4796,41 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
       } finally { s.setSupervisorSeal('standard', true) }
     }
   },
+  'app-crash-health': async s => {
+    // wizard-troubleshooter issue 78: wizard_apps repeats the guardian's app-health.json, within what this agent may know.
+    const osHome = join(s.root, 'os')
+    const app = (id, name, more = {}) => ({ id, name, status: 'running', provides: ['notes'], mcp: { url: 'http://127.0.0.1:9/mcp' }, ...more })
+    const mine = ['parity-qa', 'parity-photos']
+    writeFileSync(join(s.root, 'apps.json'), JSON.stringify({ schema: 1, apps: [{ id: 'parity-qa', name: 'Synthetic Parity App', view: '/parity/', agent_binding: true },
+      app('parity-photos', 'Synthetic Photos'), app('parity-off', 'Synthetic Off'), app('parity-secret', 'Synthetic Secret', { privacy: 'private' })] }))
+    // First the start that adds newly installed apps to the main agent, then the owner's choice.
+    await s.restart()
+    if (s.kind === 'main') writeFileSync(join(osHome, 'agents', '.main-agent.json'), JSON.stringify({ schema: 1, wizard_apps: mine, agent_apps: [] }))
+    else {
+      const file = join(osHome, 'agents', s.id, 'agent.json'), agent = JSON.parse(readFileSync(file, 'utf8'))
+      agent.permissions.wizard_apps = mine; agent.permissions.agent_apps = []
+      writeFileSync(file, JSON.stringify(agent))
+    }
+    await s.restart()
+    const ask = async () => {
+      const r = await s.agentMcp('tools/call', { name: 'wizard_apps', arguments: {} })
+      assert.equal(r.status, 200, 'gateway answers with this kind\'s own credential and transport')
+      return (await r.json()).result.content[0].text
+    }
+    const health = (ids, at = Date.now()) => writeFileSync(join(s.root, 'app-health.json'), JSON.stringify({ checked_at: new Date(at).toISOString(), restarting: ids.map(id => ({ id, last_log_line: `boom ${id}` })) }))
+    const all = ['parity-photos', 'parity-off', 'parity-secret']
+    const without = await ask()
+    assert.doesNotMatch(without, /crashing/u, `${s.kind}: nobody watches, nothing is said`)
+    health(all, Date.now() - 3_600_000)
+    assert.equal(await ask(), without, `${s.kind}: an old file is ignored`)
+    health(all)
+    const text = await ask()
+    assert.match(text, /Synthetic Photos \(parity-photos\), running but keeps crashing and restarting \(last log line: "boom parity-photos"\)/u, `${s.kind}: its own app with the log line`)
+    assert.match(text, /Keeps crashing right now: Synthetic Photos, Synthetic Off\./u, `${s.kind}: an app turned off for it is named`)
+    assert.doesNotMatch(text, /boom parity-off|secret/iu, `${s.kind}: never another app's log, never a private app`)
+    health([])
+    assert.match(await ask(), /none of these apps keeps crashing/u, `${s.kind}: a clean answer`)
+  },
   'tools-list-cache-hints': async s => {
     // Issue 435: tools/list carries SEP-2549 cache hints so Hermes `lazy: true` can register app tools at chat start.
     // A complete discovery is cacheable for a day; an app that cannot answer makes the whole list ttlMs 0.
