@@ -168,6 +168,16 @@
       "policy_exemptions": []
     },
     {
+      "id": "app-crash-health",
+      "description": "wizard-troubleshooter issue 78 (its switch app-crash-alerts, off by default): wizard_apps says which installed apps keep crashing, from the app-health.json the host guardian writes beside apps.json every minute. No file or one older than 10 minutes: the answer is unchanged. An app turned off for the agent is named without its log line; a private app it may not use is never named.",
+      "layer": "server",
+      "fixture": "app-crash-health",
+      "how_to_test": "Through each main, host-profile, container and restricted agent's own gateway credential and transport, call wizard_apps with no app-health.json, an hour-old one, a fresh one naming a granted, a turned-off and a private app, and a fresh empty one.",
+      "source_refs": ["server/app-health.mjs", "server/agent-bridge.mjs"],
+      "reference_tests": ["tests/app-health.node.mjs", "qa/agent-parity/server-checks.mjs"],
+      "policy_exemptions": []
+    },
+    {
       "id": "capability-registry",
       "description": "Issue 463 (on for everyone; the wizard/capability-registry switch was removed): every agent can find what the box already does before installing its own copy. The wizard gateway serves wizard_capabilities (index, one job's tool/inputs/example/limits, or a plain 'not on this box yet' with the gap recorded as words + agent id), built per agent from its served built-ins (transcription through the Wizard Voice Service, reminders, scheduling, follow-ups, threads, spaces, devices, tips), the app jobs it may use and the non-private installed apps it may not use (not-granted plus the exact ask). The kernel's speech-only line becomes one generated, length-capped index line; routed agents get the same line in their run note; private agents keep the seal (no transcription, no other agents' private apps). The Hermes install guard (capability_guard.py in wizard-os and wizard-supervisor-tools) reads the json format through the agent's own gateway and (issue 958) judges only what installs on this box: quoted text, ssh/scp/rsync payloads and heredocs fed to anything but a local Python or shell are never judged (local $(...) expansions still are), and loaded modules or models match only known duplicate packages.",
       "layer": "server",
@@ -3102,6 +3112,22 @@
         "qa/agent-parity/server-checks.mjs"
       ],
       "fixture": "scheduler-title-clash",
+      "policy_exemptions": []
+    },
+    {
+      "id": "reminder-outcomes",
+      "description": "An agent's wizard_remind list says whether each reminder fired, was admitted, its error and the chat it opened",
+      "layer": "runtime",
+      "how_to_test": "On each agent kind, call wizard_remind set (about a minute ahead) and list on that agent's own gateway before and after it is due; verify it moves from reminders to recent with latest.fired and latest.admitted true and latest.thread naming the chat it arrived in.",
+      "source_refs": [
+        "server/onboarding.mjs",
+        "server/scheduler.mjs"
+      ],
+      "reference_tests": [
+        "tests/onboarding.test.ts",
+        "qa/agent-parity/server-checks.mjs"
+      ],
+      "fixture": "reminder-outcomes",
       "policy_exemptions": []
     },
     {
