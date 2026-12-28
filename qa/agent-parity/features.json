@@ -4022,11 +4022,11 @@
     },
     {
       "id": "inbox-draft-dividers",
-      "description": "humanitylabs-org/wizard-ux issue 3296 (shell switch wizard/draft-dividers, off by default): in the AI Chats Inbox a 1 px line sits between two saved drafts, from the title to the chat dividers' right edge, and 6 px of empty list separates the last draft from the first chat row. Shell CSS on the existing Drafts section only: the drafts and the chat rows under them are the same rows for every agent kind, with no Service, route or message change.",
+      "description": "humanitylabs-org/wizard-ux issue 3296 (on for everyone, no switch): in the AI Chats Inbox a 1 px line sits between two saved drafts, from the title to the chat dividers' right edge, and 6 px of empty list separates the last draft from the first chat row. Shell CSS on the existing Drafts section only: the drafts and the chat rows under them are the same rows for every agent kind, with no Service, route or message change.",
       "layer": "ux",
-      "how_to_test": "In wizard-ux run the browser proof tests/qa-draft-dividers.cjs: phone 390x844, desktop 1440x900 and desktop 900x800, Nebula and Obsidian light, on a synthetic box, with three, one and no drafts, drafts without chats, and the switch off. Synthetic evidence, not live box proof.",
+      "how_to_test": "In wizard-ux run the browser proof tests/qa-draft-dividers.cjs: phone 390x844, desktop 1440x900 and desktop 900x800, Nebula and Obsidian light, on a synthetic box, with three, one and no drafts, drafts without chats. Synthetic evidence, not live box proof.",
       "source_refs": [
-        "wizard-ux/web/tweaks/wizard/draft-dividers/tweak.css",
+        "wizard-ux/web/core/slim-chat-rows.css",
         "wizard-ux/web/core/chats-listpaint.js",
         "wizard-ux/web/core/chats-drafts.js"
       ],
