@@ -149,7 +149,7 @@ import { createBrowserBoundary, passiveMediaPath } from './browser-boundary.mjs'
 import { agentIngressPathAllowed, agentPathAllowed, createPrincipalResolver, isAgentIngress, markAgentIngress, ownerLike, principalOf, sameSecret } from './principals.mjs'
 import { createAppBindings, appForToken } from './app-bindings.mjs'
 import { createShareAgentRouting } from './share-agents.mjs'
-import { DEFAULT_PRIVATE_ACCESS_SOCKET, createPhoneSetup } from './phone-setup.mjs'
+import { DEFAULT_PRIVATE_ACCESS_SOCKET, HOST_PHONES_FILE, createPhoneSetup } from './phone-setup.mjs'
 import { readArchivedSessions, readSessionStates } from './archived-sessions.mjs'
 import { ARCHIVE_SOURCE_HEADER, archivePatch, createArchiveLog, createArchiveMemory } from './archive-log.mjs'
 import { createSessionStateReads, sessionStateOf } from './session-state-reads.mjs'
@@ -4356,6 +4356,7 @@ function buildWizardServer(options, lifetime) {
   const phoneSetup = options.phoneSetup ?? (settingsPath ? createPhoneSetup({
     settingsPath, socketPath: options.privateAccessSocket || DEFAULT_PRIVATE_ACCESS_SOCKET, accessPinned: Boolean(options.tailnetAccessPinned),
     hostShellUrl: () => shellUrlFromApps(appsJsonPath),
+    hostPhonesPath: bridgeOsHome ? join(bridgeOsHome, HOST_PHONES_FILE) : '',
   }) : null)
   const uxPrefix = `/${String(options.uxPrefix ?? 'wizard-os-home').replace(/^\/+|\/+$/gu, '')}/`
   // A headless Agent Service (the shell runs in its own container) still answers the shell's sidecar API paths

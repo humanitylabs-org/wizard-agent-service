@@ -16,7 +16,7 @@
 // access.tailscale) through updateSettings, so tailnet-access.mjs authorizes the owner's phone without a
 // restart. Reset clears them. Nothing here is specific to one owner, tailnet or machine.
 
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { readSettings, updateSettings, validLogin, validTailnetOrigin } from './wizard-os-settings.mjs'
 
@@ -97,6 +97,25 @@ function isPhone(peer) {
   return MOBILE_OS.has(String(peer?.os || '').toLowerCase())
 }
 
+const phonesOf = (peers) => (Array.isArray(peers) ? peers : []).filter(isPhone).slice(0, 16)
+  .map((peer) => ({ name: cleanName(peer.name) || 'phone', os: cleanName(peer.os, 32), online: peer.online === true, last_seen: lastSeen(peer.last_seen) }))
+
+// A box without the helper: Tailscale runs on the host, and the App Manager there writes the owner's phones into the
+// Service's own home every few minutes, sooner when they change (wizard-app-manager wam/tailnet_phones.py, issue 1055).
+export const HOST_PHONES_FILE = 'tailnet-phones.json'
+const HOST_PHONES_SCHEMA = 'wizard.tailnet-phones/1'
+const HOST_PHONES_FRESH_MS = 30 * 60_000
+
+/** The phones in the App Manager's file; [] when it is missing, unreadable or old (App Manager stopped, a restored backup). */
+function hostPhones(path, now) {
+  try {
+    const raw = path ? readFileSync(path, 'utf8') : ''
+    const doc = raw && raw.length <= 256 * 1024 ? JSON.parse(raw) : null
+    if (doc?.schema !== HOST_PHONES_SCHEMA || !(Math.abs(now - Date.parse(doc.checked_at)) < HOST_PHONES_FRESH_MS)) return []
+    return phonesOf(doc.phones)
+  } catch { return [] }
+}
+
 /** Requests through Serve from a phone or tablet browser (or the Wizard Android app's WebView). */
 export function mobileUserAgent(request) {
   const ua = request?.headers?.['user-agent']
@@ -104,9 +123,9 @@ export function mobileUserAgent(request) {
 }
 
 /**
- * @param {{ settingsPath: string, socketPath?: string, now?: () => number, call?: typeof helperCall, hostname?: string, accessPinned?: boolean, hostShellUrl?: () => string, launchMode?: string }} options
+ * @param {{ settingsPath: string, socketPath?: string, now?: () => number, call?: typeof helperCall, hostname?: string, accessPinned?: boolean, hostShellUrl?: () => string, hostPhonesPath?: string, launchMode?: string }} options
  */
-export function createPhoneSetup({ settingsPath, socketPath = DEFAULT_PRIVATE_ACCESS_SOCKET, now = () => Date.now(), call = helperCall, hostname = 'wizard', accessPinned = false, hostShellUrl = () => '', launchMode = process.env.WIZARD_SETUP_MODE }) {
+export function createPhoneSetup({ settingsPath, socketPath = DEFAULT_PRIVATE_ACCESS_SOCKET, now = () => Date.now(), call = helperCall, hostname = 'wizard', accessPinned = false, hostShellUrl = () => '', hostPhonesPath = '', launchMode = process.env.WIZARD_SETUP_MODE }) {
   let chain = Promise.resolve()
   let lastServeAttempt = 0
   // Serialize every helper action and settings write from this service.
@@ -187,20 +206,18 @@ export function createPhoneSetup({ settingsPath, socketPath = DEFAULT_PRIVATE_AC
       const hosted = absent && !error && validTailnetOrigin(saved.network?.base_url)
       if (hosted) {
         const seen = Boolean(saved.setup.phone_seen_at)
-        return { ...base, step: seen ? 'phone_seen' : 'serving', wizard_url: `${hosted}/`, device_name: new URL(hosted).hostname, managed: 'host' }
+        return { ...base, phones: hostPhones(hostPhonesPath, now()), step: seen ? 'phone_seen' : 'serving', wizard_url: `${hosted}/`, device_name: new URL(hosted).hostname, managed: 'host' }
       }
       // Alongside installs: the installer runs host Tailscale itself (no helper) and records the shell's private
       // https address in apps.json, but never writes network.base_url. That address is where the phone opens Wizard.
       const shell = absent && !error ? hostShellLink(hostShellUrl) : null
       if (shell) {
         const seen = Boolean(saved.setup.phone_seen_at)
-        return { ...base, step: seen ? 'phone_seen' : 'serving', wizard_url: shell.url, device_name: shell.host, managed: 'host' }
+        return { ...base, phones: hostPhones(hostPhonesPath, now()), step: seen ? 'phone_seen' : 'serving', wizard_url: shell.url, device_name: shell.host, managed: 'host' }
       }
       return base
     }
-    const phones = (Array.isArray(status.peers) ? status.peers : []).filter(isPhone).slice(0, 16)
-      .map((peer) => ({ name: cleanName(peer.name) || 'phone', os: cleanName(peer.os, 32), online: peer.online === true, last_seen: lastSeen(peer.last_seen) }))
-    const out = { ...base, phones }
+    const out = { ...base, phones: phonesOf(status.peers) }
     if (!status.installed || status.daemon === 'missing') return { ...out, error: error || 'tailscale_not_installed' }
     const backend = status.backend_state
     if (status.daemon !== 'running' || backend !== 'Running') {

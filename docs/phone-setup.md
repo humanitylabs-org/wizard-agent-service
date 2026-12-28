@@ -60,6 +60,12 @@ user agent: the owner's phone actually opened Wizard. An iOS/Android device that
 peer list does not count (it is often on Tailscale long before it has the Wizard app or address); it is listed in
 `phones` (`[{ name, os, online, last_seen }]`; `last_seen` is Tailscale's last-seen time of an offline phone as a UTC ISO string, else `null`; Settings › Devices shows it), which the Setup app can use as a hint ("your iPhone is on your network, now scan the code").
 
+Without the helper (`managed: "host"`: the installer runs Tailscale on the host) the App Manager supplies `phones`: it
+reads the host's Tailscale every minute and writes `$WIZARD_OS_HOME/tailnet-phones.json`
+(`{ schema: "wizard.tailnet-phones/1", checked_at, phones }`, wizard-app-manager `wam/tailnet_phones.py`) with the same
+account filter and names as the helper. A file older than 30 minutes, missing or unreadable gives `phones: []`. This list
+never changes `step`: `phone_seen_at` is not cleared from it.
+
 ## Access rules (PR15, unchanged and extended)
 
 - Env wins: `WIZARD_TAILNET_ORIGIN` + `WIZARD_TAILNET_LOGIN` together pin the verifier exactly as PR15 did (a
