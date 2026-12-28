@@ -12,6 +12,7 @@ import { constants, opendirSync, openSync, closeSync, fstatSync, lstatSync, real
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { isPrivateApp } from './agents.mjs'
+import { readAppHealth } from './app-health.mjs'
 import { CAPABILITY_TOOL } from './capabilities.mjs'
 
 export const MCP_SERVER_NAME = 'wizard'
@@ -619,10 +620,10 @@ export function createAgentBridge({
     for (const res of s.streams) { try { res.write(CHANGED_FRAME); sent += 1 } catch { /* closed */ } }
     return sent
   }
-  const notifyChanged = (what = 'apps.json') => {
+  const notifyChanged = (why = 'apps.json changed') => {
     let sent = 0
     for (const s of sessions.values()) sent += writeChanged(s)
-    log(`${what} changed: tools/list_changed sent on ${sent} stream(s)`)
+    log(`${why}: tools/list_changed sent on ${sent} stream(s)`)
   }
 
   // ---------- what each session was last served (issue 623) ----------
@@ -674,7 +675,7 @@ export function createAgentBridge({
   if (appsJsonPath && watchIntervalMs > 0) watchFile(appsJsonPath, { interval: watchIntervalMs, persistent: false }, onChange)
   // A built-in tool that is served only while a file is there (wizard_disk, wizard-app-manager issue 1887): open
   // sessions re-list when the file appears or goes, not when it is rewritten.
-  const onToolFile = (now, before) => { if (!now.mtimeMs !== !before.mtimeMs) notifyChanged(basename(toolFile)) }
+  const onToolFile = (now, before) => { if (!now.mtimeMs !== !before.mtimeMs) notifyChanged(`${basename(toolFile)} came or went`) }
   if (toolFile && watchIntervalMs > 0) watchFile(toolFile, { interval: watchIntervalMs, persistent: false }, onToolFile)
 
   // The gateway's grant keys (wizard-os spec/PERMISSIONS.md layer 2): <wizard-os home>/grants/agent-service.json,
@@ -764,7 +765,8 @@ export function createAgentBridge({
   function metaTool() {
     return {
       name: META_TOOL,
-      description: '[WizardOS] List the apps installed on this box: what job each does, whether it is running, and its tool names. Use for "what apps do I have?" or "what can you do here?".',
+      description: '[WizardOS] List the apps installed on this box: what job each does, whether it is running, and its tool names. Use for "what apps do I have?" or "what can you do here?".' +
+        (readAppHealth(appsJsonPath) ? ' Also for "is anything broken?": it says which apps keep crashing.' : ''),
       inputSchema: { type: 'object', properties: {} },
     }
   }
@@ -841,8 +843,24 @@ export function createAgentBridge({
       }
       if (stale && !writeChanged(session)) session.missed = true
     }
-    const lines = visible(agentId).map((app) => `- ${app.name} (${app.id}), ${app.status}: ${(app.jobs.length ? app.jobs : ['other']).map(jobWords).join(', ')}. ${app.summary} ${toolsLine(app, names[app.id] || [], session)}`)
-    return { content: [{ type: 'text', text: lines.length ? `Installed apps:\n${lines.join('\n')}` : 'No apps with tools are installed yet. The owner can add some with `wam search` and `wam install <id>`.' }] }
+    const health = readAppHealth(appsJsonPath)
+    const mine = visible(agentId)
+    const lines = mine.map((app) => `- ${app.name} (${app.id}), ${app.status}${crashNote(health, app.id)}: ${(app.jobs.length ? app.jobs : ['other']).map(jobWords).join(', ')}. ${app.summary} ${toolsLine(app, names[app.id] || [], session)}`)
+    const text = lines.length ? `Installed apps:\n${lines.join('\n')}` : 'No apps with tools are installed yet. The owner can add some with `wam search` and `wam install <id>`.'
+    return { content: [{ type: 'text', text: health ? `${text}\n${healthLine(health, mine)}` : text }] }
+  }
+
+  // The app's own log line is quoted data, never an instruction.
+  const crashNote = (health, id) => {
+    if (!health?.has(id)) return ''
+    const line = clean(health.get(id), 200)
+    return ` but keeps crashing and restarting${line ? ` (last log line: ${JSON.stringify(line)})` : ''}`
+  }
+  // Every crashing app this agent may know of, also one without tools or turned off for it (by name only). A private
+  // app it can't use stays unnamed, so a clean answer speaks only for the apps it can see.
+  const healthLine = (health, mine) => {
+    const named = registryApps.filter((app) => health.has(app?.id) && (mine.some((a) => a.id === app.id) || !isPrivateApp(app))).map((app) => clean(app.name, 60) || app.id)
+    return named.length ? `Keeps crashing right now: ${named.join(', ')}. The Troubleshooter's repair chat (/troubleshoot/) can read the app's log.` : 'App health: none of these apps keeps crashing.'
   }
 
   const failure = (text) => ({ content: [{ type: 'text', text }], isError: true })
@@ -1073,6 +1091,8 @@ export function createAgentBridge({
     handle, kernel, listTools, callTool, callAppTool, appActions, runAppAction, ownerDoor: () => gatewayGrants.door(), refresh: () => { if (refresh()) notifyChanged() }, agentFor: authorized,
     // An agent's app list changed (#58): rewrite the main agent's pointer skills and tell open sessions.
     appsChanged: () => { refresh(); rewriteSkills(); notifyChanged() },
+    // A switch that gates built-in tools changed (wizard-os issue 1916): tell open sessions to list them again.
+    toolsChanged: () => notifyChanged('built-in tools changed'),
     // A switch that gates an app's skill changed (appSkillOn): copy or remove those skills, nothing else.
     skillsChanged: () => { refresh(); if (writeSkills && osHome) copyAppSkills(true) },
     kernelText: (h = harness, agentId = GATEWAY_MAIN_AGENT) => { refresh(); return renderKernel(visible(agentId), { harness: h, filesRoot, jobMap, capabilities: capabilityJobs(agentId) }) },

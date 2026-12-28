@@ -470,6 +470,16 @@ export class Scheduler {
       lastRun: row ? { scheduledFor: iso(row.instant), startedAt: row.started_at ?? null, finishedAt: row.finished_at ?? null,
         outcome: row.outcome || (row.error ? 'failed' : 'running'), error: row.error || null } : null }
   }
+  // What became of a job's latest occurrence (issue 1049), for a caller that must check the chat really opened: due and
+  // claimed (`fired`), accepted as a run (`admitted`; a given-up occurrence never was), and the chat it went to, which
+  // is null until then. `error` is the stored safe text only.
+  latestOccurrence(jobId) {
+    const row = this.latest(jobId)
+    if (!row) return { fired: false, admitted: false, thread: null, error: null }
+    const admitted = row.admitted === 1 && row.error !== UNDELIVERED
+    return { fired: true, admitted, thread: admitted ? JSON.parse(row.data).thread ?? null : null, error: row.error || null,
+      scheduledFor: iso(row.instant), admittedAt: admitted && row.admitted_at ? iso(row.admitted_at) : null, outcome: row.outcome || (row.error ? 'failed' : 'running') }
+  }
   async refreshRuns() {
     if (this.stopped || !this.lookup) return
     if (this.refreshing) return this.refreshing

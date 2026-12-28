@@ -4506,6 +4506,29 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     setApps(['parity-qa', 'parity-video'])
     assert.doesNotMatch((await call()).content[0].text, /not allowed/u, 'on again: no restart needed')
   },
+  // Issue 1049: through its own gateway key and transport, an agent sees whether its reminder fired, was admitted and
+  // which chat it opened, without the scheduler's SQLite file.
+  'reminder-outcomes': async s => {
+    const prior = process.env.WIZARD_SCHEDULER
+    process.env.WIZARD_SCHEDULER = '1'
+    try { await s.restart() } finally { if (prior === undefined) delete process.env.WIZARD_SCHEDULER; else process.env.WIZARD_SCHEDULER = prior }
+    const remind = async args => {
+      const r = await s.agentMcp('tools/call', { name: 'wizard_remind', arguments: args })
+      assert.equal(r.status, 200, 'own gateway credential and transport')
+      const result = (await r.json()).result
+      assert.ok(!result.isError, result.content?.[0]?.text)
+      return JSON.parse(result.content[0].text)
+    }
+    const set = await remind({ action: 'set', text: 'Synthetic outcome', when: new Date(Date.now() + 1500).toISOString() })
+    assert.deepEqual((await remind({ action: 'list' })).reminders.find(r => r.id === set.id)?.latest, { fired: false, admitted: false, thread: null, error: null })
+    await new Promise(r => setTimeout(r, 1600))
+    await s.server.scheduler.tick()
+    const answer = await remind({ action: 'list' })
+    assert.ok(!answer.reminders.some(r => r.id === set.id), 'a reminder that came due is no longer pending')
+    const { latest } = answer.recent.find(r => r.id === set.id)
+    assert.equal(latest.fired, true); assert.equal(latest.admitted, true, String(latest.error)); assert.equal(latest.error, null)
+    assert.ok(s.sessions.has(latest.thread), `${s.kind}: it names the chat that opened`)
+  },
   'first-chat-goals': async s => {
     // Issue 650 (on for everyone; the wizard/first-chat-goals switch was removed, and a stored off value changes
     // nothing). Through this kind's own Service routes: a first message's run carries the one note line, wizard_tips
@@ -4702,6 +4725,25 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     const left = await sentThreads()
     assert.ok(!left.has('wizard_parity_sent_30d') && left.has(running), `Sent log rows after clear: ${[...left].join(', ')}`)
   },
+  'usb-phone': async s => {
+    // wizard-os issue 1916: through each kind's own gateway credential and transport, only the main agent gets the USB
+    // phone tools, and only while the owner's switch is on. A refused call never reaches the host helper.
+    const look = on => { const dir = join(s.root, 'Pages', 'wizard-look'); mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'look.json'), JSON.stringify({ version: 1, skin: null, tweaks: { 'wizard/usb-phone': { on, at: Date.now() } } })) }
+    const rpc = async (method, params) => { const r = await s.agentMcp(method, params); assert.equal(r.status, 200, 'own gateway credential and transport'); return (await r.json()).result }
+    const names = async () => (await rpc('tools/list', {})).tools.map(t => t.name).filter(n => n.startsWith('usb_phone_'))
+    const call = () => rpc('tools/call', { name: 'usb_phone_state', arguments: {} })
+    look(false)
+    assert.deepEqual(await names(), []); assert.equal((await call()).isError, true)
+    assert.deepEqual(s.phoneCalls, [], 'off: nothing reaches the helper')
+    look(true)
+    if (s.kind === 'main') {
+      assert.equal((await names()).length, 5); assert.equal((await call()).content[0].text, '{"phones":[]}')
+      assert.deepEqual(s.phoneCalls, [{ action: 'state', payload: {} }])
+    } else {
+      assert.deepEqual(await names(), [], 'a routed agent is never offered the phone'); assert.equal((await call()).isError, true)
+      assert.deepEqual(s.phoneCalls, [], 'a routed agent never reaches the helper')
+    }
+  },
   'capability-registry': async s => {
     // Issue 463: agents find what the box already does (built-ins, host voice service, app jobs) before installing
     // their own. On for everyone (the wizard/capability-registry switch was removed), whatever the Look file holds.
@@ -4792,6 +4834,41 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
       assert.deepEqual(got.biggest.map(r => r.name), [s.kind === 'main' ? 'Files: Synthetic' : "The owner's files", 'Synthetic Parity App (app data)', 'Other apps'])
     } finally { rmSync(file, { force: true }) }
     assert.ok(!(await names()).includes('wizard_disk'), `${s.kind}: gone with the reading`)
+  },
+  'app-crash-health': async s => {
+    // wizard-troubleshooter issue 78: wizard_apps repeats the guardian's app-health.json, within what this agent may know.
+    const osHome = join(s.root, 'os')
+    const app = (id, name, more = {}) => ({ id, name, status: 'running', provides: ['notes'], mcp: { url: 'http://127.0.0.1:9/mcp' }, ...more })
+    const mine = ['parity-qa', 'parity-photos']
+    writeFileSync(join(s.root, 'apps.json'), JSON.stringify({ schema: 1, apps: [{ id: 'parity-qa', name: 'Synthetic Parity App', view: '/parity/', agent_binding: true },
+      app('parity-photos', 'Synthetic Photos'), app('parity-off', 'Synthetic Off'), app('parity-secret', 'Synthetic Secret', { privacy: 'private' })] }))
+    // First the start that adds newly installed apps to the main agent, then the owner's choice.
+    await s.restart()
+    if (s.kind === 'main') writeFileSync(join(osHome, 'agents', '.main-agent.json'), JSON.stringify({ schema: 1, wizard_apps: mine, agent_apps: [] }))
+    else {
+      const file = join(osHome, 'agents', s.id, 'agent.json'), agent = JSON.parse(readFileSync(file, 'utf8'))
+      agent.permissions.wizard_apps = mine; agent.permissions.agent_apps = []
+      writeFileSync(file, JSON.stringify(agent))
+    }
+    await s.restart()
+    const ask = async () => {
+      const r = await s.agentMcp('tools/call', { name: 'wizard_apps', arguments: {} })
+      assert.equal(r.status, 200, 'gateway answers with this kind\'s own credential and transport')
+      return (await r.json()).result.content[0].text
+    }
+    const health = (ids, at = Date.now()) => writeFileSync(join(s.root, 'app-health.json'), JSON.stringify({ checked_at: new Date(at).toISOString(), restarting: ids.map(id => ({ id, last_log_line: `boom ${id}` })) }))
+    const all = ['parity-photos', 'parity-off', 'parity-secret']
+    const without = await ask()
+    assert.doesNotMatch(without, /crashing/u, `${s.kind}: nobody watches, nothing is said`)
+    health(all, Date.now() - 3_600_000)
+    assert.equal(await ask(), without, `${s.kind}: an old file is ignored`)
+    health(all)
+    const text = await ask()
+    assert.match(text, /Synthetic Photos \(parity-photos\), running but keeps crashing and restarting \(last log line: "boom parity-photos"\)/u, `${s.kind}: its own app with the log line`)
+    assert.match(text, /Keeps crashing right now: Synthetic Photos, Synthetic Off\./u, `${s.kind}: an app turned off for it is named`)
+    assert.doesNotMatch(text, /boom parity-off|secret/iu, `${s.kind}: never another app's log, never a private app`)
+    health([])
+    assert.match(await ask(), /none of these apps keeps crashing/u, `${s.kind}: a clean answer`)
   },
   'tools-list-cache-hints': async s => {
     // Issue 435: tools/list carries SEP-2549 cache hints so Hermes `lazy: true` can register app tools at chat start.

@@ -13,6 +13,8 @@ import { normalizePick, personalTips } from './first-chat.mjs'
 export const TIPS_GROUP = 'wizard-tips'
 export const TIPS_THREAD_TITLE = 'Wizard · Tips'
 const DAY = 24 * 3600_000
+const RECENT_DAYS = 7
+const RECENT_MAX = 50
 
 /** Five tips, one per day. Each names the thing to say or tap; the agent delivers it in its own words. */
 export const TIPS = [
@@ -45,6 +47,16 @@ const brief = (scheduler, job) => {
   return { id: job.id, name: job.name, kind: job.kind, when: p.nextRun, text: job.kind === 'remind' ? job.prompt.slice(0, 200) : '' }
 }
 
+/** The calling agent's reminders that already came due (issue 1049): those of the last week, plus any still waiting to be
+ * admitted however old, newest first. They leave the pending list once claimed, so a script finds what happened here. */
+function recentReminders(scheduler, jobs, now) {
+  return jobs.filter((job) => !pending(scheduler, job))
+    .map((job) => ({ id: job.id, name: job.name, text: job.prompt.slice(0, 200), latest: scheduler.latestOccurrence(job.id) }))
+    .filter(({ latest }) => latest.fired && (now - Date.parse(latest.scheduledFor) < RECENT_DAYS * DAY || (!latest.admitted && latest.error !== UNDELIVERED)))
+    .sort((a, b) => Date.parse(b.latest.scheduledFor) - Date.parse(a.latest.scheduledFor))
+    .slice(0, RECENT_MAX)
+}
+
 /** Start the drip once per agent. Re-asking while tips are pending returns the same series (no duplicates).
  * `pick` (issue 650, five-choice first chat, on for everyone): the day 2-5 tips are built from the owner's first-chat
  * pick and `about` words instead of the five fixed topics. No pick: the five fixed tips. */
@@ -70,7 +82,7 @@ export function stopTips(scheduler, { agent = 'main' } = {}) {
 const TOOLS = [
   {
     name: 'wizard_remind',
-    description: '[WizardOS] Set, list or cancel a reminder for the owner. It arrives in Wizard Chats at the time, in its own "Reminder · …" thread. Use for "remind me…", "what reminders do I have?", "cancel the … reminder".',
+    description: '[WizardOS] Set, list or cancel a reminder for the owner. It arrives in Wizard Chats at the time, in its own "Reminder · …" thread. Use for "remind me…", "what reminders do I have?", "cancel the … reminder". list: `reminders` are pending, `recent` came due in the last week; each `latest` says whether it fired, was admitted, its error, and the id of the chat it arrived in.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -123,14 +135,18 @@ export function onboardingTools({ scheduler, running = () => false, timezone = (
           return bad('action must be start, stop or status')
         }
         const action = String(args.action || 'set')
-        const mine = () => scheduler.list().filter((job) => job.agent === agent && job.kind === 'remind' && job.group !== TIPS_GROUP && pending(scheduler, job))
+        const all = () => scheduler.list().filter((job) => job.agent === agent && job.kind === 'remind' && job.group !== TIPS_GROUP)
+        const mine = () => all().filter((job) => pending(scheduler, job))
         if (action === 'list') {
           // Issue 795: a reminder that could not be delivered in the last week is named, so the owner can hear it.
-          const undelivered = scheduler.list().filter((job) => job.agent === agent && job.kind === 'remind' && job.group !== TIPS_GROUP)
+          const jobs = all()
+          const undelivered = jobs
             .map((job) => ({ job, last: scheduler.project(job).lastRun }))
-            .filter(({ last }) => last?.error === UNDELIVERED && now() - Date.parse(last.finishedAt) < 7 * 86400_000)
+            .filter(({ last }) => last?.error === UNDELIVERED && now() - Date.parse(last.finishedAt) < RECENT_DAYS * DAY)
             .map(({ job, last }) => ({ id: job.id, name: job.name, due: last.scheduledFor, error: last.error, text: job.prompt.slice(0, 200) }))
-          return ok({ reminders: mine().map((job) => brief(scheduler, job)), ...(undelivered.length ? { undelivered } : {}), timezone: tz })
+          // Issue 1049: every reminder carries its latest occurrence, and the ones that came due are listed as `recent`.
+          return ok({ reminders: jobs.filter((job) => pending(scheduler, job)).map((job) => ({ ...brief(scheduler, job), latest: scheduler.latestOccurrence(job.id) })),
+            recent: recentReminders(scheduler, jobs, now()), ...(undelivered.length ? { undelivered } : {}), timezone: tz })
         }
         if (action === 'cancel') {
           const job = mine().find((j) => j.id === String(args.id || ''))

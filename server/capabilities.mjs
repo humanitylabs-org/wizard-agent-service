@@ -68,6 +68,11 @@ export const BUILTIN_JOBS = [
     example: {}, limits: 'Read-only: percent used, free space and the biggest folders.',
   },
   {
+    job: 'usb-phone', tool: 'usb_phone_state', provider: { kind: 'agent-service', id: 'wizard-agent-service', name: 'USB phone' },
+    words: ['usb phone', 'adb', 'android phone', 'tap on the phone', 'phone screen', 'phone job'], equivalents: ['adb', 'scrcpy', 'uiautomator2', 'pure-python-adb', 'adb-shell', 'appium'],
+    example: {}, limits: 'The Android phone plugged into the box. Also usb_phone_screen, usb_phone_input, usb_phone_open and usb_phone_job.',
+  },
+  {
     job: 'tips', tool: 'wizard_tips', provider: { kind: 'agent-service', id: 'wizard-agent-service', name: 'Wizard tips' },
     words: ['tips', 'feature tips', 'what can wizard do'], equivalents: [],
     example: { action: 'status' }, limits: 'Only start when the owner says yes.',

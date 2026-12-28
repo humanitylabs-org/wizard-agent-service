@@ -27,6 +27,15 @@
       "rule": "The chat onboarding's Meet chat is the main agent's: wizard-setup and the Welcome's Say hello make it there (a private brain gets a first run instead), so only main's Chats list keeps it before it holds a message (wizard-ux#3165). A routed agent's list stays its own listing."
     },
     {
+      "id": "usb-phone-main-only",
+      "kinds": [
+        "host-profile",
+        "container",
+        "restricted"
+      ],
+      "rule": "The phone on the box's USB port is the main agent's only (wizard-os#1916 asks for it for the owner's main-agent jobs): every other kind must be refused before the host helper is reached."
+    },
+    {
       "id": "private-incognito-only",
       "kinds": ["main", "host-profile", "container", "restricted"],
       "rule": "Private agent only, by owner decision: each standard runtime must refuse Incognito before upstream admission."
@@ -166,6 +175,16 @@
       "how_to_test": "Through each main, host-profile, container and restricted agent's own gateway credential and transport (restricted: Unix socket), install a synthetic answering MCP app and call tools/list: its tool is listed with ttlMs 86400000 and cacheScope private. Add a second visible app that cannot be reached: the answering app's tool is still listed and ttlMs is 0. tests/agent-bridge-cache.node.mjs covers failure, cached retry, recovery, empty/malformed/paginated/filtered discovery, stopped apps and grant or registry changes during discovery through the production gateway with a synthetic transport. Then call wizard_apps: the unreachable app says its tools are temporarily unavailable (not an access setting) and the answering app lists its tool. Then open a real MCP session on the same transport (initialize, GET event stream), list tools while a third app answers tools/list with 503, let it answer: the session's stream receives notifications/tools/list_changed from the background recheck and its next tools/list carries the returned tool. tests/agent-bridge-cache.node.mjs also covers issue 623 on real MCP sessions with an open event stream: list_changed after a failing or empty app recovers (background recheck or another caller's discovery), no repeat after the session re-lists, and wizard_apps' not-yet-listed line. Not stock Hermes cache registration or reconnect.",
       "source_refs": ["server/agent-bridge.mjs"],
       "reference_tests": ["tests/agent-bridge-cache.node.mjs", "tests/agent-bridge.test.ts", "qa/agent-parity/server-checks.mjs"],
+      "policy_exemptions": []
+    },
+    {
+      "id": "app-crash-health",
+      "description": "wizard-troubleshooter issue 78 (its switch app-crash-alerts, off by default): wizard_apps says which installed apps keep crashing, from the app-health.json the host guardian writes beside apps.json every minute. No file or one older than 10 minutes: the answer is unchanged. An app turned off for the agent is named without its log line; a private app it may not use is never named.",
+      "layer": "server",
+      "fixture": "app-crash-health",
+      "how_to_test": "Through each main, host-profile, container and restricted agent's own gateway credential and transport, call wizard_apps with no app-health.json, an hour-old one, a fresh one naming a granted, a turned-off and a private app, and a fresh empty one.",
+      "source_refs": ["server/app-health.mjs", "server/agent-bridge.mjs"],
+      "reference_tests": ["tests/app-health.node.mjs", "qa/agent-parity/server-checks.mjs"],
       "policy_exemptions": []
     },
     {
@@ -3106,6 +3125,22 @@
       "policy_exemptions": []
     },
     {
+      "id": "reminder-outcomes",
+      "description": "An agent's wizard_remind list says whether each reminder fired, was admitted, its error and the chat it opened",
+      "layer": "runtime",
+      "how_to_test": "On each agent kind, call wizard_remind set (about a minute ahead) and list on that agent's own gateway before and after it is due; verify it moves from reminders to recent with latest.fired and latest.admitted true and latest.thread naming the chat it arrived in.",
+      "source_refs": [
+        "server/onboarding.mjs",
+        "server/scheduler.mjs"
+      ],
+      "reference_tests": [
+        "tests/onboarding.test.ts",
+        "qa/agent-parity/server-checks.mjs"
+      ],
+      "fixture": "reminder-outcomes",
+      "policy_exemptions": []
+    },
+    {
       "id": "reminders-and-tips",
       "description": "Set a reminder and opt in to the five-day tips from a chat",
       "layer": "runtime",
@@ -4373,6 +4408,28 @@
       ],
       "fixture": null,
       "policy_exemptions": []
+    },
+    {
+      "id": "usb-phone",
+      "description": "The Android phone on the box's USB port (wizard-os issue 1916, owner switch wizard/usb-phone, off by default, reason personal-data): the main agent gets usb_phone_state, usb_phone_screen, usb_phone_input, usb_phone_open and usb_phone_job on the wizard gateway, served by the host's agent-runtime helper through the box's own adb. Main agent only, because the owner's phone jobs are the main agent's; host-profile, container, restricted and private agents are never offered the tools and a call from them never reaches the helper.",
+      "layer": "runtime",
+      "how_to_test": "Through each kind's own gateway credential and transport: main lists and calls the tools only while the switch is on; host-profile, container and restricted never list them and their calls never reach the helper. tests/usb-phone.test.ts runs the real Service, gateway and host helper (Unix socket) with a stand-in adb: no tools and no adb call while the switch is off, the tools and a tap while it is on, gone again after switching off, and nothing for any other agent id. ops/agent-runtime/test_usb_phone.py covers the helper: phone states, screen parsing without password text, quoting, refused input and the owner's named jobs. Synthetic fixture evidence, not real-phone proof.",
+      "source_refs": [
+        "server/usb-phone.mjs",
+        "server/service.mjs",
+        "ops/agent-runtime/usb_phone.py"
+      ],
+      "reference_tests": [
+        "qa/agent-parity/server-checks.mjs",
+        "tests/usb-phone.test.ts",
+        "ops/agent-runtime/test_usb_phone.py"
+      ],
+      "fixture": "usb-phone",
+      "policy_exemptions": [
+        {"kind":"host-profile","policy":"usb-phone-main-only","assertion":"usb-phone"},
+        {"kind":"container","policy":"usb-phone-main-only","assertion":"usb-phone"},
+        {"kind":"restricted","policy":"usb-phone-main-only","assertion":"usb-phone"}
+      ]
     }
   ]
 }
