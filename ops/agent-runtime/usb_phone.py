@@ -310,7 +310,9 @@ class UsbPhone:
                 raise PhoneError("job_not_started", 502)
             return {"job": name, "status": "running"}
         try:
-            log = (self.state_dir / f"{name}.log").read_text(errors="replace")[-LOG_TAIL:]
+            with open(self.state_dir / f"{name}.log", "rb") as kept:   # only its end: a job may write gigabytes
+                kept.seek(max(0, os.fstat(kept.fileno()).st_size - LOG_TAIL))
+                log = kept.read(LOG_TAIL).decode(errors="replace")
         except OSError:
             log = ""
         return {**self._job_row(name, jobs[name]), "output": log}

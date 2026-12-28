@@ -51,4 +51,4 @@ A job is a command the owner wrote on the box, for example a script that needs t
 - `run`: the command as a list; the first part is a full path. No shell reads it.
 - `timeout_minutes`: 1 to 1440, 120 when left out. The job is stopped after that.
 - Each job runs as its own systemd user unit (`wizard-phone-job-<name>`), one copy at a time, and keeps running while WizardOS updates.
-- The last output and result are in `~/.local/state/wizard-usb-phone/`; `status` shows the agent the last 4000 characters of the output.
+- The last output and result are in `~/.local/state/wizard-usb-phone/`; `status` shows the agent the last 4 KB of the output.
