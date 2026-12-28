@@ -291,6 +291,9 @@ export function createChannelStore(path, { now = () => new Date().toISOString() 
           let note = was.note || null, coordinator = was.coordinator || null
           if (Object.hasOwn(change, 'note')) {
             if (typeof change.note !== 'string' || change.note.length > PROJECT_NOTE_MAX || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(change.note)) fail(400, 'invalid_note')
+            // `noteWas` (wizard-ux issue 3317): the text this edit started from; a note changed since is refused, so two
+            // devices saving its two parts at once never drop each other's (the shell reads again and tries again).
+            if (Object.hasOwn(change, 'noteWas') && change.noteWas !== (note || '')) fail(409, 'note_changed')
             note = change.note.trim() || null
           }
           if (Object.hasOwn(change, 'coordinator')) {
@@ -862,7 +865,7 @@ export function channelRequest(store, method, membership, params, body, options 
   if (keys.length === 1 && keys[0] === 'sort') { store.setSort(body.sort); return store.list() }
   if (keys.length === 1 && keys[0] === 'order') return store.reorder(body.order, 'order')
   if (keys.length === 1 && keys[0] === 'pinOrder') return store.reorder(body.pinOrder, 'pin')
-  only('id', 'name', 'archived', 'pinned', 'note', 'coordinator', 'claimCoordinator', ...(options.daily ? ['kind'] : []))
+  only('id', 'name', 'archived', 'pinned', 'note', 'noteWas', 'coordinator', 'claimCoordinator', ...(options.daily ? ['kind'] : []))
   if (keys.length < 2) fail(400, 'invalid_request')
   const { id, ...change } = body
   return store.update(id, change)

@@ -34,6 +34,15 @@ describe('project fields in the channel store', () => {
     expect(code(() => s.update(c.id, { claimCoordinator: null }))).toBe(400)
     expect(s.update(c.id, { coordinator: 'wizard_owner_pick' }).coordinator).toBe('wizard_owner_pick')
   })
+  it('noteWas: a note changed since the edit started is refused and kept; the text it started from saves', () => {
+    const { s } = open()
+    const c = s.create({ name: 'Trip', agent: 'hermes' }), patch = (b: any) => channelRequest(s, 'PATCH', false, new URLSearchParams(), { id: c.id, ...b }) as any
+    expect(patch({ note: 'One device.', noteWas: '' }).note).toBe('One device.')
+    expect(code(() => patch({ note: 'Another device.', noteWas: '' }))).toBe(409)
+    expect(s.list().channels.find((x: any) => x.id === c.id).note).toBe('One device.')
+    expect(patch({ note: 'Both.', noteWas: 'One device.' }).note).toBe('Both.')
+    expect(code(() => patch({ note: 'x', noteWas: 5 }))).toBe(409)
+  })
   it('refuses a bad note or coordinator, and a removed channel takes its project fields with it', () => {
     const { s } = open()
     const c = s.create({ name: 'Research', agent: 'hermes' })
