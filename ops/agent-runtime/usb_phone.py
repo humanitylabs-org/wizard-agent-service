@@ -193,7 +193,7 @@ class UsbPhone:
             power = self._shell(phone, "dumpsys power; dumpsys battery")
             window = self._shell(phone, "dumpsys window")
             level = re.search(r"^\s*level: (\d+)", power, re.M)
-            focus = re.search(r"mCurrentFocus=Window\{\S+ \S+ ([^\s/}]+)", window)
+            focus = re.search(r"mCurrentFocus=Window\{\S+ \S+ ([A-Za-z][\w.]*)/", window)
             size = re.findall(r"(\d+)x(\d+)", self._shell(phone, "wm size"))
             row.update({"android": self._shell(phone, "getprop ro.build.version.release").strip()[:20],
                         "screen_on": bool(re.search(r"mWakefulness=Awake|Display Power: state=ON", power)),
@@ -208,9 +208,12 @@ class UsbPhone:
 
     def screen(self, payload: dict) -> dict:
         phone = self._phone(payload)
-        xml = self._shell(phone, f"uiautomator dump {SCREEN_FILE} >/dev/null 2>&1; cat {SCREEN_FILE} 2>/dev/null; rm -f {SCREEN_FILE}", 60)
-        if not xml.strip():
-            raise PhoneError("screen_moving")   # uiautomator gives up on a screen that never stops moving
+        for _ in range(3):   # uiautomator gives up on a screen that moves, often only for a moment
+            xml = self._shell(phone, f"uiautomator dump {SCREEN_FILE} >/dev/null 2>&1; cat {SCREEN_FILE} 2>/dev/null; rm -f {SCREEN_FILE}", 60)
+            if xml.strip():
+                break
+        else:
+            raise PhoneError("screen_moving")
         return parse_screen(xml)
 
     def input(self, payload: dict) -> dict:
