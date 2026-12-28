@@ -63,6 +63,11 @@ export const BUILTIN_JOBS = [
     example: {}, limits: 'The owner\'s phones running the WizardOS app.',
   },
   {
+    job: 'disk space', tool: 'wizard_disk', provider: { kind: 'agent-service', id: 'wizard-agent-service', name: 'Wizard disk space' },
+    words: ['disk', 'disk space', 'storage', 'disk full', 'free space', 'biggest folders'], equivalents: [],
+    example: {}, limits: 'Read-only: percent used, free space and the biggest folders.',
+  },
+  {
     job: 'tips', tool: 'wizard_tips', provider: { kind: 'agent-service', id: 'wizard-agent-service', name: 'Wizard tips' },
     words: ['tips', 'feature tips', 'what can wizard do'], equivalents: [],
     example: { action: 'status' }, limits: 'Only start when the owner says yes.',
