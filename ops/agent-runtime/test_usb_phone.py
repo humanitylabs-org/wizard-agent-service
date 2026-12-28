@@ -1,6 +1,7 @@
 """The USB phone (wizard-os#1916) against a stand-in adb. Run: python3 ops/agent-runtime/test_usb_phone.py"""
 import json
 import os
+import shlex
 import sys
 import tempfile
 import threading
@@ -102,6 +103,13 @@ class PhoneTest(PhoneCase):
         self.phone.handle("input", {"action": "type", "text": "it's 5%sure; $(reboot) `x`"})
         self.assertEqual(self.sent(), ["input swipe 1 2 3 4 300", "input keyevent 4",
                                        "input text 'it'\"'\"'s%s5%' && input text 'sure;%s$(reboot)%s`x`'"])
+
+    def test_long_text_goes_in_short_parts_and_loses_nothing(self):
+        text = "Yes, 100%sure it is still here. " * 30
+        self.phone.handle("input", {"action": "type", "text": text})
+        parts = [shlex.split(command)[2] for command in self.sent()[0].split(" && ")]
+        self.assertLessEqual(max(len(p.replace("%s", " ")) for p in parts), 41)
+        self.assertEqual("".join(p.replace("%s", " ") for p in parts), text)   # what Android types for each part
 
     def test_bad_input_never_reaches_the_phone(self):
         for payload in ({"action": "tap", "x": "1; reboot", "y": 1}, {"action": "tap", "x": True, "y": 1}, {"action": "tap", "x": 1},

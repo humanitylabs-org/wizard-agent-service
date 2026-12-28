@@ -233,11 +233,13 @@ class UsbPhone:
                 raise bad()
             if not re.fullmatch(r"[ -~]+", text):
                 raise PhoneError("text_not_typeable", 400)   # Android's `input text` drops or crashes on anything else
-            # `input text` reads %s as a space, so a real "%s" goes in two parts.
-            commands = [f"input text {shlex.quote(part.replace(' ', '%s'))}" for part in re.split(r"(?<=%)(?=s)", text)]
+            # Android silently drops keys that wait over 10 s, so long text goes in short parts. `input text` reads %s as
+            # a space, so a real "%s" is split too.
+            parts = re.findall(r"(?:%(?!s)|[^%]){1,40}%?|%", text)
+            commands = [f"input text {shlex.quote(part.replace(' ', '%s'))}" for part in parts]
         else:
             raise bad()
-        self._shell(self._phone(payload), " && ".join(commands), 60)
+        self._shell(self._phone(payload), " && ".join(commands), 120)
         return {"ok": True}
 
     def open(self, payload: dict) -> dict:
