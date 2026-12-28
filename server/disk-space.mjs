@@ -1,8 +1,8 @@
 // The box's disk for agents (wizard-app-manager issue 1887): how full it is and what uses the space, read-only.
 //
-// The App Manager writes `disk-space.json` beside apps.json while its switch wizard/disk-space is on (wam/disk_space.py)
-// and removes it when the switch goes off, so the tool is offered only while there is a reading. An agent sees the
-// names of what it may use anyway: other apps and, without the shared files, the owner's files are added up nameless.
+// The App Manager writes `disk-space.json` into the Service's own home every few minutes while its switch
+// wizard/disk-space is on (wam/disk_space.py) and removes it when the switch goes off, so the tool is offered only while
+// there is a fresh reading (one a restore brought back is not). An agent sees the names of what it may use anyway: other apps and, without the shared files, the owner's files are added up nameless.
 import { readFileSync } from 'node:fs'
 
 const TOOL = {
@@ -12,20 +12,21 @@ const TOOL = {
 }
 const SCHEMA = 'wizard.disk-space/1'
 const MAX_BYTES = 256 * 1024
+const FRESH_MS = 3600_000
 const gb = (n) => Math.round((Number(n) || 0) / 1024 ** 3 * 10) / 10
 const list = (value) => (Array.isArray(value) ? value.filter((row) => row && typeof row === 'object' && typeof row.name === 'string') : [])
 
-function reading(path) {
+function reading(path, now) {
   try {
     const raw = readFileSync(path, 'utf8')
     const doc = raw.length <= MAX_BYTES ? JSON.parse(raw) : null
-    return doc?.schema === SCHEMA && Number.isFinite(doc.percent) ? doc : null
+    return doc?.schema === SCHEMA && Number.isFinite(doc.percent) && now - Date.parse(doc.checked_at) < FRESH_MS ? doc : null
   } catch { return null }
 }
 
 /** `allowed(agentId)`: the app ids the agent may use, null for every app. `sharedFiles(agentId)`: whether it may read
  * the owner's files. */
-export function diskTool({ path, allowed = () => new Set(), sharedFiles = () => false }) {
+export function diskTool({ path, allowed = () => new Set(), sharedFiles = () => false, now = Date.now }) {
   const rows = (doc, agentId) => {
     const apps = allowed(agentId), files = sharedFiles(agentId), sums = new Map()
     for (const row of list(doc.folders)) {
@@ -36,12 +37,12 @@ export function diskTool({ path, allowed = () => new Set(), sharedFiles = () => 
     return [...sums].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([name, bytes]) => ({ name, gb: gb(bytes) }))
   }
   return {
-    list: () => (path && reading(path) ? [TOOL] : []),
+    list: () => (path && reading(path, now()) ? [TOOL] : []),
     call(name, args = {}, agentId) {
       if (name !== TOOL.name) return undefined
       if (!args || typeof args !== 'object' || Array.isArray(args) || Object.keys(args).length) return { isError: true, content: [{ type: 'text', text: 'wizard_disk takes no arguments.' }] }
-      const doc = path ? reading(path) : null
-      if (!doc) return { isError: true, content: [{ type: 'text', text: 'There is no disk reading on this Wizard: its disk space switch is off.' }] }
+      const doc = path ? reading(path, now()) : null
+      if (!doc) return { isError: true, content: [{ type: 'text', text: 'There is no current disk reading on this Wizard.' }] }
       const cleaned = doc.cleaned
       return { content: [{ type: 'text', text: JSON.stringify({
         percent_used: doc.percent, total_gb: gb(doc.total_bytes), used_gb: gb(doc.used_bytes), free_gb: gb(doc.free_bytes),

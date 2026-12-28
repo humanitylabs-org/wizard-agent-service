@@ -3454,7 +3454,7 @@ function buildWizardServer(options, lifetime) {
   const deviceTools = devicesTool({ devices, now: options.devicesNow ?? Date.now })
   lifetime.own(() => { try { devices.flush() } catch { /* optional metadata must not block shutdown */ } })
   // wizard_disk (disk-space.mjs, wizard-app-manager issue 1887): the App Manager's disk reading, while its switch is on.
-  const diskFile = appsJsonPath ? join(dirname(appsJsonPath), 'disk-space.json') : ''
+  const diskFile = bridgeOsHome ? join(bridgeOsHome, 'disk-space.json') : ''
   const diskTools = diskTool({
     path: diskFile,
     allowed: (agentId) => (gatewayAgents ? gatewayAgents.allowedApps(agentId) : null),

@@ -150,7 +150,7 @@
     },
     {
       "id": "disk-space-tool",
-      "description": "How full the box's disk is and what uses it, read-only (wizard-app-manager issue 1887; App Manager switch wizard/disk-space, off by default): the gateway tool wizard_disk is offered only while the App Manager leaves a reading beside apps.json, and names only the apps and files the agent may use.",
+      "description": "How full the box's disk is and what uses it, read-only (wizard-app-manager issue 1887; App Manager switch wizard/disk-space, off by default): the gateway tool wizard_disk is offered only while the App Manager keeps a fresh reading in the Service's home, and names only the apps and files the agent may use.",
       "layer": "server",
       "fixture": "disk-space-tool",
       "how_to_test": "Through each main, host-profile, container and restricted agent's own gateway credential and transport: without disk-space.json the tool is not listed; with a synthetic reading it is listed and returns the percentage and folders, with another app's name (and, for an agent without the shared files, the owner's file names) added up nameless; removing the reading removes the tool. tests/disk-space.test.ts covers bad readings and arguments. Synthetic reading, not a live disk.",

@@ -4775,7 +4775,7 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
   },
   'disk-space-tool': async s => {
     // wizard-app-manager issue 1887: the App Manager's disk reading, offered only while it is there, on every kind.
-    const osHome = join(s.root, 'os'), file = join(s.root, 'disk-space.json'), GB = 1024 ** 3
+    const osHome = join(s.root, 'os'), file = join(osHome, 'disk-space.json'), GB = 1024 ** 3
     const names = async () => { const r = await s.agentMcp('tools/list'); assert.equal(r.status, 200, 'own gateway credential and transport'); return (await r.json()).result.tools.map(t => t.name) }
     if (s.kind === 'main') writeFileSync(join(osHome, 'agents', '.main-agent.json'), JSON.stringify({ schema: 1, wizard_apps: ['parity-qa'], agent_apps: [] }))
     else {
@@ -4784,7 +4784,7 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
       writeFileSync(path, JSON.stringify(agent))
     }
     assert.ok(!(await names()).includes('wizard_disk'), `${s.kind}: no reading, no tool`)
-    writeFileSync(file, JSON.stringify({ schema: 'wizard.disk-space/1', percent: 81, total_bytes: 100 * GB, used_bytes: 80 * GB, free_bytes: 20 * GB, folders: [{ name: 'Files: Synthetic', bytes: 30 * GB, kind: 'files' }, { name: 'Synthetic Parity App (app data)', bytes: 5 * GB, kind: 'app', app: 'parity-qa' }, { name: 'Synthetic Secret (app data)', bytes: 4 * GB, kind: 'app', app: 'parity-secret' }] }))
+    writeFileSync(file, JSON.stringify({ schema: 'wizard.disk-space/1', percent: 81, checked_at: new Date().toISOString(), total_bytes: 100 * GB, used_bytes: 80 * GB, free_bytes: 20 * GB, folders: [{ name: 'Files: Synthetic', bytes: 30 * GB, kind: 'files' }, { name: 'Synthetic Parity App (app data)', bytes: 5 * GB, kind: 'app', app: 'parity-qa' }, { name: 'Synthetic Secret (app data)', bytes: 4 * GB, kind: 'app', app: 'parity-secret' }] }))
     try {
       assert.ok((await names()).includes('wizard_disk'), `${s.kind}: tool listed`)
       const got = JSON.parse((await (await s.agentMcp('tools/call', { name: 'wizard_disk', arguments: {} })).json()).result.content[0].text)
