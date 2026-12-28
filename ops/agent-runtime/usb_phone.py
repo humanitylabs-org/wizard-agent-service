@@ -122,10 +122,9 @@ class UsbPhone:
             self.lock.release()
 
     # ---- adb ----
-    def _run(self, argv: list[str], timeout: int = 30) -> subprocess.CompletedProcess:
+    def _run(self, argv: list[str], timeout: int = 30, script: str = "") -> subprocess.CompletedProcess:
         try:
-            return subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=timeout,
-                                  stdin=subprocess.DEVNULL)
+            return subprocess.run(argv, input=script, capture_output=True, text=True, errors="replace", timeout=timeout)
         except subprocess.TimeoutExpired:
             raise PhoneError("phone_timeout", 504) from None
         except OSError:
@@ -178,7 +177,8 @@ class UsbPhone:
         return [adb, "-s", ready[0]["serial"]]
 
     def _shell(self, phone: list[str], command: str, timeout: int = 30) -> str:
-        done = self._run([*phone, "shell", command], timeout)
+        """Run one of the fixed commands on the phone. It goes over stdin, so typed text is never in the process list."""
+        done = self._run([*phone, "shell", "sh"], timeout, command + "\n")
         if done.returncode:
             raise PhoneError("phone_refused")
         return done.stdout
@@ -247,8 +247,8 @@ class UsbPhone:
         if not isinstance(app, str) or len(app) > 200 or not PACKAGE.fullmatch(app):
             raise bad()
         phone = self._phone(payload)
-        found = self._run([*phone, "shell", "cmd package resolve-activity --brief -a android.intent.action.MAIN "
-                           f"-c android.intent.category.LAUNCHER {app}"]).stdout.split()
+        found = self._shell(phone, "cmd package resolve-activity --brief -a android.intent.action.MAIN "
+                            f"-c android.intent.category.LAUNCHER {app} || true").split()
         activity = found[-1] if found else ""
         if not activity.startswith(f"{app}/") or not re.fullmatch(r"[A-Za-z0-9_./$]+", activity):
             raise PhoneError("app_not_found", 404)
@@ -295,7 +295,8 @@ class UsbPhone:
             return {"jobs": [self._job_row(n, j) for n, j in sorted(jobs.items())]}
         if action not in ("start", "status") or not isinstance(name, str):
             raise bad()
-        if name not in jobs:
+        name = next((known for known in jobs if known == name), None)   # from here on the owner's own spelling
+        if name is None:
             raise PhoneError("job_not_found", 404)
         if action == "start":
             with self.lock:

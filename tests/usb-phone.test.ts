@@ -9,6 +9,7 @@ import { createWizardServer } from '../server/service.mjs'
 import { usbPhoneTools } from '../server/usb-phone.mjs'
 
 const TOOLS = ['usb_phone_state', 'usb_phone_screen', 'usb_phone_input', 'usb_phone_open', 'usb_phone_job']
+const GATEWAY = 'fixture-usb-phone-gateway'
 const closers: Array<() => unknown> = []
 let root: string
 beforeEach(() => {
@@ -26,6 +27,7 @@ async function helper() {
   const bin = join(root, 'bin'); mkdirSync(bin)
   writeFileSync(join(bin, 'adb'), `#!/bin/sh
 echo "$@" >> ${root}/adb-calls
+[ "$1" = devices ] || cat >> ${root}/adb-calls
 [ "$1" = devices ] && printf 'List of devices attached\\nR58 device usb:1-2 model:SM_G981B\\n'
 exit 0
 `, { mode: 0o755 })
@@ -44,13 +46,13 @@ it('gives the main agent the phone only while the owner has it on', async () => 
   const appsJsonPath = join(root, 'apps.json'); writeFileSync(appsJsonPath, '{"apps":[]}')
   const lines: string[] = []
   const server: any = createWizardServer({ requireAccess: false, upstreamOrigin: 'http://127.0.0.1:9', appsJsonPath, wizardOsHome: root, pagesRoot: join(root, 'files'), pagesGitDir: join(root, 'pages.git'), pagesWatch: false,
-    mcpToken: 'fixture-usb-phone-gateway', bridgeWriteSkills: false, bridgeLog: (line: string) => lines.push(line), followThrough: false,
+    mcpToken: GATEWAY, bridgeWriteSkills: false, bridgeLog: (line: string) => lines.push(line), followThrough: false,
     requireJoinedDelegationCapability: false, agentRuntimeUrl: await helper(), agentRuntimeToken: 'r'.repeat(32) })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   closers.push(() => new Promise((resolve) => server.close(resolve)))
   const base = `http://127.0.0.1:${server.address().port}`
   const rpc = async (method: string, params = {}) => (await (await fetch(`${base}/wizard/mcp`, { method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: 'Bearer fixture-usb-phone-gateway' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) })).json()).result
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${GATEWAY}` }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) })).json()).result
   const listed = async () => (await rpc('tools/list')).tools.map((t: any) => t.name).filter((n: string) => n.startsWith('usb_phone'))
   const call = (name: string, args = {}) => rpc('tools/call', { name, arguments: args })
   let version: string | null = null
@@ -71,7 +73,7 @@ it('gives the main agent the phone only while the owner has it on', async () => 
   expect(await listed()).toEqual(TOOLS)
   expect(JSON.parse((await call('usb_phone_state')).content[0].text).phones[0]).toMatchObject({ serial: 'R58', state: 'ready', model: 'SM G981B' })
   expect(JSON.parse((await call('usb_phone_input', { action: 'tap', x: 10, y: 20 })).content[0].text)).toEqual({ ok: true })
-  expect(phoneCalls()).toContain('-s R58 shell input tap 10 20')
+  expect(phoneCalls()).toContain('-s R58 shell sh\ninput tap 10 20')
   expect((await call('usb_phone_input', { action: 'type', text: 'olá' })).content[0].text).toContain('plain English letters')
   expect((await call('usb_phone_job', { action: 'start', job: 'scan' })).content[0].text).toContain('no job with that name')
   expect((await call('usb_phone_state', { command: 'id' })).isError).toBe(true)

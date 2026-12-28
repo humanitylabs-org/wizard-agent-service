@@ -27,11 +27,11 @@ SCREEN = """<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy r
 FAKE_ADB = """#!/usr/bin/env python3
 import json, os, pathlib, sys
 d = pathlib.Path(os.environ["PHONE_DIR"]); a = sys.argv[1:]
-with open(d / "calls", "a") as f: f.write(json.dumps(a) + "\\n")
+cmd = sys.stdin.read().rstrip("\\n") if a[-2:] == ["shell", "sh"] else ""
+with open(d / "calls", "a") as f: f.write(json.dumps([*a, cmd]) + "\\n")
 if a[0] == "devices": print("List of devices attached"); print((d / "devices").read_text()); sys.exit()
-cmd = a[-1]
 if "uiautomator" in cmd: print((d / "screen").read_text())
-elif "resolve-activity" in cmd: print("priority=0\\ncom.shop/.Main" if cmd.endswith(" com.shop") else "No activity found")
+elif "resolve-activity" in cmd: print("priority=0\\ncom.shop/.Main" if " com.shop " in cmd else "No activity found")
 elif cmd.startswith("dumpsys power"): print("  mWakefulness=Awake\\n  level: 81")
 elif cmd == "dumpsys window": print("  mCurrentFocus=Window{a1 u0 com.shop/com.shop.Main}")
 elif cmd == "wm size": print("Physical size: 1080x2280\\nOverride size: 720x1520")
