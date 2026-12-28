@@ -4725,6 +4725,25 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     const left = await sentThreads()
     assert.ok(!left.has('wizard_parity_sent_30d') && left.has(running), `Sent log rows after clear: ${[...left].join(', ')}`)
   },
+  'usb-phone': async s => {
+    // wizard-os issue 1916: through each kind's own gateway credential and transport, only the main agent gets the USB
+    // phone tools, and only while the owner's switch is on. A refused call never reaches the host helper.
+    const look = on => { const dir = join(s.root, 'Pages', 'wizard-look'); mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'look.json'), JSON.stringify({ version: 1, skin: null, tweaks: { 'wizard/usb-phone': { on, at: Date.now() } } })) }
+    const rpc = async (method, params) => { const r = await s.agentMcp(method, params); assert.equal(r.status, 200, 'own gateway credential and transport'); return (await r.json()).result }
+    const names = async () => (await rpc('tools/list', {})).tools.map(t => t.name).filter(n => n.startsWith('usb_phone_'))
+    const call = () => rpc('tools/call', { name: 'usb_phone_state', arguments: {} })
+    look(false)
+    assert.deepEqual(await names(), []); assert.equal((await call()).isError, true)
+    assert.deepEqual(s.phoneCalls, [], 'off: nothing reaches the helper')
+    look(true)
+    if (s.kind === 'main') {
+      assert.equal((await names()).length, 5); assert.equal((await call()).content[0].text, '{"phones":[]}')
+      assert.deepEqual(s.phoneCalls, [{ action: 'state', payload: {} }])
+    } else {
+      assert.deepEqual(await names(), [], 'a routed agent is never offered the phone'); assert.equal((await call()).isError, true)
+      assert.deepEqual(s.phoneCalls, [], 'a routed agent never reaches the helper')
+    }
+  },
   'capability-registry': async s => {
     // Issue 463: agents find what the box already does (built-ins, host voice service, app jobs) before installing
     // their own. On for everyone (the wizard/capability-registry switch was removed), whatever the Look file holds.

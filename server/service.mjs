@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url'
 import { createRemoteJWKSet, jwtVerify } from 'jose'
 import { contentDisposition } from './content-disposition.mjs'
 import { createDevices, devicesTool } from './devices.mjs'
+import { USB_PHONE_SWITCH, usbPhoneTools } from './usb-phone.mjs'
 import { createPhoneReports } from './phone-reports.mjs'
 import { ffmpegMedia, sealWav, transcribeTool } from './transcribe.mjs'
 import { createVoiceJobs, postWithoutTransportDeadline, voiceJobCapMs, voiceJobKey } from './voice-jobs.mjs'
@@ -3451,6 +3452,9 @@ function buildWizardServer(options, lifetime) {
   const devices = createDevices({ statePath: devicesStatePath, now: options.devicesNow ?? Date.now })
   const phoneReports = createPhoneReports({ dir: devicesStatePath ? join(dirname(devicesStatePath), 'phone-reports') : '' })
   const deviceTools = devicesTool({ devices, now: options.devicesNow ?? Date.now })
+  // The Android phone on the box's USB port (wizard-os issue 1916, usb-phone.mjs), off unless the owner's switch is on.
+  const usbPhoneOn = createChannelsSwitch({ id: USB_PHONE_SWITCH, readLook: () => pages?.read('wizard-look', 'look.json')?.text, ttlMs: 0 })
+  const phoneTools = usbPhoneTools({ on: usbPhoneOn, runtime: () => agentRuntime })
   lifetime.own(() => { try { devices.flush() } catch { /* optional metadata must not block shutdown */ } })
   // wizard_remind / wizard_tips on the gateway (server/onboarding.mjs); bound once the scheduler exists below.
   let onboarding = null
@@ -3479,7 +3483,7 @@ function buildWizardServer(options, lifetime) {
     transcribeAudio: options.sttConfigured === false ? null : (url, start, seconds, signal) => youTubeAudioTranscriber({ sttOrigin, fetchImpl, modelInfo: () => sttModelInfo(), readingOf: speechText, spawnImpl: spawn, sealWav })(url, start, seconds, signal),
     log: (line) => process.stdout.write(`[screen-context] ${line}\n`),
   })
-  const builtinTools = (agentId) => [...(catchUpTools(agentId)?.list() || []), ...(onboarding?.list(agentId) || []), ...(followUps?.list(agentId) || []), ...(reachOut?.list(agentId) || []), ...(spacesTools?.list(agentId) || []), ...deviceTools.list(agentId), ...(transcribeTools?.list(agentId) || [])]
+  const builtinTools = (agentId) => [...(catchUpTools(agentId)?.list() || []), ...(onboarding?.list(agentId) || []), ...(followUps?.list(agentId) || []), ...(reachOut?.list(agentId) || []), ...(spacesTools?.list(agentId) || []), ...deviceTools.list(agentId), ...phoneTools.list(agentId), ...(transcribeTools?.list(agentId) || [])]
   // System capability registry (issue 463, capabilities.mjs), on for everyone: the wizard_capabilities tool, the
   // generated kernel index line and the routed run note.
   // The shell's interface manual (wizard-ux issue 1437) is on for everyone; WIZARD_INTERFACE_MANUAL=0 keeps it out.
@@ -3524,7 +3528,7 @@ function buildWizardServer(options, lifetime) {
     ? createAgentBridge({
       builtins: {
         list: (agentId) => [...builtinTools(agentId), ...capabilities.list(agentId)],
-        call: async (name, args, agentId) => (await catchUpTools(agentId)?.call(name, args)) ?? (await capabilities.call(name, args, agentId)) ?? (await transcribeTools?.call(name, args, agentId)) ?? (await deviceTools.call(name, args, agentId)) ?? (await supervisorTools?.call(name, args, agentId)) ?? (await followUps?.call(name, args, agentId)) ?? (await reachOut?.call(name, args, agentId)) ?? (await spacesTools?.call(name, args, agentId)) ?? onboarding?.call(name, args, agentId),
+        call: async (name, args, agentId) => (await catchUpTools(agentId)?.call(name, args)) ?? (await capabilities.call(name, args, agentId)) ?? (await transcribeTools?.call(name, args, agentId)) ?? (await deviceTools.call(name, args, agentId)) ?? (await phoneTools.call(name, args, agentId)) ?? (await supervisorTools?.call(name, args, agentId)) ?? (await followUps?.call(name, args, agentId)) ?? (await reachOut?.call(name, args, agentId)) ?? (await spacesTools?.call(name, args, agentId)) ?? onboarding?.call(name, args, agentId),
       },
       capabilities: (agentId) => capabilities.jobs(agentId),
       appSkillOn: (appId) => (INTERFACE_MANUAL_APPS.has(appId) ? interfaceManualOn() : true),
@@ -9508,7 +9512,9 @@ function buildWizardServer(options, lifetime) {
           const input = parseJsonBody(await readBoundedBody(request, 3 * 1024 * 1024))
           const ifMatch = String(request.headers['if-match'] || '').trim().replace(/^"|"$/gu, '')
           const version = Object.hasOwn(input || {}, 'version') ? input.version : (ifMatch || null)
+          const phoneWasOn = slug === 'wizard-look' && usbPhoneOn()
           sendJson(response, 200, pages.save(slug, file, { text: input?.text, version: version === null ? null : String(version) }, who))
+          if (slug === 'wizard-look' && usbPhoneOn() !== phoneWasOn) bridge?.toolsChanged() // open agent sessions list the phone tools again
         } catch (error) {
           if (error instanceof PagesError) { sendJson(response, error.status, { error: error.code, ...error.extra }); return }
           if (error?.status === 413) { sendJson(response, 413, { error: 'page_file_too_large' }); return }

@@ -620,10 +620,10 @@ export function createAgentBridge({
     for (const res of s.streams) { try { res.write(CHANGED_FRAME); sent += 1 } catch { /* closed */ } }
     return sent
   }
-  const notifyChanged = () => {
+  const notifyChanged = (why = 'apps.json changed') => {
     let sent = 0
     for (const s of sessions.values()) sent += writeChanged(s)
-    log(`apps.json changed: tools/list_changed sent on ${sent} stream(s)`)
+    log(`${why}: tools/list_changed sent on ${sent} stream(s)`)
   }
 
   // ---------- what each session was last served (issue 623) ----------
@@ -1087,6 +1087,8 @@ export function createAgentBridge({
     handle, kernel, listTools, callTool, callAppTool, appActions, runAppAction, ownerDoor: () => gatewayGrants.door(), refresh: () => { if (refresh()) notifyChanged() }, agentFor: authorized,
     // An agent's app list changed (#58): rewrite the main agent's pointer skills and tell open sessions.
     appsChanged: () => { refresh(); rewriteSkills(); notifyChanged() },
+    // A switch that gates built-in tools changed (wizard-os issue 1916): tell open sessions to list them again.
+    toolsChanged: () => notifyChanged('built-in tools changed'),
     // A switch that gates an app's skill changed (appSkillOn): copy or remove those skills, nothing else.
     skillsChanged: () => { refresh(); if (writeSkills && osHome) copyAppSkills(true) },
     kernelText: (h = harness, agentId = GATEWAY_MAIN_AGENT) => { refresh(); return renderKernel(visible(agentId), { harness: h, filesRoot, jobMap, capabilities: capabilityJobs(agentId) }) },

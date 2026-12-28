@@ -1820,6 +1820,8 @@ export function createRuntimeClient({ url, token, fetchImpl = fetch, timeoutMs =
     apply: (id) => call('POST', `/agents/${encodeURIComponent(id)}/apply`),
     // Issue 809: images a first agent on `provider` needs, fetched before it exists (an older helper answers 404).
     prepare: (payload) => call('POST', '/prepare', payload),
+    // wizard-os issue 1916: the Android phone on the box's USB port (ops/agent-runtime/usb_phone.py).
+    usbPhone: (action, payload) => call('POST', `/usb-phone/${encodeURIComponent(action)}`, payload),
     start: (id) => call('POST', `/agents/${encodeURIComponent(id)}/start`),
     stop: (id) => call('POST', `/agents/${encodeURIComponent(id)}/stop`),
     inspect: (id) => call('POST', `/agents/${encodeURIComponent(id)}/inspect`),
