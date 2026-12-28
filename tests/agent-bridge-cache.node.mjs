@@ -13,7 +13,7 @@ const DAY = 24 * 60 * 60 * 1000
 const tool = { name: 'echo', description: 'Synthetic echo', inputSchema: { type: 'object', properties: {} } }
 const app = (id, status = 'running') => ({ id, name: id, status, provides: ['test'], mcp: { url: `https://${id}.invalid/mcp` } })
 
-function fixture(t, { apps = [app('hello')], appsFor = () => null, recheckMs } = {}) {
+function fixture(t, { apps = [app('hello')], appsFor = () => null, recheckMs, watchIntervalMs = 0 } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'bridge-cache-'))
   const path = join(root, 'apps.json')
   let revision = 0
@@ -23,7 +23,7 @@ function fixture(t, { apps = [app('hello')], appsFor = () => null, recheckMs } =
   t.mock.method(Date, 'now', () => now)
   const failures = new Set(), empty = new Set(), malformed = new Set(), paginated = new Set(), invalidNames = new Set(), calls = []
   let beforeList = null
-  const bridge = createAgentBridge({ appsJsonPath: path, osHome: root, token: 'synthetic-main', writeSkills: false, watchIntervalMs: 0,
+  const bridge = createAgentBridge({ appsJsonPath: path, osHome: root, token: 'synthetic-main', writeSkills: false, watchIntervalMs, toolFile: join(root, 'disk-space.json'),
     agentForToken: token => token === 'synthetic-secondary' ? 'secondary' : '', appsFor, ...(recheckMs ? { recheckMs } : {}),
     fetchImpl: async (url, options) => {
       const message = JSON.parse(options.body), id = new URL(url).hostname.split('.')[0]
@@ -66,7 +66,7 @@ function fixture(t, { apps = [app('hello')], appsFor = () => null, recheckMs } =
     return { sid, changed, attach, list: async () => (await post({ method: 'tools/list', params: {} }, sid)).result,
       call: async (name, args = {}) => (await post({ method: 'tools/call', params: { name, arguments: args } }, sid)).result }
   }
-  return { bridge, rpc, session, failures, empty, malformed, paginated, invalidNames, calls, registry, advance: ms => { now += ms }, beforeList: fn => { beforeList = fn } }
+  return { root, bridge, rpc, session, failures, empty, malformed, paginated, invalidNames, calls, registry, advance: ms => { now += ms }, beforeList: fn => { beforeList = fn } }
 }
 
 function healthy(value) {
@@ -200,4 +200,14 @@ test('a notice that found no open stream is delivered when the session attaches 
   await (await f.session()).list() // another caller discovers the tools while s has no stream
   assert.equal(s.changed(), 0)
   s.attach(); assert.equal(s.changed(), 1)
+})
+
+test('a built-in tool served only while its file is there: sessions hear of it coming and going, not of rewrites', async t => {
+  const f = fixture(t, { watchIntervalMs: 10 }), s = await f.session(), file = join(f.root, 'disk-space.json')
+  const settle = () => new Promise(r => setTimeout(r, 80))
+  await settle(); assert.equal(s.changed(), 0)
+  writeFileSync(file, '{}'); assert.ok(await waitFor(() => s.changed() === 1), 'told when it appears')
+  writeFileSync(file + '.next', '{"a":1}'); renameSync(file + '.next', file); await settle()
+  assert.equal(s.changed(), 1, 'a new reading is no news')
+  rmSync(file); assert.ok(await waitFor(() => s.changed() === 2), 'told when it goes')
 })

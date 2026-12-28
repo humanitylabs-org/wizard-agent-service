@@ -3454,8 +3454,9 @@ function buildWizardServer(options, lifetime) {
   const deviceTools = devicesTool({ devices, now: options.devicesNow ?? Date.now })
   lifetime.own(() => { try { devices.flush() } catch { /* optional metadata must not block shutdown */ } })
   // wizard_disk (disk-space.mjs, wizard-app-manager issue 1887): the App Manager's disk reading, while its switch is on.
+  const diskFile = appsJsonPath ? join(dirname(appsJsonPath), 'disk-space.json') : ''
   const diskTools = diskTool({
-    path: appsJsonPath ? join(dirname(appsJsonPath), 'disk-space.json') : '',
+    path: diskFile,
     allowed: (agentId) => (gatewayAgents ? gatewayAgents.allowedApps(agentId) : null),
     sharedFiles: (agentId) => String(gatewayAgents?.read?.(agentId)?.permissions?.files || '').startsWith('shared'),
   })
@@ -3533,6 +3534,7 @@ function buildWizardServer(options, lifetime) {
         list: (agentId) => [...builtinTools(agentId), ...capabilities.list(agentId)],
         call: async (name, args, agentId) => (await catchUpTools(agentId)?.call(name, args)) ?? (await capabilities.call(name, args, agentId)) ?? (await transcribeTools?.call(name, args, agentId)) ?? (await deviceTools.call(name, args, agentId)) ?? diskTools.call(name, args, agentId) ?? (await supervisorTools?.call(name, args, agentId)) ?? (await followUps?.call(name, args, agentId)) ?? (await reachOut?.call(name, args, agentId)) ?? (await spacesTools?.call(name, args, agentId)) ?? onboarding?.call(name, args, agentId),
       },
+      toolFile: diskFile,
       capabilities: (agentId) => capabilities.jobs(agentId),
       appSkillOn: (appId) => (INTERFACE_MANUAL_APPS.has(appId) ? interfaceManualOn() : true),
       providerOf: options.bridgeProviderOf || agentProviderOf,

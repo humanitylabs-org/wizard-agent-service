@@ -10,7 +10,7 @@
 // tests/agent-bridge.test.ts keeps the two renderers byte-identical.
 import { constants, opendirSync, openSync, closeSync, fstatSync, lstatSync, realpathSync, readSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unwatchFile, watchFile, writeFileSync } from 'node:fs'
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
-import { dirname, join, resolve, sep } from 'node:path'
+import { basename, dirname, join, resolve, sep } from 'node:path'
 import { isPrivateApp } from './agents.mjs'
 import { CAPABILITY_TOOL } from './capabilities.mjs'
 
@@ -555,7 +555,7 @@ export function createAgentBridge({
   appsJsonPath, osHome = appsJsonPath ? dirname(appsJsonPath) : '', grantsHome = osHome, mcpAddress = 'url', token = '',
   fetchImpl = fetch, timeoutMs = 4000, callTimeoutMs = 120_000, log = () => {}, watchIntervalMs = 2000,
   writeSkills = true, harness = 'hermes', filesRoot = DEFAULT_FILES_ROOT, jobMap = false,
-  agentForToken = () => '', appsFor = () => null, builtins = null, agents = () => null, skillRetryMs = 2000, capabilities = () => null,
+  agentForToken = () => '', appsFor = () => null, builtins = null, toolFile = '', agents = () => null, skillRetryMs = 2000, capabilities = () => null,
   recheckMs = TOOLS_RECHECK_MS, appSkillOn = (_appId) => true, providerOf = async (_agentId) => '',
 }) {
   const shared = sharedAgentTools(agents, log)
@@ -619,10 +619,10 @@ export function createAgentBridge({
     for (const res of s.streams) { try { res.write(CHANGED_FRAME); sent += 1 } catch { /* closed */ } }
     return sent
   }
-  const notifyChanged = () => {
+  const notifyChanged = (what = 'apps.json') => {
     let sent = 0
     for (const s of sessions.values()) sent += writeChanged(s)
-    log(`apps.json changed: tools/list_changed sent on ${sent} stream(s)`)
+    log(`${what} changed: tools/list_changed sent on ${sent} stream(s)`)
   }
 
   // ---------- what each session was last served (issue 623) ----------
@@ -672,6 +672,10 @@ export function createAgentBridge({
   }
   const onChange = () => { if (refresh()) notifyChanged() }
   if (appsJsonPath && watchIntervalMs > 0) watchFile(appsJsonPath, { interval: watchIntervalMs, persistent: false }, onChange)
+  // A built-in tool that is served only while a file is there (wizard_disk, wizard-app-manager issue 1887): open
+  // sessions re-list when the file appears or goes, not when it is rewritten.
+  const onToolFile = (now, before) => { if (!now.mtimeMs !== !before.mtimeMs) notifyChanged(basename(toolFile)) }
+  if (toolFile && watchIntervalMs > 0) watchFile(toolFile, { interval: watchIntervalMs, persistent: false }, onToolFile)
 
   // The gateway's grant keys (wizard-os spec/PERMISSIONS.md layer 2): <wizard-os home>/grants/agent-service.json,
   // `{"outgoing": {"<app id>": "<key>"}}`, written 0600 by the App Manager (the same key system as app-to-app grants).
@@ -1075,7 +1079,7 @@ export function createAgentBridge({
     // No argument: every installed app. With an agent id: only the apps that agent may use (#58), same as callTool.
     apps: (agentId) => { refresh(); return agentId === undefined ? apps : visible(agentId) },
     snapshot: () => { refresh(); return Object.fromEntries(apps.map((a) => [a.id, a.status])) },
-    close: () => { if (recheckTimer) { clearTimeout(recheckTimer); recheckTimer = null } if (skillRetry) { clearTimeout(skillRetry); skillRetry = null } if (appsJsonPath) unwatchFile(appsJsonPath, onChange); for (const s of sessions.values()) for (const r of s.streams) r.end() },
+    close: () => { if (recheckTimer) { clearTimeout(recheckTimer); recheckTimer = null } if (skillRetry) { clearTimeout(skillRetry); skillRetry = null } if (appsJsonPath) unwatchFile(appsJsonPath, onChange); if (toolFile) unwatchFile(toolFile, onToolFile); for (const s of sessions.values()) for (const r of s.streams) r.end() },
   }
 }
 
