@@ -4021,6 +4021,22 @@
       "policy_exemptions": []
     },
     {
+      "id": "inbox-draft-dividers",
+      "description": "humanitylabs-org/wizard-ux issue 3296 (shell switch wizard/draft-dividers, off by default): in the AI Chats Inbox a 1 px line sits between two saved drafts, from the title to the chat dividers' right edge, and 6 px of empty list separates the last draft from the first chat row. Shell CSS on the existing Drafts section only: the drafts and the chat rows under them are the same rows for every agent kind, with no Service, route or message change.",
+      "layer": "ux",
+      "how_to_test": "In wizard-ux run the browser proof tests/qa-draft-dividers.cjs: phone 390x844, desktop 1440x900 and desktop 900x800, Nebula and Obsidian light, on a synthetic box, with three, one and no drafts, drafts without chats, and the switch off. Synthetic evidence, not live box proof.",
+      "source_refs": [
+        "wizard-ux/web/tweaks/wizard/draft-dividers/tweak.css",
+        "wizard-ux/web/core/chats-listpaint.js",
+        "wizard-ux/web/core/chats-drafts.js"
+      ],
+      "reference_tests": [
+        "wizard-ux/tests/qa-draft-dividers.cjs"
+      ],
+      "fixture": null,
+      "policy_exemptions": []
+    },
+    {
       "id": "open-chat-history-memo",
       "description": "Issue 761 round 4 (idle CPU): an open chat is re-read every few seconds by each open window. The main agent's finished view=wizard history answer is kept while Hermes' page (or, with state.db, the thread's own rows and no live turn lease), the thread's run-queue turns (all finished), the switches and the sweep card are unchanged, for 20 s at most; it carries an ETag and a matching If-None-Match gets 304. Routed kinds were read as before until round 16. On every kind an unchanged chat reads the same and a new message shows on the very next read. Round 6: a chat whose own turn is still queued, running or steered keeps its answer while the thread's own queue rows are unchanged (sessionStamp: state, reason, fold, a queued row's last write, an unfinished row's status payload, steers), so another chat's turn or a heartbeat no longer rebuilds every Working chat; a message waiting behind the running turn shows on the next read. Round 7: Hermes builds the page from state.db only, so with state.db a chat whose turn is going (ours or a Hermes turn lease) also skips the page fetch while the thread's rows (count, newest id, live rows, times, row sizes, compaction, order, and the rows of every session below it: compression continuations) are unchanged, for at most 15 s after Hermes last answered the same page; a new, edited or continued row shows on the next read. Round 16: routed kinds (host-profile, container, restricted) keep their finished view=wizard history answer too (agents-http.mjs proxyToAgent): the agent's page is still fetched through its queue on every read, and the kept answer is served (ETag/304) while those bytes, the agent's record, the switches and the sweep card are unchanged, for 60 s at most; /wizard/list-cache counts them as routed_history_memo. Round 17: a sandboxed agent's page naming files in its home (the Service reads them through mirrored copies) stays kept when a copy is old or its file is gone from the agent: copies are named by size and inode, an old copy is read through the runtime again first (the same bytes keep it, a rewritten file builds the page on that read), and up to 1,000 named files are checked; both memos also count reads they do not cover (skipped, plain) and the main counters count every history read reaching the proxy (reads). Round 20: every kind keeps a history read without view=wizard too (a helper app polling the chat, e.g. ?limit=200&order=latest), keyed by its whole query so it never mixes with the open chat's answer: an unchanged chat reads the same with an ETag and 304, a new message shows on the next read, and both memos count these reads as bare. Issue 1039: the main agent's thread mark is worked out in the slow-reads worker (server/history-mark.mjs), never on the HTTP thread; a mark not there within 500 ms, a chat whose last walk was slow, or a failed worker just means Hermes is asked for the page. Routed kinds never use a mark and read as before.",
       "layer": "server",
