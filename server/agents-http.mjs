@@ -1137,7 +1137,7 @@ export async function proxyToAgent(ctx, { agent, method, upstreamPath, searchPar
         const listed=JSON.parse(result.toString('utf8'))
         if (ctx.channelFirstPosts) await routedFirstPosts(ctx, agent, listed, secrets, headers)
         else if (ctx.channelStore) await archivedFirstRequests(ctx, agent, listed, secrets)
-        result=Buffer.from(JSON.stringify(listPayload(listed, searchParams.get('q'), ctx.channelStore || null, { firstPosts: ctx.channelFirstPosts === true, tags: !!ctx.channelStore && ctx.channelTags === true })))
+        result=Buffer.from(JSON.stringify(listPayload(listed, searchParams.get('q'), ctx.channelStore || null, { firstPosts: ctx.channelFirstPosts === true, tags: !!ctx.channelStore && ctx.channelTags === true, recap: ctx.projectRecap })))
       }
     } else if (/^\/api\/sessions(?:\/[^/]+)?$/u.test(upstreamPath)) result = decorateThreadAgent(result, info)
     if (method === 'POST' && upstreamPath === '/v1/runs') result = Buffer.from(JSON.stringify({ ...JSON.parse(result.toString('utf8')), agent_id: agent.id }))

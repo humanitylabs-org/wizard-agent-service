@@ -124,7 +124,9 @@ export function normalizeStatus(value) {
   const items = normalizeItems(value.items)
   // Issue 962: an answer to the owner's own question (done / fyi only; never on a blocker or a check).
   const answer = value.answer === true && (mapped === 'done' || mapped === 'fyi')
-  return { state: mapped, ask, ...(answer ? { answer: true } : {}), ...(items.length ? { items } : {}), ...(subject ? { subject } : {}), ...(title ? { title } : {}), ...(appId ? { app_id: appId } : {}), ...(normalizeSpaceId(value.space) ? { space: value.space } : {}), ...(normalizeSpaceId(value.channel) ? { channel: value.channel } : {}), ...(statusChannels(value.channels).length ? { channels: statusChannels(value.channels) } : {}) }
+  // wizard-ux issue 3349: a project coordinator says whether a done / fyi reply only recaps threads it opened.
+  const recap = typeof value.recap === 'boolean' && (mapped === 'done' || mapped === 'fyi')
+  return { state: mapped, ask, ...(answer ? { answer: true } : {}), ...(recap ? { recap: value.recap } : {}), ...(items.length ? { items } : {}), ...(subject ? { subject } : {}), ...(title ? { title } : {}), ...(appId ? { app_id: appId } : {}), ...(normalizeSpaceId(value.space) ? { space: value.space } : {}), ...(normalizeSpaceId(value.channel) ? { channel: value.channel } : {}), ...(statusChannels(value.channels).length ? { channels: statusChannels(value.channels) } : {}) }
 }
 
 // The last status marker in a reply, or null.

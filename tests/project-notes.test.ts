@@ -5,7 +5,9 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createChannelStore, channelRequest, PROJECT_NOTE_MAX } from '../server/channel-store.mjs'
-import { projectRunNote, projectNoteFor, projectChannelFor, mainOwnsThread, PROJECTS_SWITCH } from '../server/project-notes.mjs'
+import { isProjectRecap, projectRunNote, projectNoteFor, projectChannelFor, mainOwnsThread, PROJECTS_SWITCH } from '../server/project-notes.mjs'
+import { parseStatus } from '../server/thread-status.mjs'
+import { smartPlace } from '../server/catch-up.mjs'
 
 const dirs: string[] = [], stores: any[] = []
 afterEach(() => { stores.splice(0).forEach(s => s.close()); dirs.splice(0).forEach(d => rmSync(d, { recursive: true, force: true })) })
@@ -63,6 +65,34 @@ describe('main agent thread ownership (wizard_start_thread from a project thread
     expect(mainOwnsThread(['hermes'])).toBe(true)
     expect(mainOwnsThread(['philosopher'])).toBe(false)
     expect(mainOwnsThread(['hermes', 'philosopher'])).toBe(false)
+  })
+})
+
+describe('a recap of the threads a project opened (issue 3349)', () => {
+  it('is the reply of the run that opened them, or one the agent marks; never an ask, a check or an answer', () => {
+    expect(isProjectRecap(null, true)).toBe(true)
+    expect(isProjectRecap({ state: 'done' }, true)).toBe(true)
+    expect(isProjectRecap({ state: 'done' })).toBe(false)
+    expect(isProjectRecap({ state: 'fyi', recap: true })).toBe(true)
+    expect(isProjectRecap({ state: 'done', recap: false }, true)).toBe(false)
+    expect(isProjectRecap({ state: 'done', answer: true }, true)).toBe(false)
+    for (const state of ['needs_you', 'check']) expect(isProjectRecap({ state, recap: true }, true)).toBe(false)
+  })
+  it('the status line keeps the mark on done / fyi only; the coordinator alone is told about it', () => {
+    const read = (v: object) => parseStatus(`Hi\n[WIZARD_STATUS_V1]${JSON.stringify(v)}[/WIZARD_STATUS_V1]`) as any
+    expect(read({ state: 'fyi', ask: 'All three are done.', recap: true }).recap).toBe(true)
+    expect(read({ state: 'done', ask: 'The visa is approved.', recap: false }).recap).toBe(false)
+    expect(read({ state: 'needs_you', ask: 'Pick one.', recap: true })).not.toHaveProperty('recap')
+    expect(read({ state: 'done', ask: 'Done.', recap: 'yes' })).not.toHaveProperty('recap')
+    expect(projectRunNote({ name: 'Trip', coordinator: true })).toContain('"recap":true')
+    expect(projectRunNote({ name: 'Trip', note: 'x' })).not.toContain('recap')
+  })
+  it('catch me up leaves a thread the project opened in Inbox, as the shell does, until his own words are in it', () => {
+    const turns = { answered: true, reply: 'Three hotels.', status: { state: 'done', ask: 'Three hotels.' }, at: 2 }
+    expect(smartPlace({ turns })).toBe('sent')
+    expect(smartPlace({ turns, started: true })).toBe('inbox')
+    expect(smartPlace({ turns: { ...turns, reply: '[SILENT]' }, started: true })).toBe('sent')
+    expect(smartPlace({ last: { state: 'done', text: 'thanks', rules_matched: [] } as any, turns, started: true })).toBe('sent')
   })
 })
 

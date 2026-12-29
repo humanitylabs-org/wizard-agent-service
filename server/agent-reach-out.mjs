@@ -11,6 +11,8 @@ import { randomUUID } from 'node:crypto'
 export const START_THREAD_TOOL = 'wizard_start_thread'
 export const SCHEDULE_TOOL = 'wizard_schedule'
 export const START_GROUP = 'agent-start-thread'
+// The ids of the threads agents open.
+export const OPENED_THREAD = 'wizard_agent_'
 export const SCHEDULE_GROUP = 'agent-schedule'
 const SESSION = /^[A-Za-z0-9._:-]{1,160}$/u
 const DEDUPE_MS = 10 * 60_000
@@ -88,9 +90,10 @@ export function localTime(isoString, timeZone) {
  */
 // `projectOf(agent, sessionId)`: the project channel a thread is filed in while the Projects switch is on ('' otherwise;
 // wizard-ux issue 3201): a thread opened from it joins that project.
+// `runOf(agent, sessionId)`: the run now going in a thread ('' for none), kept with a thread it opens (issue 3349).
 // `mainProjects()`: the Projects switch is on, so the main agent gets wizard_start_thread too, only to open a thread from
 // one of its project threads (a project's coordinator starts the project's threads); its other tools stay its plugin.
-export function agentReachOutTools({ scheduler, running = () => false, mainAgent = 'hermes', ownsThread = () => false, timezone = () => 'UTC', now = Date.now, settleMs = 15_000, projectOf = () => '', mainProjects = () => false }) {
+export function agentReachOutTools({ scheduler, running = () => false, mainAgent = 'hermes', ownsThread = () => false, timezone = () => 'UTC', now = Date.now, settleMs = 15_000, projectOf = () => '', runOf = () => '', mainProjects = () => false }) {
   const project = (job) => {
     const p = scheduler.project(job)
     return { id: p.id, name: p.name, kind: p.agentMessage ? 'message' : p.kind, when: p.when, ...(p.window ? { window: p.window } : {}),
@@ -112,13 +115,15 @@ export function agentReachOutTools({ scheduler, running = () => false, mainAgent
     const prior = scheduler.list().find((job) => job.group === START_GROUP && job.agent === agent && job.threadTitle === title
       && job.prompt === prompt && at - Date.parse(job.createdAt) < DEDUPE_MS)
     if (prior) return ok({ opened: true, already: true, session_id: prior.thread, title, link: link(prior.thread) })
-    const thread = `wizard_agent_${randomUUID()}`
+    const thread = `${OPENED_THREAD}${randomUUID()}`
     // Paused one-shot plus Run now: one manual occurrence, outside the background-work trickle, never repeated.
     // Projects (wizard-ux issue 3201): a thread opened from a project's thread is filed in that project.
     let channel = ''
     if (from && scheduler.channels) { try { channel = String(await projectOf(agent, from) || '') } catch { channel = '' } }
+    let run = ''
+    if (channel) { try { run = String(runOf(agent, from) || '') } catch { run = '' } }
     const job = scheduler.create({ name: title, kind: 'run', agent, when: { once: new Date(at).toISOString() }, enabled: false, prompt, ...(channel ? { channel } : {}) },
-      { thread, threadTitle: title, group: START_GROUP, agentMessage: 'open' })
+      { thread, threadTitle: title, group: START_GROUP, agentMessage: 'open', ...(run ? { openedBy: { thread: from, run } } : {}) })
     const occurrence = scheduler.runNow(job.id)
     let state = 'opening'
     try {
@@ -159,7 +164,7 @@ export function agentReachOutTools({ scheduler, running = () => false, mainAgent
     const name = clean(args.name, 80) || title || clean(text, 60)
     const input = { name, kind: kind === 'message' ? 'run' : kind, agent, when, prompt: text, ...(sessionId ? { thread: sessionId } : {}) }
     const placement = { group: SCHEDULE_GROUP, ...(kind === 'message' ? { agentMessage: 'scheduled' } : {}),
-      ...(title ? { thread: `wizard_agent_${randomUUID()}`, threadTitle: title } : {}) }
+      ...(title ? { thread: `${OPENED_THREAD}${randomUUID()}`, threadTitle: title } : {}) }
     const job = scheduler.create(input, placement)
     return ok({ ...project(job), timezone: tz })
   }

@@ -67,7 +67,7 @@ import { createSpaceFiling } from './thread-spaces.mjs'
 import { createAutoTagger, readRecentChats } from './auto-tags.mjs'
 import { createChannelsSwitch, channelOn, channelPart } from './channels-switch.mjs'
 import { APP_CHECKS_PATH, APP_CHECKS_SWITCH, AppChecks, throughOwnerDoor } from './app-checks.mjs'
-import { PROJECTS_SWITCH, projectNoteFor, projectChannelFor, mainOwnsThread } from './project-notes.mjs'
+import { PROJECTS_SWITCH, isProjectRecap, projectNoteFor, projectChannelFor, mainOwnsThread } from './project-notes.mjs'
 import { replyButtonsNote, tapFreeWords } from './reply-buttons.mjs'
 import { createReplyActions, replyActionsNote } from './reply-actions.mjs'
 import { quickLinksNote } from './quick-links.mjs'
@@ -130,7 +130,7 @@ import { createRestartGate, restartRequestRefusal } from './restart-gate.mjs'
 import { createRestartNotice } from './restart-notice.mjs'
 import { onboardingTools } from './onboarding.mjs'
 import { followUpThreadNote, followUpTool } from './follow-ups.mjs'
-import { agentReachOutTools, reachOutNote } from './agent-reach-out.mjs'
+import { agentReachOutTools, OPENED_THREAD, reachOutNote } from './agent-reach-out.mjs'
 import { ownerRunReturns } from './owner-run-return.mjs'
 import { RETURN_RUN_PREFIX, Scheduler, handleSchedulesApi, importAgentHistorySchedules, isSilentResult, isScheduleInput, projectFollowUps, projectFollowUpsPayload, scheduledRunEvents, scheduledThreadOf } from './scheduler.mjs'
 import { createAgentSocketGateway } from './agent-sockets.mjs'
@@ -3882,6 +3882,18 @@ function buildWizardServer(options, lifetime) {
     if (!sessionId || !projectsOn()) return ''
     try { return projectNoteFor(channelStoreNow(), agent || MAIN_AGENT_ID, sessionId) } catch { return '' }
   }
+  // A main-agent chat a project opened itself: Inbox shows it from its first reply (wizard-ux core/chats-projects.js).
+  const projectStarted = id => id.startsWith(OPENED_THREAD) && !!projectChannelOf(MAIN_AGENT_ID, id)
+  // Is this listed chat a project's coordinator whose newest reply only recaps threads it opened (wizard-ux issue 3349)?
+  // The run that opened them is known (agent-reach-out.mjs); a later recap carries the agent's own mark.
+  const projectRecap = (agent, item) => {
+    try {
+      const opened = scheduler?.threadOpeners().get(item.id)?.has(item.wizard_last_run_id) === true
+      if (!isProjectRecap(item.wizard_attention, opened)) return false
+      const project = projectChannelOf(agent, item.id)
+      return !!project && channelStoreNow().peek(project).coordinator === item.id
+    } catch { return false }
+  }
   // The carry-over run note for a run in a Daily thread: yesterday's thread and its still-open tracker items.
   const dailyNote = (agent, sessionId) => {
     if (!sessionId || !channelDailyOn()) return ''
@@ -4288,6 +4300,7 @@ function buildWizardServer(options, lifetime) {
   } : null
   if (agentCtx) agentCtx.mainHasSession = (sessionId) => agentCtx.sessionExists(MAIN_AGENT_ID, sessionId)
   if (agentCtx) agentCtx.askMax = askMaxNow
+  if (agentCtx) agentCtx.projectRecap = projectRecap
   // Read on every use: the Channels switch can change while the service runs (wizard-ux issue 1358).
   if (agentCtx) Object.defineProperties(agentCtx, {
     channelStore: { get: () => channelStoreNow(), enumerable: true, configurable: true },
@@ -5497,7 +5510,7 @@ function buildWizardServer(options, lifetime) {
         archived: row?.archived === true, hidden: row?.hidden === true, snoozed: snoozedAt > 0 && !(sentAt > snoozedAt),
         working: last?.state === 'routing' || last?.state === 'running' || running(id),
         // Smart inbox: what the shell's Inbox rule reads (his newest send, and whether it is a delivery he set up).
-        ...(smart ? { smart, last, delivery: row?.source === 'cron' || /^cron_/u.test(id) || row?.pinned === true, ...(answers ? { answers: true } : {}) } : {}) })
+        ...(smart ? { smart, last, delivery: row?.source === 'cron' || /^cron_/u.test(id) || row?.pinned === true, ...(answers ? { answers: true } : {}), ...(projectStarted(id) ? { started: true } : {}) } : {}) })
     }
     for (const [id, { at, newest }] of fromSent) thread(id, at, sentView(newest), String(newest.text || '').split('\n').find(line => line.trim())?.trim() || '')
     // Smart inbox: Sent also holds every other thread Inbox doesn't (a watch, a schedule, one older than the log).
@@ -8106,6 +8119,7 @@ function buildWizardServer(options, lifetime) {
     timezone: () => options.schedulerTimezone || readSettings(settingsPath).settings.clock?.timezone || 'Asia/Bangkok',
     now: options.schedulerNow ?? Date.now,
     projectOf: (agentId, sessionId) => projectChannelOf(agentId === GATEWAY_MAIN_AGENT ? MAIN_AGENT_ID : agentId, sessionId), mainProjects: () => projectsOn(),
+    runOf: (agentId, sessionId) => agentId === GATEWAY_MAIN_AGENT ? sessionTurnsOf(runQueue, sessionId).find(turn => turn.terminalAt == null)?.publicRunId : agents?.latestThreadRun(agentId, sessionId)?.run_id,
     // (the main agent, Projects only: a thread no routed agent holds is main's own; once the owner talks in it, it is
     // pinned to main itself, which still counts as main's)
     ownsThread: (agentId, sessionId) => agentId === GATEWAY_MAIN_AGENT ? mainOwnsThread(agents?.pinnedAgents(sessionId), GATEWAY_MAIN_AGENT) : Boolean(agents?.pinnedAgents(sessionId)?.includes(agentId)) }) : null
@@ -11471,7 +11485,7 @@ function buildWizardServer(options, lifetime) {
         const forbidden = [hermesKey, inboxToken, ...privatePaths].filter(Boolean).map((value) => Buffer.from(value))
         if (forbidden.some((value) => result.includes(value))) { sendJson(response, 502, { error: 'unsafe_upstream_response' }); return }
         if (upstream.ok && request.method === 'GET' && upstreamPath === '/api/sessions' && url.searchParams.get('view') === 'list') {
-          result = Buffer.from(JSON.stringify(listPayload(JSON.parse(result.toString('utf8')), url.searchParams.get('q'), channelStore && !operator ? channelStore : null, { firstPosts: channelFirstPosts && !operator, tags: !operator && !!channelStore && channelTagsOn() })))
+          result = Buffer.from(JSON.stringify(listPayload(JSON.parse(result.toString('utf8')), url.searchParams.get('q'), channelStore && !operator ? channelStore : null, { firstPosts: channelFirstPosts && !operator, tags: !operator && !!channelStore && channelTagsOn(), recap: operator ? null : projectRecap })))
         }
         // A deleted thread leaves its channel (issue 440).
         // Also while Channels are off: a store opened earlier keeps no membership for a deleted thread.
