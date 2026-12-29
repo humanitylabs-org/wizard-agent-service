@@ -575,7 +575,7 @@ export const serverChecks = {
     assert.notEqual((await call('wizard_start_thread', { title: 'Synthetic project · More', instructions: 'Work on another part.', from_session_id: id('coord') })).isError, true)
     assert.equal(live().length, before + 1, `${s.kind}: his follow-up waits`)
     Object.assign(live()[before], { status: 'completed', updated_at: Date.now() / 1000, output: `Synthetic opened\n${line({ state: 'done', ask: 'Opened one more.' })}` })
-    for (let n = 0; n < 100 && live().length < before + 2; n++) { await s.request('/api/sessions?view=list'); await new Promise(r => setTimeout(r, 50)) }
+    for (let n = 0; n < 100 && live().length < before + 2; n++) { const row = (await (await s.request('/api/sessions?view=list')).json()).data.find(x => x.id === id('coord')); if (row?.runId) await s.request(`/v1/runs/${row.runId}`); await new Promise(r => setTimeout(r, 50)) }
     assert.equal(live().length, before + 2, `${s.kind}: the follow-up runs next`)
     assert.equal(await answer({ state: 'done', ask: 'The follow-up answer.' }), false, `${s.kind}: the answer to a waiting message is no recap`)
     assert.equal(await next({ state: 'fyi', ask: 'The part is done.', recap: true }), true, `${s.kind}: a later recap, marked`)
