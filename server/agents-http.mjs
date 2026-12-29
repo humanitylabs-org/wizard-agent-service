@@ -266,6 +266,8 @@ export async function projectProfileSessions(ctx, agent, rows, headers, secrets)
         if (demoted !== shown) result[index] = { ...result[index], wizard_attention: demoted }
         // Mark done (wizard-ux issue 2166): the owner's done asks leave this agent's row the same way as main's.
         if (ctx.ownerDone) result[index] = ctx.ownerDone(agent.id, result[index], assistantAt)
+        // A project chat's reply that only recaps the threads it opened (wizard-ux issue 3349), as on main's list.
+        if (ctx.projectRecap?.(agent.id, result[index])) result[index] = { ...result[index], wizard_recap: true }
       } catch { /* Keep this row visible if its own gateway is temporarily unavailable. */ }
     }
   }))
@@ -1137,7 +1139,7 @@ export async function proxyToAgent(ctx, { agent, method, upstreamPath, searchPar
         const listed=JSON.parse(result.toString('utf8'))
         if (ctx.channelFirstPosts) await routedFirstPosts(ctx, agent, listed, secrets, headers)
         else if (ctx.channelStore) await archivedFirstRequests(ctx, agent, listed, secrets)
-        result=Buffer.from(JSON.stringify(listPayload(listed, searchParams.get('q'), ctx.channelStore || null, { firstPosts: ctx.channelFirstPosts === true, tags: !!ctx.channelStore && ctx.channelTags === true, recap: ctx.projectRecap })))
+        result=Buffer.from(JSON.stringify(listPayload(listed, searchParams.get('q'), ctx.channelStore || null, { firstPosts: ctx.channelFirstPosts === true, tags: !!ctx.channelStore && ctx.channelTags === true })))
       }
     } else if (/^\/api\/sessions(?:\/[^/]+)?$/u.test(upstreamPath)) result = decorateThreadAgent(result, info)
     if (method === 'POST' && upstreamPath === '/v1/runs') result = Buffer.from(JSON.stringify({ ...JSON.parse(result.toString('utf8')), agent_id: agent.id }))

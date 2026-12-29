@@ -560,6 +560,8 @@ export const serverChecks = {
       let row = null
       for (let n = 0; n < 60 && row?.attention?.ask !== status.ask; n++) { row = (await (await s.request('/api/sessions?view=list')).json()).data.find(x => x.id === id('coord')); await new Promise(r => setTimeout(r, 25)) }
       assert.equal(row?.attention?.ask, status.ask, `${s.kind}: the reply is listed`)
+      const plain = (await (await s.request('/api/sessions')).json()).data.find(x => x.id === id('coord'))
+      assert.equal(plain.wizard_recap === true, row.recap === true, `${s.kind}: the older list says the same`)
       return row.recap === true
     }
     assert.equal(await answer({ state: 'done', ask: 'Opened one thread.' }), true, `${s.kind}: the run that opened it recaps`)

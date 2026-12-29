@@ -141,6 +141,8 @@ const ALIASES = { started: 'running', accepted: 'queued', pending: 'queued', wai
       attention: attentionOf(item.wizard_attention),
       // wizard-ux issue 1808: the newest answer was to the owner's reply that asked for none, and it needs nothing.
       ...(item.wizard_quiet_reply === true ? { quietReply: true } : {}),
+      // wizard-ux issue 3349: a project chat's newest reply only recaps the threads it opened.
+      ...(item.wizard_recap === true ? { recap: true } : {}),
       // Issue 1000: the shell's Chat view thread (switch wizard/chat-tab): in no list, no Inbox, no badges.
       ...(item.wizard_chat === true ? { chat: true } : {}),
       // A durable quiet one-shot checker bound to this thread. The prompt never reaches the list.
@@ -166,8 +168,7 @@ export const FIRST_REQUEST_MAX = 400;
 // Channel posts (issue 446, WIZARD_CHANNEL_FIRST_POSTS=1): with `firstPosts`, firstRequest and firstAttachments come
 // only from the Service's read of the whole first owner message (`wizard_first_post`: { text, attachments }, or null
 // for a thread the agent started). Hermes' 60-character preview is never used for them; an unread row has neither.
-// Projects (wizard-ux issue 3349): `recap(agent, item)` says a project chat's newest reply only recaps threads it opened.
-/** @param {any} item @param {string} [q] @param {any} [channels] @param {{ firstPosts?: boolean, tags?: boolean, recap?: ((agent: string, item: any) => boolean) | null } | null} [opts] */
+/** @param {any} item @param {string} [q] @param {any} [channels] @param {{ firstPosts?: boolean, tags?: boolean } | null} [opts] */
 export function listRow(item, q = '', channels = null, opts = null) {
   const s = normalizeFull(item);
   if (!s) return null;
@@ -184,8 +185,7 @@ export function listRow(item, q = '', channels = null, opts = null) {
     const firstRequest = clean(text(Object.hasOwn(item, 'wizard_first_request') ? item.wizard_first_request : item.preview)).slice(0, FIRST_REQUEST_MAX);
     // Tags (issue 608, on wherever the store is): every channel the chat carries, primary (= `channel`) first.
     const tags = opts?.tags && channels.tagsOf ? channels.tagsOf(s.agent || s.agent_id || 'hermes', s.id) : null;
-    channelFields = { ...(channel ? { channel } : {}), ...(tags ? { tags } : {}), ...(firstRequest && !opts?.firstPosts ? { firstRequest } : {}),
-      ...(opts?.recap?.(s.agent || s.agent_id || 'hermes', item) ? { recap: true } : {}) };
+    channelFields = { ...(channel ? { channel } : {}), ...(tags ? { tags } : {}), ...(firstRequest && !opts?.firstPosts ? { firstRequest } : {}) };
   }
   const post = opts?.firstPosts ? item.wizard_first_post : null;
   if (post && typeof post === 'object' && typeof post.text === 'string' && Array.isArray(post.attachments)) {
@@ -197,7 +197,7 @@ export function listRow(item, q = '', channels = null, opts = null) {
     ...(body ? { searchSnippet: (at ? '…' : '') + body.slice(at, at+140) } : {}) };
 
 }
-/** @param {any} payload @param {string | null} [q] @param {any} [channels] @param {{ firstPosts?: boolean, tags?: boolean, recap?: ((agent: string, item: any) => boolean) | null } | null} [opts] */
+/** @param {any} payload @param {string | null} [q] @param {any} [channels] @param {{ firstPosts?: boolean, tags?: boolean } | null} [opts] */
 export function listPayload(payload, q = '', channels = null, opts = null) {
   if (payload.mode === 'body' || payload.mode === 'titles' || payload.fields === 'slim') { const {window_projected,...visible}=payload; return { ...visible, view:'list', list_version:1 }; }
   for (const key of ['data', 'sessions', 'items']) if (Array.isArray(payload[key])) payload[key] = payload[key].map(row => listRow(row, q, channels, opts)).filter(Boolean);

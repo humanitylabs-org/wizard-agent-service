@@ -7024,6 +7024,7 @@ function buildWizardServer(options, lifetime) {
         ...(attention ? { wizard_attention: attention } : {}),
         ...(renames.length ? { wizard_title_renames: renames } : {}),
         ...(sentQuietReply(session, attention || session.wizard_attention) ? { wizard_quiet_reply: true } : {}),
+        ...(projectRecap(MAIN_AGENT_ID, session) ? { wizard_recap: true } : {}),
       }
     })
   }
@@ -11485,7 +11486,7 @@ function buildWizardServer(options, lifetime) {
         const forbidden = [hermesKey, inboxToken, ...privatePaths].filter(Boolean).map((value) => Buffer.from(value))
         if (forbidden.some((value) => result.includes(value))) { sendJson(response, 502, { error: 'unsafe_upstream_response' }); return }
         if (upstream.ok && request.method === 'GET' && upstreamPath === '/api/sessions' && url.searchParams.get('view') === 'list') {
-          result = Buffer.from(JSON.stringify(listPayload(JSON.parse(result.toString('utf8')), url.searchParams.get('q'), channelStore && !operator ? channelStore : null, { firstPosts: channelFirstPosts && !operator, tags: !operator && !!channelStore && channelTagsOn(), recap: operator ? null : projectRecap })))
+          result = Buffer.from(JSON.stringify(listPayload(JSON.parse(result.toString('utf8')), url.searchParams.get('q'), channelStore && !operator ? channelStore : null, { firstPosts: channelFirstPosts && !operator, tags: !operator && !!channelStore && channelTagsOn() })))
         }
         // A deleted thread leaves its channel (issue 440).
         // Also while Channels are off: a store opened earlier keeps no membership for a deleted thread.
