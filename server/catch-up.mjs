@@ -194,8 +194,9 @@ const askedForAnswer = r => {
 }
 const reminderSet = r => r?.route === 'reminder' || r?.would_route === 'reminder' || REMIND.test(String(r?.text || ''))
 /** Smart inbox: 'inbox' or 'sent' for a finished, listed thread. `last` is his newest Sent row (sent log view) or null,
- *  `turns` the thread's lastTurns, `delivery` a scheduled run or a pinned thread. Pure. */
-export function smartPlace({ last = null, turns = null, delivery = false, answers = false } = {}) {
+ *  `turns` the thread's lastTurns, `delivery` a scheduled run or a pinned thread, `started` a thread his project opened
+ *  (wizard-ux issue 3349). Pure. */
+export function smartPlace({ last = null, turns = null, delivery = false, answers = false, started = false } = {}) {
   if (last?.state === 'failed') return 'inbox'
   // Issue 962 (Answers in Inbox, wizard/answers-in-inbox): a readable reply the agent marked as the answer to his own
   // question is Inbox (wizard-ux smartPlace, same switch).
@@ -203,7 +204,7 @@ export function smartPlace({ last = null, turns = null, delivery = false, answer
   if (last && ['done', 'needs_you'].includes(last.state) && !noAnswer(last) && askedForAnswer(last)) return 'inbox'
   const readable = !SILENT.test(turns?.reply || '') && (!turns?.status || ['done', 'fyi'].includes(turns.status.state))
   if (!readable) return 'sent'
-  if (!last) return delivery ? 'inbox' : 'sent'
+  if (!last) return delivery || started ? 'inbox' : 'sent'
   if (last.state !== 'done' && last.state !== 'needs_you') return 'sent'
   const after = (seconds(turns?.at) - seconds(last.at)) * 1000
   if ((reminderSet(last) || delivery) && after > FIRED_AFTER_MS) return 'inbox'
@@ -211,7 +212,7 @@ export function smartPlace({ last = null, turns = null, delivery = false, answer
   return 'inbox'
 }
 // Issue 710: on the Sent line only when the Sent tab shows it (Smart inbox on: not in Inbox).
-const inSentTab = (row, listed, turns) => !(row?.smart && listed && smartPlace({ last: row.last || null, turns, delivery: Boolean(row.delivery), answers: row.answers === true }) === 'inbox')
+const inSentTab = (row, listed, turns) => !(row?.smart && listed && smartPlace({ last: row.last || null, turns, delivery: Boolean(row.delivery), answers: row.answers === true, started: row.started === true }) === 'inbox')
 
 function emptyState() { return { schema: 1, last: null, history: [], shown_records: {}, deferred: { chats: {}, items: [] }, cleared: {} } }
 

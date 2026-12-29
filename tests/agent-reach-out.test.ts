@@ -71,7 +71,7 @@ describe('wizard_start_thread', () => {
     const s = scheduler(async (o: any) => { delivered.push(o); return { run_id: `run-${delivered.length}` } })
     s.channelsOn = () => true
     const asked: any[] = []
-    const t = tools(s, { projectOf: (agent: string, sid: string) => { asked.push([agent, sid]); return sid === 'wizard_phil' ? 'trip' : '' } })
+    const t = tools(s, { projectOf: (agent: string, sid: string) => { asked.push([agent, sid]); return sid === 'wizard_phil' ? 'trip' : '' }, runOf: () => 'run_now' })
     const opened = value(await t.call(START_THREAD_TOOL, { title: 'Trip · Trains', instructions: 'Compare the night trains.', from_session_id: 'wizard_phil' }, 'philosopher'))
     expect(opened.opened).toBe(true)
     expect(asked).toEqual([['philosopher', 'wizard_phil']])
@@ -79,6 +79,8 @@ describe('wizard_start_thread', () => {
     const plain = value(await t.call(START_THREAD_TOOL, { title: 'Other · Thing', instructions: 'Say hi.' }, 'philosopher'))
     expect(delivered[1].thread).toBe(plain.session_id)
     expect(delivered[1].channel).toBeUndefined()
+    // (wizard-ux issue 3349) the run that opened a project's thread is kept with it, for the recap of it
+    expect([...s.threadOpeners()].map(([thread, runs]: any) => [thread, [...runs]])).toEqual([['wizard_phil', ['run_now']]])
   })
 
   it('opens one pinned thread for the calling agent, runs its opening turn now, and dedupes a retried call', async () => {

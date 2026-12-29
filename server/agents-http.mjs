@@ -266,6 +266,8 @@ export async function projectProfileSessions(ctx, agent, rows, headers, secrets)
         if (demoted !== shown) result[index] = { ...result[index], wizard_attention: demoted }
         // Mark done (wizard-ux issue 2166): the owner's done asks leave this agent's row the same way as main's.
         if (ctx.ownerDone) result[index] = ctx.ownerDone(agent.id, result[index], assistantAt)
+        // A project chat's reply that only recaps the threads it opened (wizard-ux issue 3349), as on main's list.
+        if (ctx.projectRecap?.(agent.id, result[index])) result[index] = { ...result[index], wizard_recap: true }
       } catch { /* Keep this row visible if its own gateway is temporarily unavailable. */ }
     }
   }))

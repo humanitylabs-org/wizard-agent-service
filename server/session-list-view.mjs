@@ -141,6 +141,8 @@ const ALIASES = { started: 'running', accepted: 'queued', pending: 'queued', wai
       attention: attentionOf(item.wizard_attention),
       // wizard-ux issue 1808: the newest answer was to the owner's reply that asked for none, and it needs nothing.
       ...(item.wizard_quiet_reply === true ? { quietReply: true } : {}),
+      // wizard-ux issue 3349: a project chat's newest reply only recaps the threads it opened.
+      ...(item.wizard_recap === true ? { recap: true } : {}),
       // Issue 1000: the shell's Chat view thread (switch wizard/chat-tab): in no list, no Inbox, no badges.
       ...(item.wizard_chat === true ? { chat: true } : {}),
       // A durable quiet one-shot checker bound to this thread. The prompt never reaches the list.

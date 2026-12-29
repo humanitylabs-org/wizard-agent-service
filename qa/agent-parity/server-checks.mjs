@@ -550,6 +550,36 @@ export const serverChecks = {
     let member = null
     for (let n = 0; n < 40 && !member?.channel; n++) { member = await (await s.raw(`/wizard/v1/channels/membership?sessionId=${encodeURIComponent(child)}&agent=${encodeURIComponent(s.id)}`)).json().catch(() => null); if (!member?.channel) await new Promise(r => setTimeout(r, 50)) }
     assert.equal(member?.channel, made.id, `${s.kind}: the new thread joins the project ${JSON.stringify(member)}`)
+    // wizard-ux issue 3349: the reply of the run that opened a thread is a recap (kept out of Inbox by the shell); a later
+    // reply is one only when the agent says so, and never when it asks for something.
+    const line = v => `[WIZARD_STATUS_V1]${JSON.stringify(v)}[/WIZARD_STATUS_V1]`
+    const answer = async status => {
+      const run = [...s.runs.values()].filter(r => r.session_id === id('coord')).at(-1), output = `Synthetic reply ${status.ask}\n${line(status)}`
+      Object.assign(run, { status: 'completed', updated_at: Date.now() / 1000, output })
+      s.sessions.get(id('coord')).messages.push({ role: 'assistant', content: output, timestamp: Date.now() / 1000 + 1 })
+      let row = null
+      for (let n = 0; n < 200 && (row?.attention?.ask !== status.ask || ACTIVE.has(row.status)); n++) { row = (await (await s.request('/api/sessions?view=list')).json()).data.find(x => x.id === id('coord')); if (row.runId) await s.request(`/v1/runs/${row.runId}`); await new Promise(r => setTimeout(r, 25)) }
+      assert.ok(!ACTIVE.has(row?.status), `${s.kind}: the run is over`)
+      assert.equal(row?.attention?.ask, status.ask, `${s.kind}: the reply is listed`)
+      const plain = (await (await s.request('/api/sessions')).json()).data.find(x => x.id === id('coord'))
+      assert.equal(plain.wizard_recap === true, row.recap === true, `${s.kind}: the older list says the same`)
+      return row.recap === true
+    }
+    assert.equal(await answer({ state: 'done', ask: 'Opened one thread.' }), true, `${s.kind}: the run that opened it recaps`)
+    const next = async status => { await admit(s, { session_id: id('coord'), input: `Synthetic ${status.ask}` }); return answer(status) }
+    assert.equal(await next({ state: 'done', ask: 'A separate result.' }), false, `${s.kind}: a separate result is no recap`)
+    // Another message of his waits while the coordinator opens a thread: only the run that opened it recaps, not that answer.
+    const live = () => [...s.runs.values()].filter(r => r.session_id === id('coord')), before = live().length
+    await admit(s, { session_id: id('coord'), input: 'Synthetic: open one more' })
+    await admit(s, { session_id: id('coord'), input: 'Synthetic follow-up' })
+    assert.notEqual((await call('wizard_start_thread', { title: 'Synthetic project · More', instructions: 'Work on another part.', from_session_id: id('coord') })).isError, true)
+    assert.equal(live().length, before + 1, `${s.kind}: his follow-up waits`)
+    Object.assign(live()[before], { status: 'completed', updated_at: Date.now() / 1000, output: `Synthetic opened\n${line({ state: 'done', ask: 'Opened one more.' })}` })
+    for (let n = 0; n < 100 && live().length < before + 2; n++) { const row = (await (await s.request('/api/sessions?view=list')).json()).data.find(x => x.id === id('coord')); if (row?.runId) await s.request(`/v1/runs/${row.runId}`); await new Promise(r => setTimeout(r, 50)) }
+    assert.equal(live().length, before + 2, `${s.kind}: the follow-up runs next`)
+    assert.equal(await answer({ state: 'done', ask: 'The follow-up answer.' }), false, `${s.kind}: the answer to a waiting message is no recap`)
+    assert.equal(await next({ state: 'fyi', ask: 'The part is done.', recap: true }), true, `${s.kind}: a later recap, marked`)
+    assert.equal(await next({ state: 'needs_you', ask: 'Pick one.', recap: true }), false, `${s.kind}: a decision never is`)
   },
   'chats-daily-channel': async s => {
     const json = (method, body) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })

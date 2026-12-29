@@ -448,6 +448,18 @@ export class Scheduler {
       return threads
     })
   }
+  // Which runs opened chats from a thread (wizard-ux issue 3349): Map thread -> Set of run ids. Kept like createdThreads.
+  threadOpeners() {
+    return this.memoized('thread-openers', () => {
+      const openers = new Map()
+      for (const { openedBy } of this.jobs()) {
+        if (!openedBy) continue
+        if (!openers.has(openedBy.thread)) openers.set(openedBy.thread, new Set())
+        openers.get(openedBy.thread).add(openedBy.run)
+      }
+      return openers
+    })
+  }
   get(jobId) {
     const row = this.db.prepare('SELECT data FROM schedules WHERE id=?').get(jobId)
     if (!row) throw fail('schedule not found', 404)
@@ -697,6 +709,10 @@ export class Scheduler {
     if (placement?.agentMessage) {
       if (!AGENT_MESSAGES.includes(placement.agentMessage) || job.kind !== 'run') throw fail('invalid agent message')
       job.agentMessage = placement.agentMessage
+    }
+    if (placement?.openedBy) {
+      if (!id(placement.openedBy.thread) || !id(placement.openedBy.run)) throw fail('invalid opener')
+      job.openedBy = { thread: placement.openedBy.thread, run: placement.openedBy.run }
     }
     return this.save(job)
   }
