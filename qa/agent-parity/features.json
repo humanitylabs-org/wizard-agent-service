@@ -2742,7 +2742,7 @@
     },
     {
       "id": "offline-start",
-      "description": "After one online visit the shell opens offline from its scoped worker copy; main threads and standard-privacy routed threads show this device's saved copy, labelled (wizard-ux issue 3185); a private agent's thread is never stored; no /wizard/* response is cached",
+      "description": "After one online visit the shell opens offline from its scoped worker copy; main threads and standard-privacy routed threads show this device's saved copy, labelled (wizard-ux issue 3185), and their rows are still listed after a relaunch while the box can't be reached (wizard-ux issue 3360); a private agent's thread or row is never stored; no /wizard/* response is cached",
       "layer": "ux",
       "how_to_test": "Run QA_GROUP=offline QA_KINDS=main,host-profile,container,restricted QA_UX_ROOT=<ux> QA_OUT=<fresh-output> QA_EXTERNAL_ROOT=<worker-root> node qa/agent-parity/browser.mjs (Linux also needs QA_CHROMIUM=<chrome> QA_PLAYWRIGHT=<playwright>). Per kind, with service workers allowed: open the thread online, wait for the scoped worker to hold the shell (wos-shell-v1 has the page, live.js and chats.js), assert no cache entry under /wizard/ (APIs, attachments, files), then reload with the browser offline. The shell boots from the worker copy. Main: the thread paints this device's saved copy with its Saved copy label. Every kind (main, host-profile, container, restricted; all standard-privacy here): the thread is written to the wos-thread-cache store naming its own agent and shows its labelled saved copy offline (wizard-ux issue 3185; a private agent's thread is never stored: wizard-ux tests/offline-saved-first.test.mjs and tests/qa-agent-thread-slow.cjs). Back online the shell reconnects. Release replacement (one release at a time) is kind-independent and covered by wizard-ux/tests/shell-offline-sw.test.mjs.",
       "source_refs": [
@@ -2754,7 +2754,8 @@
       ],
       "reference_tests": [
         "qa/agent-parity/browser.mjs",
-        "wizard-ux/tests/shell-offline-sw.test.mjs"
+        "wizard-ux/tests/shell-offline-sw.test.mjs",
+        "wizard-ux/tests/agent-saved-copy-offline.test.mjs"
       ],
       "fixture": null,
       "policy_exemptions": []
