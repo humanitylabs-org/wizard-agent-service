@@ -3887,6 +3887,7 @@ function buildWizardServer(options, lifetime) {
   // Is this listed chat a project's coordinator whose newest reply only recaps threads it opened (wizard-ux issue 3349)?
   // The run that opened them is known (agent-reach-out.mjs); a later recap carries the agent's own mark.
   const projectRecap = (agent, item) => {
+    if (ACTIVE_RUN_STATUSES.has(item.status) || ['waiting_for_approval', 'failed', 'interrupted'].includes(item.status)) return false // no finished reply
     try {
       const opened = scheduler?.threadOpeners().get(item.id)?.has(item.wizard_last_run_id) === true
       if (!isProjectRecap(item.wizard_attention, opened)) return false
@@ -5503,6 +5504,7 @@ function buildWizardServer(options, lifetime) {
     }
     const out = []
     const smart = smartInboxOn(), answers = smart && answersInboxOn()
+    // (a project's own chat is never offered to clear: its recap, which the shell keeps in Sent, counts as Inbox here)
     const thread = (id, sentAt, last, fallbackTitle) => {
       const row = listed.get(id)
       const snoozedAt = threadDispositionStore.deferredAt('direct', id)
@@ -8120,7 +8122,8 @@ function buildWizardServer(options, lifetime) {
     timezone: () => options.schedulerTimezone || readSettings(settingsPath).settings.clock?.timezone || 'Asia/Bangkok',
     now: options.schedulerNow ?? Date.now,
     projectOf: (agentId, sessionId) => projectChannelOf(agentId === GATEWAY_MAIN_AGENT ? MAIN_AGENT_ID : agentId, sessionId), mainProjects: () => projectsOn(),
-    runOf: (agentId, sessionId) => agentId === GATEWAY_MAIN_AGENT ? sessionTurnsOf(runQueue, sessionId).find(turn => turn.terminalAt == null)?.publicRunId : agents?.latestThreadRun(agentId, sessionId)?.run_id,
+    // (the oldest unfinished turn: a follow-up the owner sent meanwhile waits behind it)
+    runOf: (agentId, sessionId) => sessionTurnsOf(inboxQueue(agentId === GATEWAY_MAIN_AGENT ? MAIN_AGENT_ID : agentId), sessionId).find(turn => turn.terminalAt == null)?.publicRunId,
     // (the main agent, Projects only: a thread no routed agent holds is main's own; once the owner talks in it, it is
     // pinned to main itself, which still counts as main's)
     ownsThread: (agentId, sessionId) => agentId === GATEWAY_MAIN_AGENT ? mainOwnsThread(agents?.pinnedAgents(sessionId), GATEWAY_MAIN_AGENT) : Boolean(agents?.pinnedAgents(sessionId)?.includes(agentId)) }) : null

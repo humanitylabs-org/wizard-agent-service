@@ -567,6 +567,16 @@ export const serverChecks = {
     assert.equal(await answer({ state: 'done', ask: 'Opened one thread.' }), true, `${s.kind}: the run that opened it recaps`)
     const next = async status => { await admit(s, { session_id: id('coord'), input: `Synthetic ${status.ask}` }); return answer(status) }
     assert.equal(await next({ state: 'done', ask: 'A separate result.' }), false, `${s.kind}: a separate result is no recap`)
+    // Another message of his waits while the coordinator opens a thread: only the run that opened it recaps, not that answer.
+    const live = () => [...s.runs.values()].filter(r => r.session_id === id('coord')), before = live().length
+    await admit(s, { session_id: id('coord'), input: 'Synthetic: open one more' })
+    await admit(s, { session_id: id('coord'), input: 'Synthetic follow-up' })
+    assert.notEqual((await call('wizard_start_thread', { title: 'Synthetic project · More', instructions: 'Work on another part.', from_session_id: id('coord') })).isError, true)
+    assert.equal(live().length, before + 1, `${s.kind}: his follow-up waits`)
+    Object.assign(live()[before], { status: 'completed', updated_at: Date.now() / 1000, output: `Synthetic opened\n${line({ state: 'done', ask: 'Opened one more.' })}` })
+    for (let n = 0; n < 100 && live().length < before + 2; n++) { await s.request('/api/sessions?view=list'); await new Promise(r => setTimeout(r, 50)) }
+    assert.equal(live().length, before + 2, `${s.kind}: the follow-up runs next`)
+    assert.equal(await answer({ state: 'done', ask: 'The follow-up answer.' }), false, `${s.kind}: the answer to a waiting message is no recap`)
     assert.equal(await next({ state: 'fyi', ask: 'The part is done.', recap: true }), true, `${s.kind}: a later recap, marked`)
     assert.equal(await next({ state: 'needs_you', ask: 'Pick one.', recap: true }), false, `${s.kind}: a decision never is`)
   },
