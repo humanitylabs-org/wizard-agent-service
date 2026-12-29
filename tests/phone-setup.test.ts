@@ -489,6 +489,44 @@ describe('setup API (box-local listener)', () => {
     expect((await call(port, '/wizard/v1/setup')).body.items[0]).toEqual({ id: 'phone', title: 'Use Wizard on your phone', state: 'done' })
   })
 
+  // The App Manager on the host reads Tailscale and leaves the owner's phones in the Service's own home (issue 1055);
+  // which account they belong to is settled there (wizard-app-manager tests/test_tailnet_phones.py).
+  describe('host-managed box: the phones come from the App Manager', () => {
+    const iphone = { name: 'my-iphone', os: 'iOS', online: true, last_seen: null }
+    const pixel = { name: 'old-pixel', os: 'android', online: false, last_seen: '2026-12-20T09:00:00Z' }
+    async function hosted(file?: unknown, checkedAt = Date.now()) {
+      const dir = tempDir()
+      const appsJsonPath = join(dir, 'apps.json')
+      const settingsPath = join(dir, 'settings.json')
+      writeFileSync(appsJsonPath, JSON.stringify({ apps: [{ id: 'wizard-ux', provides: ['shell'], view: { url: `https://${DNS}:8796/wizard-os-home/` } }] }))
+      writeFileSync(settingsPath, JSON.stringify({ setup: { phone_seen_at: '2026-12-20T09:00:00Z' } }))
+      const give = (phones: unknown, at = checkedAt) => writeFileSync(join(dir, 'tailnet-phones.json'), JSON.stringify({ schema: 'wizard.tailnet-phones/1', checked_at: new Date(at).toISOString(), phones }))
+      if (typeof file === 'string') writeFileSync(join(dir, 'tailnet-phones.json'), file)
+      else if (file) give(file)
+      const { port } = await startLocal({ settingsPath, appsJsonPath, privateAccessSocket: join(dir, 'missing.sock') })
+      return { give, settingsPath, phone: async () => (await call(port, '/wizard/v1/setup/phone')).body }
+    }
+
+    it('lists them with system, online and last seen, and drops one that left the tailnet', async () => {
+      const box = await hosted([iphone, pixel, { name: 'laptop', os: 'macOS', online: true, last_seen: null }])
+      expect(await box.phone()).toMatchObject({ step: 'phone_seen', managed: 'host', phones: [iphone, pixel] })
+      box.give([])
+      expect(await box.phone()).toMatchObject({ step: 'phone_seen', managed: 'host', phones: [] })
+    })
+
+    it('lists them too when network.base_url names the address', async () => {
+      const box = await hosted([iphone])
+      updateSettings(box.settingsPath, (raw: any) => { raw.network = { base_url: ORIGIN } })
+      expect(await box.phone()).toMatchObject({ step: 'phone_seen', wizard_url: `${ORIGIN}/`, phones: [iphone] })
+    })
+
+    it('shows none, with the step unchanged, when there is no list or it is broken or old', async () => {
+      for (const [file, at] of [[undefined], ['not json'], ['null'], ['{"phones":[{"name":"x","os":"iOS"}]}'], [[iphone], Date.now() - 31 * 60_000]] as Array<[unknown, number?]>) {
+        expect(await (await hosted(file, at)).phone()).toMatchObject({ step: 'phone_seen', managed: 'host', phones: [], error: null })
+      }
+    })
+  })
+
   describe('alongside box: a phone visit through the shell address marks the phone seen (issue 146)', () => {
     // Built at runtime: no tailnet address literals in the repo.
     const phoneIp = [100, 101, 7, 9].join('.')
