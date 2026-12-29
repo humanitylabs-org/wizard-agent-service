@@ -14,8 +14,8 @@ an agent → one switch per app, agent app and connector) and `wam agents access
 
 ## What the gateway does with them
 
-- **App health.** While the owner has the Troubleshooter's `app-crash-alerts` switch on, `wizard_apps` also says which
-  apps keep crashing (`app-health.json`, written beside `apps.json` every minute). An app that is off for the agent is
+- **App health.** `wizard_apps` also says which apps keep crashing, from the `app-health.json` the Troubleshooter's
+  guardian writes beside `apps.json` every minute. An app that is off for the agent is
   named without its log line; a private one is not named at all.
 - **Tool list.** `tools/list`, `initialize` instructions, `wizard_apps` and the pointer skills hold only the apps on the
   agent's lists. A change through the API sends `notifications/tools/list_changed` on the agent's open streams.

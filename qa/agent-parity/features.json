@@ -179,7 +179,7 @@
     },
     {
       "id": "app-crash-health",
-      "description": "wizard-troubleshooter issue 78 (its switch app-crash-alerts, off by default): wizard_apps says which installed apps keep crashing, from the app-health.json the host guardian writes beside apps.json every minute. No file or one older than 10 minutes: the answer is unchanged. An app turned off for the agent is named without its log line; a private app it may not use is never named.",
+      "description": "wizard-troubleshooter issue 78 (on for everyone): wizard_apps says which installed apps keep crashing, from the app-health.json the host guardian writes beside apps.json every minute. No file or one older than 10 minutes: the answer is unchanged. An app turned off for the agent is named without its log line; a private app it may not use is never named.",
       "layer": "server",
       "fixture": "app-crash-health",
       "how_to_test": "Through each main, host-profile, container and restricted agent's own gateway credential and transport, call wizard_apps with no app-health.json, an hour-old one, a fresh one naming a granted, a turned-off and a private app, and a fresh empty one.",

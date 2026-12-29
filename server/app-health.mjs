@@ -1,7 +1,7 @@
-// Installed apps that keep restarting (wizard-troubleshooter issue 78, its switch app-crash-alerts). An agent on a
+// Installed apps that keep restarting (wizard-troubleshooter issue 78). An agent on a
 // standard box has no Docker access, so the Troubleshooter's guardian watches the app containers on the host and writes
-// app-health.json beside apps.json every minute while the owner has that switch on. Without a recent file nothing here
-// says anything, so with the switch off (or the guardian stopped) `wizard_apps` answers exactly as before.
+// app-health.json beside apps.json every minute. Without a recent file nothing here says anything, so with the guardian
+// stopped (or an older Troubleshooter) `wizard_apps` gives only its app list.
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
