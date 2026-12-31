@@ -44,6 +44,7 @@ const NIGHTLY_MS = 24 * 3600_000
 // Finished worker runs older than this are not checked (their records may have been pruned on purpose).
 export const CHECK_WINDOW_MS = 7 * 86400_000
 const MAX_RECORDS = 3000
+const MAX_PLACED = 500
 const ARCHIVE_KEEP_MS = 30 * 86400_000
 const MAX_RUN_SIGS = 20
 const MAX_SWEEPS = 10
@@ -147,6 +148,8 @@ export class AgentInboxStore {
         if (Array.isArray(parsed.status_never_done)) this.data.status_never_done = parsed.status_never_done
         // Attention votes (issue 746): the owner's Didn't need me / Should've notified me, newest first.
         if (Array.isArray(parsed.attention_votes)) this.data.attention_votes = parsed.attention_votes
+        // Chats the owner put in Inbox from Sent (wizard-ux issue 3383), newest first.
+        if (Array.isArray(parsed.placed)) this.data.placed = parsed.placed.filter(p => p && typeof p === 'object' && THREAD_ID.test(String(p.thread_id ?? '')))
       }
     } catch { /* an unreadable store starts empty; the original bytes stay on disk until the next write */ }
   }
@@ -305,6 +308,40 @@ export class AgentInboxStore {
     return Object.values(this.data.records).some(r => r.agent === (agent || 'hermes') && r.thread_id === thread && (r.sent_at || r.source === 'chats:send'))
   }
 
+  /** Background chats in the lists (wizard-ux issue 3383, switch `wizard/background-in-lists`): the hidden threads to
+   *  list again, [{ agent, thread }]. Only a thread the owner hid himself (sentByOwner) or one whose task still runs: a
+   *  task that finished hidden before the switch went on stays as it was, so nothing floods Inbox. */
+  hiddenToList(agent = 'hermes') {
+    const threads = new Set(Object.values(this.data.records).filter(r => r.agent === agent && r.thread_id && !r.listed_at && !r.owner_turn_at).map(r => r.thread_id))
+    return [...threads].filter(thread => this.mayHide(agent, thread) && !this.isListed(agent, thread)
+      && (this.sentByOwner(agent, thread) || Object.values(this.data.records).some(r => r.agent === agent && r.thread_id === thread && r.state === 'running')))
+  }
+
+  isListed(agent, thread) { return Object.values(this.data.records).some(r => r.agent === (agent || 'hermes') && r.thread_id === thread && r.listed_at) }
+
+  /** The thread lists again. Its records keep everything else (state, kind, time), so a sweep reads them as before. */
+  markListed(agent, thread) {
+    const t = this.now()
+    let changed = false
+    for (const r of Object.values(this.data.records)) if (r.agent === (agent || 'hermes') && r.thread_id === thread && !r.listed_at) { r.listed_at = t; changed = true }
+    if (changed) this.#write()
+    return changed
+  }
+
+  /** The owner's Send to inbox from Sent (wizard-ux issue 3383): the chat is in Inbox because he put it there. One entry
+   *  per agent and thread with its time, so his next message there or a later vote wins (the shell's rule). It touches
+   *  no record, turn or read state. `on` false takes it back. */
+  place(agent = 'hermes', thread = '', on = true) {
+    if (!THREAD_ID.test(String(thread))) throw Object.assign(new Error('invalid thread'), { status: 400 })
+    const rest = this.placed().filter(p => p.agent !== agent || p.thread_id !== thread)
+    const entry = on ? { agent, thread_id: thread, at: this.now() } : null
+    this.data.placed = (entry ? [entry, ...rest] : rest).slice(0, MAX_PLACED)
+    this.#write()
+    return entry
+  }
+
+  placed() { return (Array.isArray(this.data.placed) ? this.data.placed : []).map(p => ({ agent: p.agent || 'hermes', thread_id: p.thread_id, at: Number(p.at) || 0 })) }
+
   /** The threads in the background now: sent to the inbox by the owner (sentByOwner) and not opened or typed in since
    *  (Open and an owner turn set `owner_turn_at`, a new send clears it). Newest send first; ids in `skip` (already
    *  listed) are left out before the `limit` applies. */
@@ -312,7 +349,7 @@ export class AgentInboxStore {
     const at = new Map(), back = new Set()
     for (const r of Object.values(this.data.records)) {
       if (r.agent !== (agent || 'hermes') || typeof r.thread_id !== 'string' || !r.thread_id) continue
-      if (r.owner_turn_at) back.add(r.thread_id)
+      if (r.owner_turn_at || r.listed_at) back.add(r.thread_id)
       if (!(r.sent_at || r.source === 'chats:send')) continue
       const t = Number(r.sent_at || r.created_at) || 0
       if (!at.has(r.thread_id) || t > at.get(r.thread_id)) at.set(r.thread_id, t)
@@ -332,7 +369,7 @@ export class AgentInboxStore {
       record = this.data.records[this.capture({ agent, thread_id: thread, source: 'chats:send', kind: 'note', title: clip(title, 60) || clip(ask, 60) || 'Background task', ask, dedupe_hash: dedupe }, { fields: { worker: true } }).record.id]
     }
     const t = this.now()
-    for (const r of Object.values(this.data.records)) if (r.agent === agent && r.thread_id === thread) delete r.owner_turn_at
+    for (const r of Object.values(this.data.records)) if (r.agent === agent && r.thread_id === thread) { delete r.owner_turn_at; delete r.listed_at }
     record.worker = true
     record.sent_at = t
     if (running) Object.assign(record, { state: 'running', kind: record.kind === 'needs_you' ? 'note' : record.kind })
