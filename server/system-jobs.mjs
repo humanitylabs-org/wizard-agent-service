@@ -8,7 +8,7 @@ import { spawn, execFileSync } from 'node:child_process'
 import { DatabaseSync } from 'node:sqlite'
 import { CronExpressionParser } from 'cron-parser'
 import { acquireLease } from './store-migration.mjs'
-import { notificationFromOutput, isSilentResult, resolveHermesScript } from './scheduler.mjs'
+import { notificationFromOutput, isSilentResult, resolveHermesScript, followsOwnerZone } from './scheduler.mjs'
 
 const fail = (message, status = 400) => Object.assign(new Error(message), { status })
 const ID = /^[a-zA-Z0-9_-]{1,80}$/
@@ -71,7 +71,7 @@ export class SystemdJobTimers {
 }
 
 export class SystemJobs {
-  constructor({ statePath, timers = null, notifier = null, now = Date.now, hermesHome = '', execute = executeSystemCommand }) {
+  constructor({ statePath, timers = null, notifier = null, now = Date.now, hermesHome = '', execute = executeSystemCommand, ownerZone = () => 'UTC', zoneBefore = () => '', zoneKnown = () => true }) {
     if (!isAbsolute(statePath)) throw fail('Explicit state path required')
     mkdirSync(dirname(statePath), { recursive: true, mode: 0o700 })
     const releaseRegistry = acquireLease(`${statePath}.writer.sqlite`)
@@ -84,8 +84,9 @@ export class SystemJobs {
       this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
         CREATE TABLE IF NOT EXISTS system_jobs(id TEXT PRIMARY KEY, data TEXT NOT NULL, source TEXT UNIQUE);
         CREATE TABLE IF NOT EXISTS system_job_runs(id TEXT PRIMARY KEY, job TEXT NOT NULL, started INTEGER NOT NULL, finished INTEGER, outcome TEXT NOT NULL, code INTEGER, alert INTEGER NOT NULL DEFAULT 0, note TEXT);
+        CREATE TABLE IF NOT EXISTS system_job_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS system_job_runs_latest ON system_job_runs(job,started);`)
-      Object.assign(this, { release, timers, notifier, now, hermesHome, execute, active: new Map(), closed: false })
+      Object.assign(this, { release, timers, notifier, now, hermesHome, execute, ownerZone, zoneBefore, zoneKnown, active: new Map(), closed: false })
       // An uncertain execution is NEVER replayed: backups/cleanup can be non-idempotent.
       this.db.prepare("UPDATE system_job_runs SET outcome='interrupted',finished=?,alert=1 WHERE finished IS NULL").run(now())
     } catch (error) { this.db?.close(); release(); throw error }
@@ -105,8 +106,29 @@ export class SystemJobs {
     this.db.prepare('INSERT INTO system_jobs(id,data,source) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(job.id, JSON.stringify(job), source)
     return job
   }
+  // `timezone: 'owner'` follows the owner's time zone (wizard-os issue 1948); a named zone stays.
+  zoned(input) {
+    const follows = input?.timezone === 'owner'
+    return { ...validate(follows ? { ...input, timezone: this.ownerZone() } : input, this.now()), followsOwner: follows }
+  }
+  // Moves the daily jobs that follow the owner to his new zone, like the scheduler's followOwnerZone. A job that is
+  // running or due is left for the next call, so the new zone counts as seen only once every job has moved.
+  followOwnerZone() {
+    const zone = this.ownerZone()
+    if (this.closed || !this.timers || zone === this.zoneSeen || !this.zoneKnown()) return // no timers: nothing runs here
+    const before = this.db.prepare("SELECT value FROM system_job_meta WHERE key='owner_zone'").get()?.value ?? (this.zoneBefore() || zone)
+    let waiting = false
+    for (const job of this.list()) {
+      if (!job.when.cron || !followsOwnerZone(job, before, zone)) continue
+      if (this.active.has(job.id) || (job.enabled && job.nextAt <= this.now())) { waiting = true; continue }
+      try { this.edit(job.id, { timezone: 'owner' }) } catch { /* the job says why (timerError) */ }
+    }
+    this.zoneSeen = waiting ? null : zone
+    if (waiting) return
+    this.db.prepare("INSERT OR REPLACE INTO system_job_meta VALUES ('owner_zone', ?)").run(zone)
+  }
   create(input, source = null) {
-    const job = { ...validate(input, this.now()), id: randomUUID(), enabled: false, nextAt: null, timerError: null }
+    const job = { ...this.zoned(input), id: randomUUID(), enabled: false, nextAt: null, timerError: null }
     this.save(job, source)
     return this.project(job)
   }
@@ -118,8 +140,9 @@ export class SystemJobs {
     const old = this.get(id)
     const { enabled = old.enabled, ...fields } = patch
     if (typeof enabled !== 'boolean') throw fail('Invalid enabled state')
-    const { id: _, enabled: __, nextAt, timerError, source, ...definition } = old
-    const job = { ...validate({ ...definition, ...fields }, this.now()), id, enabled, nextAt, timerError: null }
+    const { id: _, enabled: __, nextAt, timerError, source, followsOwner, ...definition } = old
+    const job = { ...this.zoned({ ...definition, ...fields }), id, enabled, nextAt, timerError: null }
+    if (!fields.timezone) job.followsOwner = followsOwner
     if (enabled && this.active.has(id) && Object.keys(fields).length) throw fail('Wait for the active command before editing its definition', 409)
     if (enabled && !this.timers) throw fail('Host timers are not configured', 503)
     if (enabled && (old.enabled !== enabled || fields.when || fields.timezone)) job.nextAt = schedule(job.when, job.timezone, this.now())

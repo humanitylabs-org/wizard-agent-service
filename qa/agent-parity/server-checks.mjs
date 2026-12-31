@@ -4882,6 +4882,15 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     } finally { rmSync(file, { force: true }) }
     assert.ok(!(await names()).includes('wizard_disk'), `${s.kind}: gone with the reading`)
   },
+  'owner-time-zone': async s => {
+    // wizard-os issue 1948: every kind reads the owner's one zone; only the main (or default) agent changes it.
+    const call = async args => (await (await s.agentMcp('tools/call', { name: 'wizard_time_zone', arguments: args })).json()).result
+    const before = JSON.parse((await call({})).content[0].text)
+    assert.match(before.date, /^\d{4}-\d{2}-\d{2}$/)
+    const changed = await call({ time_zone: 'america/new_york' })
+    assert.equal(changed.isError === true, s.kind !== 'main', `${s.kind}: ${changed.content[0].text}`)
+    assert.equal(JSON.parse((await call({})).content[0].text).time_zone, s.kind === 'main' ? 'America/New_York' : before.time_zone)
+  },
   'app-crash-health': async s => {
     // wizard-troubleshooter issue 78: wizard_apps repeats the guardian's app-health.json, within what this agent may know.
     const osHome = join(s.root, 'os')

@@ -178,6 +178,9 @@ export function normalizeWhen(when, timezone, now) {
   throw fail('invalid when (every is minutes; once requires an ISO timestamp with offset)')
 }
 
+/** Does this job move when the owner goes from zone `before` to `zone`? */
+export const followsOwnerZone = (job, before, zone) => job.timezone !== zone && (job.followsOwner ?? job.timezone === before)
+
 export function nextInstant(job, after) {
   if (job.when.once) return null
   if (job.when.every) {
@@ -257,7 +260,7 @@ export class Scheduler {
   get channels() { try { return this.channelsOn() === true } catch { return false } }
   // Daily channel (issue 527): `{on(), thread(agent, instant) -> {thread, title, channel} | null, isDaily(agent, channel)}`.
   get dailyOn() { try { return this.daily?.on?.() === true } catch { return false } }
-  constructor({ statePath, deliver, lookup = null, runStatus = null, onWatchResult = null, notifier = null, agentId = agent => agent, channels = false, daily = null, nightly = null, sweepAgent = null, now = Date.now, timezone = 'Asia/Bangkok', hermesHome = '', intervalMs = 15_000, trickleMs = 60_000, maxInflight = 6, random = Math.random }) {
+  constructor({ statePath, deliver, lookup = null, runStatus = null, onWatchResult = null, notifier = null, agentId = agent => agent, channels = false, daily = null, nightly = null, sweepAgent = null, now = Date.now, timezone = 'Asia/Bangkok', zoneBefore = () => '', zoneKnown = () => true, hermesHome = '', intervalMs = 15_000, trickleMs = 60_000, maxInflight = 6, random = Math.random }) {
     if (!statePath) throw fail('scheduler state path required', 503)
     mkdirSync(dirname(statePath), { recursive: true, mode: 0o700 })
     this.db = new DatabaseSync(statePath)
@@ -268,7 +271,8 @@ export class Scheduler {
         key TEXT PRIMARY KEY, job_id TEXT NOT NULL, instant INTEGER NOT NULL,
         data TEXT NOT NULL, admitted INTEGER NOT NULL DEFAULT 0, receipt TEXT, error TEXT);
       CREATE INDEX IF NOT EXISTS schedule_pending ON schedule_occurrences(admitted, job_id);
-      CREATE TABLE IF NOT EXISTS schedule_imports (source TEXT PRIMARY KEY, job_id TEXT NOT NULL);`)
+      CREATE TABLE IF NOT EXISTS schedule_imports (source TEXT PRIMARY KEY, job_id TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS schedule_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);`)
     // Additive migration of the durable occurrence ledger, including pre-feature jobs.
     const columns = new Set(this.db.prepare('PRAGMA table_info(schedule_occurrences)').all().map(row => row.name))
     for (const column of ['started_at', 'finished_at', 'outcome', 'report_lint', 'report_correction', 'report_correction_receipt', 'report_final_lint']) {
@@ -332,6 +336,8 @@ export class Scheduler {
     this.nightly = typeof nightly === 'function' ? nightly : null
     this.now = now
     this.timezone = timezone
+    this.zoneKnown = zoneKnown
+    this.zoneBefore = zoneBefore // the owner's zone before this store first kept it (owner-clock.mjs)
     this.hermesHome = hermesHome
     this.intervalMs = intervalMs
     // Agent work trickles: one admission per trickleMs, at most maxInflight scheduled runs
@@ -348,6 +354,28 @@ export class Scheduler {
     this.appChecks = null
   }
   ownerTimezone() { return typeof this.timezone === 'function' ? this.timezone() : this.timezone }
+  // The owner changed time zone (wizard-os issue 1948): every job that follows him keeps its clock time in the new one.
+  // Jobs from before `followsOwner` was kept count as following when they were in his old zone. Returns the moved jobs.
+  followOwnerZone() {
+    const zone = this.ownerTimezone()
+    if (zone === this.zoneSeen || !this.zoneKnown()) return []
+    let waiting = false
+    const moved = this.transaction(() => {
+      const before = this.statement("SELECT value FROM schedule_meta WHERE key='owner_zone'").get()?.value ?? (this.zoneBefore() || zone)
+      const jobs = this.list().filter(job => followsOwnerZone(job, before, zone))
+      // A slot already due still runs under its own time: that job moves on the next look, once it was claimed.
+      const ready = jobs.filter(job => !(job.enabled && job.when.cron && job.nextAt <= this.now()))
+      waiting = ready.length < jobs.length
+      if (!waiting) this.statement("INSERT OR REPLACE INTO schedule_meta VALUES ('owner_zone', ?)").run(zone)
+      return ready.map(job => {
+        Object.assign(job, { timezone: zone, followsOwner: true })
+        if (job.when.cron && job.enabled) job.nextAt = nextInstant(job, this.now())
+        return this.save(job)
+      })
+    })
+    this.zoneSeen = waiting ? null : zone
+    return moved
+  }
   transaction(fn) {
     this.db.exec('BEGIN IMMEDIATE')
     try { const result = fn(); this.db.exec('COMMIT'); return result } catch (error) {
@@ -632,6 +660,10 @@ export class Scheduler {
     const job = { ...(prior ?? {}), ...input }
     job.id = prior?.id ?? randomUUID()
     job.name = text(job.name, 160, 'name')
+    // Issue wizard-os 1948: without a zone of its own ('owner', or none given) a job follows the owner's.
+    const zone = input.timezone === 'owner' ? null : input.timezone ?? null
+    if (zone === null && (!prior || input.timezone === 'owner')) Object.assign(job, { timezone: this.ownerTimezone(), followsOwner: true })
+    else if (zone !== null) job.followsOwner = false
     job.timezone = text(job.timezone ?? this.ownerTimezone(), 100, 'timezone')
     try { new Intl.DateTimeFormat('en', { timeZone: job.timezone }).format() } catch { throw fail('invalid timezone') }
     if (input.when && typeof input.when === 'object' && Object.hasOwn(input.when, 'at') && Object.keys(input.when).length === 1) {
@@ -835,6 +867,7 @@ export class Scheduler {
     return this.inflight
   }
   async work(schedule) {
+    if (schedule) this.followOwnerZone()
     if (schedule && this.nightly) { try { await this.nightly(this.now()) } catch { console.error('[scheduler] nightly check failed') } }
     if (schedule) this.transaction(() => {
       const now = this.now()
