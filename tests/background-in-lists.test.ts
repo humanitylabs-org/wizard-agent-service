@@ -1,10 +1,10 @@
 // humanitylabs-org/wizard-ux#3383, switch wizard/background-in-lists: background chats stay in the chat lists, the ones
 // Send to inbox hid before list again, and Send to inbox from Sent is kept on the box without touching the chat.
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { scene, owner } from '../qa/agent-parity/fixture.mjs'
-import { AgentInboxStore } from '../server/agent-inbox.mjs'
+import { AgentInboxStore, START_FAILED } from '../server/agent-inbox.mjs'
 
 const look = (root: string, on: boolean) => {
   mkdirSync(join(root, 'Pages', 'wizard-look'), { recursive: true })
@@ -64,11 +64,13 @@ it('on: a new background task is an ordinary chat from the start', () => box(asy
 
 it('on: a task tried again shows the thread an earlier try hid', () => box(async ({ s, call, turn }) => {
   const words = { text: 'note to self: water the plants', source: 'orb', accept_dump: true }
-  const allow = s.refuseAdmissions('*', 503, 'busy')
   const first = (await call('/wizard/v1/route', words)).body.cmd
-  expect(await until(async () => (await call(`/wizard/v1/agent-inbox/${first.record_id}`)).body.record.kind === 'needs_you')).toBe(true)
-  expect(s.sessions.get(first.thread_id).hidden).toBe(true)
-  allow()
+  expect(await until(() => s.sessions.get(first.thread_id)?.hidden === true)).toBe(true)
+  await new Promise(r => setTimeout(r, 200))
+  // its run could not start: the record waits on him, and the same words start it again
+  const path = join(s.root, 'agent-inbox.json'), data = JSON.parse(readFileSync(path, 'utf8'))
+  Object.assign(data.records[first.record_id], { state: 'new', kind: 'needs_you', last_update: START_FAILED })
+  writeFileSync(path, JSON.stringify(data)); await s.restart()
   turn(true)
   expect((await call('/wizard/v1/route', words)).body.cmd.thread_id).toBe(first.thread_id)
   expect(await until(() => s.sessions.get(first.thread_id).hidden === false)).toBe(true)

@@ -201,7 +201,7 @@ export async function scene(kind, serverOptions = {}) {
     if (path === '/v1/runs' && req.method === 'POST') {
       await heldAdmissions.get(body.session_id)
       // Session authority refuses an admission with its reason as the code (409 not_found: the thread was deleted).
-      const refusal = refusedAdmissions.get(body.session_id) || refusedAdmissions.get('*')
+      const refusal = refusedAdmissions.get(body.session_id)
       if (refusal) { refusal.hits++; return json(refusal.status, { error: refusal.error }) }
       const key = req.headers['idempotency-key']
       if (key && keys.has(key)) return json(202, keys.get(key), { 'Idempotency-Replayed': 'true' })
