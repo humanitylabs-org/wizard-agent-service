@@ -1,5 +1,5 @@
 // The owner's one time zone (wizard-os issue 1948): what follows it moves with it, what is pinned elsewhere stays.
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -138,4 +138,35 @@ it('the real service: a zone saved in settings is the owner\'s word, and an agen
   expect(JSON.parse(readFileSync(settingsPath, 'utf8')).owner_clock.source).toBe('device')
   await post('/wizard/v1/settings', { clock: { timezone: BKK } }, 'PUT')
   expect(JSON.parse(readFileSync(settingsPath, 'utf8')).owner_clock).toEqual({ source: 'owner' })
+})
+
+it('Calendar saves the zone with its own app token, and nobody else does (wizard-calendar issue 139)', async () => {
+  vi.stubEnv('HERMES_HOME', root); vi.stubEnv('WIZARD_OS_HOME', root)
+  const settingsPath = join(root, 'settings.json'), appsJsonPath = join(root, 'apps.json')
+  writeFileSync(settingsPath, JSON.stringify({ schema: 1, clock: { timezone: BKK }, kept: 1 }))
+  writeFileSync(appsJsonPath, JSON.stringify({ schema: 1, apps: [] }))
+  mkdirSync(join(root, 'app-tokens'))
+  const calendar = 'c'.repeat(43), mail = 'm'.repeat(43)
+  writeFileSync(join(root, 'app-tokens', 'wizard-calendar'), `${calendar}\n`)
+  writeFileSync(join(root, 'app-tokens', 'wizard-mail'), `${mail}\n`)
+  const server: any = createWizardServer({ requireAccess: false, upstreamOrigin: 'http://127.0.0.1:9', settingsPath, appsJsonPath, bridgeWriteSkills: false,
+    browserBoundary: { enabled: true, token: 'a'.repeat(64) }, schedulerStatePath: join(root, 'schedules.sqlite3') } as any)
+  closers.push(() => vi.unstubAllEnvs(), () => new Promise(r => { server.closeAllConnections(); server.close(r) }))
+  await new Promise<void>(r => server.listen(0, '127.0.0.1', r))
+  const put = async (body: any, token = calendar, headers = {}, method = 'PUT') => {
+    const r = await fetch(`http://127.0.0.1:${server.address().port}/wizard/v1/owner-clock`, { method, headers: { 'Content-Type': 'application/json', ...(token && { Authorization: `Bearer ${token}` }), ...headers }, ...(method !== 'GET' && { body: JSON.stringify(body) }) })
+    return [r.status, await r.json()]
+  }
+  const saved = () => JSON.parse(readFileSync(settingsPath, 'utf8'))
+  expect((await put({ time_zone: NYC }, ''))[0]).toBe(401)
+  expect((await put({ time_zone: NYC }, mail))[0]).toBe(403)
+  expect((await put({ time_zone: NYC }, calendar, { Origin: 'null', 'Sec-Fetch-Site': 'cross-site' }))[0]).toBe(403)
+  expect((await put({}, calendar, {}, 'GET'))[0]).toBe(405)
+  expect(await put({ time_zone: 'Miami' })).toEqual([400, { error: 'invalid_time_zone' }])
+  expect(await put([])).toEqual([400, { error: 'invalid_request' }])
+  for (const agent of ['helper', '', null]) expect(await put({ time_zone: NYC, agent })).toEqual([403, { error: 'agent_not_allowed' }])
+  expect(saved().clock.timezone).toBe(BKK)
+  expect(await put({ time_zone: NYC })).toEqual([200, { time_zone: NYC }])
+  expect(saved()).toMatchObject({ kept: 1, clock: { timezone: NYC }, owner_clock: { source: 'owner' } })
+  expect(await put({ time_zone: BKK, agent: 'hermes' })).toEqual([200, { time_zone: BKK }])
 })

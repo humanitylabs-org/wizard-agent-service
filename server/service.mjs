@@ -19,7 +19,7 @@ import { createRemoteJWKSet, jwtVerify } from 'jose'
 import { contentDisposition } from './content-disposition.mjs'
 import { createDevices, devicesTool } from './devices.mjs'
 import { diskTool } from './disk-space.mjs'
-import { FALLBACK_ZONE, ownerZoneTool, zoneBefore } from './owner-clock.mjs'
+import { FALLBACK_ZONE, OWNER_CLOCK_APPS, OWNER_CLOCK_PATH, ownerZoneTool, zoneBefore } from './owner-clock.mjs'
 import { USB_PHONE_SWITCH, usbPhoneTools } from './usb-phone.mjs'
 import { createPhoneReports } from './phone-reports.mjs'
 import { ffmpegMedia, sealWav, transcribeTool } from './transcribe.mjs'
@@ -8584,6 +8584,8 @@ function buildWizardServer(options, lifetime) {
         || (url.pathname.startsWith('/wizard/v1/agent-inbox') && agentInboxOn() && Boolean(inboxAppOf(request)))
         // An app's wake event (wizard-os issue 634) with its own app token; the route still checks the app's grants.
         || (url.pathname === '/wizard/v1/agent-events' && appWakeOn() && Boolean(inboxAppOf(request)))
+        // Calendar's time zone picker (wizard-calendar issue 139) with its own app token; the route checks which app.
+        || (url.pathname === OWNER_CLOCK_PATH && Boolean(inboxAppOf(request)))
         // The App Manager's owner door for scheduled app checks (issue 1035), with the key only it and this Service hold.
         || (url.pathname === APP_CHECKS_PATH && throughOwnerDoor(request, bridge?.ownerDoor()))
       )
@@ -8946,6 +8948,20 @@ function buildWizardServer(options, lifetime) {
           const status = Number(error?.status) || 500
           sendJson(response, status, { error: error?.code || 'wake_failed' }, status === 429 ? { 'Retry-After': '60' } : {})
         }
+        return
+      }
+      // The owner's one time zone, saved from Calendar's Settings (owner-clock.mjs, wizard-calendar issue 139).
+      if (url.pathname === OWNER_CLOCK_PATH) {
+        const app = tailnetIngress || principalOf(request).kind === 'agent' ? '' : inboxAppOf(request)
+        if (!OWNER_CLOCK_APPS.includes(app)) { sendJson(response, 403, { error: 'app_token_required' }); return }
+        if (skinOriginRefused(request)) { sendJson(response, 403, { error: 'cross_origin_request' }); return }
+        if (request.method !== 'PUT') { sendJson(response, 405, { error: 'method_not_allowed' }, { Allow: 'PUT' }); return }
+        if (!/^application\/json(?:;|$)/iu.test(String(request.headers['content-type'] || ''))) { sendJson(response, 415, { error: 'json_required' }); return }
+        let input
+        try { input = JSON.parse((await readBoundedBody(request, 1024)).toString('utf8')) } catch { /* refused below */ }
+        if (!input || typeof input !== 'object' || Array.isArray(input)) { sendJson(response, 400, { error: 'invalid_request' }); return }
+        const { status, body } = zoneTools.fromApp(input)
+        sendJson(response, status, body)
         return
       }
       // Action buttons (wizard-ux issue 1973, on for everyone): POST /wizard/v1/reply-actions {thread, message,
