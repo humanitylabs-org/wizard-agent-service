@@ -213,6 +213,18 @@ export function parseStatusAppId(text) {
   return id
 }
 
+// Issue 1062: a catch-up answer carried by a main agent that has no wizard_catch_up tool (catch-up.mjs applyReply).
+// Only the last marker counts, and only when nothing is left open after it.
+export function parseStatusCatchUp(text) {
+  if (typeof text !== 'string' || !text.includes('[WIZARD_STATUS_V1]')) return null
+  const last = [...text.matchAll(MARKER)].at(-1)
+  if (!last || text.replace(MARKER, '').match(OPEN_MARKER)) return null
+  try {
+    const value = JSON.parse(last[1])?.catch_up
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : null
+  } catch { return null }
+}
+
 export function replyAppId(text, metadata) {
   const publisher = metadataAppId(metadata)
   return publisher.present ? publisher.id : parseStatusAppId(text)

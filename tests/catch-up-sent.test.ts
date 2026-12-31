@@ -64,7 +64,7 @@ describe('catch me up clears Sent (with the Sent log)', () => {
     expect(note).not.toContain('wizard_sent_run')
     // The finished chats are on the Sent line only, never listed one by one as well.
     expect(note.slice(0, note.indexOf('Finished chats in Sent'))).not.toContain('wizard_sent_1d')
-    expect(note).toContain('"sent": true when the Sent line is cleared')
+    expect(note).toContain('call wizard_catch_up {"action":"clear","all":true}')
     // The 30-day thread is past the listing: read one by one, with its own title.
     expect(b.sessionReads).toEqual(['wizard_sent_30d'])
     expect(line).toContain('"Synthetic gym plan"')
@@ -207,7 +207,7 @@ describe('without a Sent log (no agent inbox)', () => {
     expect(note).not.toContain('wizard_b')
     expect(off.sessionReads).toEqual([])
     const [tool] = off.catchUp.tools.list()
-    expect(Object.keys(tool.inputSchema.properties)).toEqual(['action', 'chats', 'records', 'items'])
+    expect(Object.keys(tool.inputSchema.properties)).toEqual(['action', 'chats', 'records', 'items', 'all', 'keep'])
     expect(tool.description).not.toContain('sent: true')
     off.catchUp.ownerTurn('wizard_cu1', 'clear')
     expect((await off.clear({ sent: true })).isError).toBe(true)
@@ -225,7 +225,7 @@ describe('without a Sent log (no agent inbox)', () => {
 
   it('with the Sent log: the tool takes sent and keep', () => {
     const [tool] = box([]).catchUp.tools.list()
-    expect(Object.keys(tool.inputSchema.properties)).toEqual(['action', 'chats', 'records', 'items', 'sent', 'keep'])
+    expect(Object.keys(tool.inputSchema.properties)).toEqual(['action', 'chats', 'records', 'items', 'all', 'keep', 'sent'])
   })
 })
 

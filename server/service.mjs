@@ -83,7 +83,7 @@ import { AgentInboxStore, INBOX_RUN_PREFIX, CHECK_WINDOW_MS, DAILY_DOOR, START_F
 import { latestVotes, readerExamplesFrom, saidBefore, voteInput, voteSnapshot, voteTurn, voteView } from './attention-votes.mjs'
 import { SentLog } from './sent-log.mjs'
 import { isSweepPhrase, isScheduledSweep, withCardRow, WAITING_CAP, DONE_CAP } from './agent-sweep.mjs'
-import { createCatchUp, startsCatchUp } from './catch-up.mjs'
+import { createCatchUp, isClearAll, startsCatchUp } from './catch-up.mjs'
 import { AlertRulesFile, createAlertGate, privateRouter } from './agent-alerts.mjs'
 import { createTinfoilAppRoute, tinfoilCall } from './tinfoil-route.mjs'
 import { createWorkspaceStore } from './workspaces.mjs'
@@ -4744,6 +4744,10 @@ function buildWizardServer(options, lifetime) {
   const inboxNoteRun = (agent, sessionId, run, runId = '', finishedAt = 0) => {
     // Issue 1000: a chat thread's reply files nothing (no agent inbox, Sent note, catch-up record or attention re-rank).
     if (chatThreads.has(sessionId)) return
+    // Issue 1062: a catch-up answer in the reply of a main agent without the wizard_catch_up tool.
+    if ((agent || MAIN_AGENT_ID) === MAIN_AGENT_ID && run?.status === 'completed' && typeof run.output === 'string' && run.output.includes('"catch_up"')) {
+      void catchUp?.applyReply(sessionId, String(runId || run.run_id || run.id || ''), run.output).catch(error => console.warn(`[catch-up] answer not carried out: ${error?.message || error}`))
+    }
     try { if (snoozeWake(agent || MAIN_AGENT_ID, sessionId, run, runId, finishedAt)) attentionTriage?.poke() } catch { /* a snooze stays as it was */ }
     // Attention triage (issue 771): a finished run re-ranks the list (and may interrupt) right away, not on the next tick.
     if (typeof sessionId === 'string' && sessionId && TERMINAL_RUN_STATUSES.has(String(run?.status ?? ''))) {
@@ -5593,13 +5597,30 @@ function buildWizardServer(options, lifetime) {
     if (catchUpNotes.size > 50) catchUpNotes.delete(catchUpNotes.keys().next().value)
     return { joined: false }
   }
+  // Issue 1062: a main agent without the wizard_catch_up tool; the owner's plain Clear all is done here, and the run waits
+  // for its note (what was cleared) the way it waits for a catch-up. A resend before the run went out joins the first.
+  const CLEAR_UNKNOWN = 'Catch me up: the owner chose Clear all. The Wizard Agent Service is still working on it or could not finish it. Say in one short line that it is being cleared and that he can check Chats and Inbox in a minute; do not archive anything yourself.'
+  const catchUpClearForTurn = (sessionId, body) => {
+    let text = ''
+    try { text = ownerWords(parseJsonBody(body).input) } catch { return null }
+    const had = sessionId ? catchUpNotes.get(sessionId) : null
+    if (had?.clear && Date.now() - had.at < 10 * 60_000 && isClearAll(text)) return { joined: true }
+    const clearing = catchUp.serviceClear(sessionId, text)
+    if (!clearing) return null
+    const entry = { note: null, clear: true, at: Date.now(), started: Date.now(), abort: new AbortController() }
+    const settle = note => { if (entry.note === null) Object.assign(entry, { note, at: Date.now() }) }
+    entry.promise = clearing.then(settle, error => { console.warn(`[catch-up] clear all failed: ${error?.message || error}`); settle(CLEAR_UNKNOWN) })
+    catchUpNotes.set(sessionId, entry)
+    if (catchUpNotes.size > 50) catchUpNotes.delete(catchUpNotes.keys().next().value)
+    return { joined: false }
+  }
   // True while this thread's catch-up is still being built; one that outlasts CATCH_UP_WAIT_MS gives the honest note.
   const catchUpBuilding = sessionId => {
     const entry = sessionId ? catchUpNotes.get(sessionId) : null
     if (!entry || entry.note !== null) return false
     if (Date.now() - entry.started < CATCH_UP_WAIT_MS) return true
     console.warn(`[catch-up] ${sessionId}: not built after ${CATCH_UP_WAIT_MS} ms; the run says it could not read`)
-    Object.assign(entry, { note: CATCH_UP_UNREAD, at: Date.now() })
+    Object.assign(entry, { note: entry.clear ? CLEAR_UNKNOWN : CATCH_UP_UNREAD, at: Date.now() })
     entry.abort.abort() // its late result is never shown, so it must not mark anything seen
 
     return false
@@ -5620,6 +5641,8 @@ function buildWizardServer(options, lifetime) {
     catchUpNotes.delete(sessionId)
     return Date.now() - pending.at > 10 * 60_000 ? '' : pending.note
   }
+  // Issue 1062: on the turns that answer a catch-up, its open items with their ids (the catch-up's own note is not kept).
+  const catchUpAnswerNote = sessionId => { try { return catchUp?.answerNote(sessionId) || '' } catch { return '' } }
   // The sweep runs before the turn is admitted, so the run note says what really happened.
   const sweepForTurn = async (sessionId, asked) => {
     let failed = ''
@@ -6281,7 +6304,7 @@ function buildWizardServer(options, lifetime) {
       if (messaging) return messaging
       // Issue 889: a "catch me up" turn goes to Hermes once its catch-up is built; until then the queue retries it shortly.
       if (record.runtime === 'direct' && !record.dispatchBody && catchUpMarked(record.body)) {
-        if (!catchUpNotes.has(record.sessionId)) catchUpForTurn(record.sessionId, record.body) // admitted before a restart
+        if (!catchUpNotes.has(record.sessionId)) catchUpForTurn(record.sessionId, record.body) ?? catchUpClearForTurn(record.sessionId, record.body) // admitted before a restart
         if (!(await catchUpReady(record.sessionId))) throw Object.assign(new Error('catch-up still being built'), { status: 503 })
       }
       let queuedBody = Buffer.from(record.body, 'utf8')
@@ -6790,7 +6813,7 @@ function buildWizardServer(options, lifetime) {
   const runTitleNote = (sessionId) => {
     const appNote = [appProvenanceRunNote(appCatalog()), spaceFiling.runNote('hermes', typeof sessionId === 'string' ? sessionId : '')].filter(Boolean).join('\n')
     if (typeof sessionId !== 'string' || !sessionId) return [subjectCatalog.runNote(), appNote, trackerNote('hermes', ''), firstChatNote(), buttonsNote(), quickNote()].filter(Boolean).join('\n')
-    return [titleNote(sessionId), subjectCatalog.runNote(servedSubjects.get(sessionId) ?? ''), appNote, heavyNotices('hermes', sessionId), trackerNote('hermes', sessionId), ownerDone.noteContext('hermes', sessionId), dailyNote('hermes', sessionId), projectNote('hermes', sessionId), sweepRunNote(sessionId), catchUpRunNote(sessionId), dumpRunNote(sessionId), onboardingNote(sessionId), firstChatNote(), buttonsNote(), quickNote()].filter(Boolean).join('\n')
+    return [titleNote(sessionId), subjectCatalog.runNote(servedSubjects.get(sessionId) ?? ''), appNote, heavyNotices('hermes', sessionId), trackerNote('hermes', sessionId), ownerDone.noteContext('hermes', sessionId), dailyNote('hermes', sessionId), projectNote('hermes', sessionId), sweepRunNote(sessionId), catchUpRunNote(sessionId), catchUpAnswerNote(sessionId), dumpRunNote(sessionId), onboardingNote(sessionId), firstChatNote(), buttonsNote(), quickNote()].filter(Boolean).join('\n')
   }
   const patchHermesTitle = async (sessionId, title, { exact = false, datedAt = null } = {}) => {
     // A title another thread holds is dated, never numbered (James, 8 Nov: no #N). An exact patch never is.
@@ -11095,10 +11118,12 @@ function buildWizardServer(options, lifetime) {
           // The turn's body carries a Service-only mark (never one a client sent; stripped before Hermes) so a run the
           // queue launches after a restart still builds its catch-up instead of going without one.
           body = withCatchUpMark(body, false)
-          const catchUpBuild = ownerDirect ? catchUpForTurn(queuedAdmission.sessionId, body) : null
+          let catchUpBuild = ownerDirect ? catchUpForTurn(queuedAdmission.sessionId, body) : null
           const catchUpAsked = Boolean(catchUpBuild)
+          if (ownerDirect && !catchUpAsked) {
+            try { if (catchUp.ownerTurn(queuedAdmission.sessionId, ownerWords(parseJsonBody(body).input))) catchUpBuild = catchUpClearForTurn(queuedAdmission.sessionId, body) } catch { /* not an answer */ }
+          }
           if (catchUpBuild) body = withCatchUpMark(body, true)
-          if (ownerDirect && !catchUpAsked) { try { catchUp.ownerTurn(queuedAdmission.sessionId, ownerWords(parseJsonBody(body).input)) } catch { /* not an answer */ } }
           // Issue 1808: any later owner turn in the thread is a reply row, written before the turn is admitted.
           const replyRow = queuedAdmission.runtime === 'direct' && principal.kind === 'owner' && !queuedAdmission.continuation && !firstOwnerTurn && agentInboxOn()
             ? sentReply(queuedAdmission.sessionId, body.toString('utf8'), queuedAdmission.idempotencyKey, audioPaths.length > 0) : null

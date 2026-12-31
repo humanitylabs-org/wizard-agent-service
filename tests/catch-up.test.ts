@@ -101,8 +101,9 @@ describe('a catch-up', () => {
     for (const id of [done, fyi, confirm]) expect(out.note).toContain(`id ${id}`)
     expect(out.note.indexOf(`id ${confirm}`)).toBeGreaterThan(out.note.indexOf('Waiting on the owner'))
     expect(out.note.indexOf(`id ${done}`)).toBeLessThan(out.note.indexOf('Waiting on the owner'))
-    expect(b.inbox.get(done)!.state).toBe('archived')
-    expect(b.inbox.get(fyi)!.state).toBe('archived')
+    // Issue 1062: nothing is archived before his answer.
+    expect(b.inbox.get(done)!.state).toBe('new')
+    expect(b.inbox.get(fyi)!.state).toBe('new')
     expect(b.inbox.get(confirm)).toMatchObject({ state: 'surfaced', caught_up_at: clock })
     expect(b.archived).toEqual([])
     // Right after: nothing new, and the first catch-up's own thread is never reported.
@@ -114,6 +115,8 @@ describe('a catch-up', () => {
     expect(again.note).toContain('Nothing new since your last catch-up.')
     expect(again.note).not.toContain('id wizard_cu |')
     expect(again.records).toEqual([])
+    expect(again.note).toContain('"1 finished chat, 2 finished updates"')
+    expect(again.note).toContain(CLEAR_BUTTONS)
     // A record that changes after it was shown comes back; a chat with a new reply comes back.
     clock += 60_000
     b.inbox.update(confirm, { ask: 'Send the invoice today' })
@@ -132,12 +135,13 @@ describe('a catch-up', () => {
     const finished = Array.from({ length: 12 }, (_, n) => { clock += 1; return b.record(n % 2 ? 'fyi' : 'result', `Synthetic result ${n}`) })
     const out = await b.catchUp.compose({ threadId: 'wizard_cu' })
     expect(out.records.length).toBe(17)
-    expect(out.note).toContain('- 2 more: show as "2 more".')
+    expect(out.note).toContain('- 2 more: show as "2 more" in Clear all')
     expect(waiting.slice(0, 7).every(id => out.note.includes(`id ${id}`))).toBe(true)
     expect(out.note).not.toContain(`id ${waiting[8]}`)
-    expect(finished.filter(id => b.inbox.get(id)!.state === 'archived').length).toBe(10)
+    expect(finished.filter(id => b.inbox.get(id)!.state === 'archived').length).toBe(0)
     const next = await b.catchUp.compose({ threadId: 'wizard_cu2' })
     expect(next.records.length).toBe(4)
+    expect(next.note).toContain('- 10 from earlier catch-ups still open')
   })
 
   it('works with the agent inbox off and says so', async () => {
@@ -273,7 +277,7 @@ describe('catch-up without app tools (issue 892)', () => {
     expect(on.note.replace(/catchup_\w+/gu, '')).toBe(plain.note.replace(/catchup_\w+/gu, ''))
     expect(on.note).toContain(BASELINE_PROMPT)
     expect(on.note).toContain(APP_STEP)
-    expect(on.note).toContain('call wizard_catch_up {"action":"clear"}')
+    expect(on.note).toContain('call wizard_catch_up {"action":"clear","all":true}')
     expect(on.note).not.toContain('Do not look for those tools')
     expect(BASELINE_PROMPT.replace(CHATS_ONLY_PROMPT, '')).toBe(BASELINE_PROMPT) // the two differ only by the app step
     expect(CHATS_ONLY_PROMPT.length).toBeLessThan(BASELINE_PROMPT.length)
