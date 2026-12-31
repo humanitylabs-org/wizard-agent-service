@@ -139,7 +139,7 @@ export async function scene(kind, serverOptions = {}) {
         res.on('close',()=>clearInterval(timer));return
       }
     if (kind !== 'main' && req.headers.authorization === 'Bearer parity-main-secret' && !url.pathname.startsWith('/p/') && path.startsWith('/api/sessions')) return json(path === '/api/sessions' ? 200 : 404, path === '/api/sessions' ? { data: [], has_more: false } : { error: 'not_found' })
-    if (path === '/health') return json(200, { status: 'ok', provider: 'local', model: 'fixture-stt', ...(stt.privacy ? { privacy: stt.privacy } : {}) })
+    if (path === '/health') return json(stt.health || 200, { status: 'ok', provider: 'local', model: 'fixture-stt', ...(stt.privacy ? { privacy: stt.privacy } : {}) })
     if (path === '/v1/models') return json(200, { data: [] })
     if (path === '/v1/audio/transcriptions') return json(200, { text: stt.text, model: 'fixture-stt' })
     if (path === '/v1/capabilities') return json(200, { features: {} })

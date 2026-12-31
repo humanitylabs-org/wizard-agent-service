@@ -4365,13 +4365,17 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     const tokens = join(s.root, 'os', 'app-tokens'), app = `parity-messenger-${'v'.repeat(32)}`
     mkdirSync(tokens, { recursive: true }); writeFileSync(join(tokens, 'messenger'), `${app}\n`)
     const note = (bytes, token) => s.raw('/wizard/voice/transcribe', { method: 'POST', headers: { 'Content-Type': 'audio/ogg', Authorization: `Bearer ${token}` }, body: Buffer.alloc(2048, bytes) })
-    const heardBy = async privacy => { s.stt.privacy = privacy; assert.equal((await s.raw('/wizard/voice/status')).status, 200) } // the status read probes afresh
-    await heardBy('provider')
+    s.stt.privacy = 'local-host'
+    assert.equal((await s.raw('/wizard/voice/status')).status, 200) // a cached answer from before the change must not count
+    s.stt.privacy = 'provider'
     const refused = await note(4, app)
     assert.equal(refused.status, 409); assert.equal((await refused.json()).check, 'voice.private_only')
-    await heardBy('local-host')
+    s.stt.privacy = 'local-host'
     const own = await note(5, app)
     assert.equal(own.status, 200); assert.equal((await own.json()).text, s.stt.text)
+    s.stt.health = 502
+    assert.equal((await note(6, app)).status, 503, 'a failing health check says nothing about who can read the audio')
+    s.stt.health = 0
     s.stt.text = ''
     const silent = await s.raw('/wizard/voice/transcribe', { method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body: Buffer.alloc(2048) })
     assert.deepEqual((({ text, no_speech }) => ({ text, no_speech }))(await silent.json()), { text: '', no_speech: true })
