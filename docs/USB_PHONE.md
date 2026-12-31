@@ -14,6 +14,8 @@ The Agent Service asks the box's agent-runtime helper (`ops/agent-runtime/usb_ph
 
 There is no tool for a free adb or shell command.
 
+WizardOS installs and updates this helper in standard mode. When a phone tool says the helper is missing, old or installed by hand, run `wam agent-runtime` on the box: it sets the helper up, or says why it can't and what to do. In alongside mode the main agent already runs on the box and uses the box's adb directly; WizardOS installs no helper there and leaves one you installed yourself as it is.
+
 | Tool | Does |
 |---|---|
 | `usb_phone_state` | attached and allowed, screen on or locked, battery, size, app in front; `apps: true` lists installed apps |

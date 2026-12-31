@@ -3455,7 +3455,7 @@ function buildWizardServer(options, lifetime) {
   const deviceTools = devicesTool({ devices, now: options.devicesNow ?? Date.now })
   // The Android phone on the box's USB port (wizard-os issue 1916, usb-phone.mjs), off unless the owner's switch is on.
   const usbPhoneOn = createChannelsSwitch({ id: USB_PHONE_SWITCH, readLook: () => pages?.read('wizard-look', 'look.json')?.text, ttlMs: 0 })
-  const phoneTools = usbPhoneTools({ on: usbPhoneOn, runtime: () => agentRuntime })
+  const phoneTools = usbPhoneTools({ on: usbPhoneOn, runtime: () => agentRuntime, runtimeUrl: options.agentRuntimeUrl })
   lifetime.own(() => { try { devices.flush() } catch { /* optional metadata must not block shutdown */ } })
   // wizard_disk (disk-space.mjs, wizard-app-manager issue 1887): the App Manager's disk reading, while its switch is on.
   const diskFile = bridgeOsHome ? join(bridgeOsHome, 'disk-space.json') : ''

@@ -4779,8 +4779,15 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     if (s.kind === 'main') {
       assert.equal((await names()).length, 5); assert.equal((await call()).content[0].text, '{"phones":[]}')
       assert.deepEqual(s.phoneCalls, [{ action: 'state', payload: {} }])
+      // wizard-app-manager issue 1915: a hand-installed helper without the phone is named as one, with the next step.
+      s.phoneHelper.old = true
+      const old = await call()
+      assert.equal(old.isError, true); assert.match(old.content[0].text, /installed by hand.*wam agent-runtime/u)
     } else {
-      assert.deepEqual(await names(), [], 'a routed agent is never offered the phone'); assert.equal((await call()).isError, true)
+      s.phoneHelper.old = true
+      assert.deepEqual(await names(), [], 'a routed agent is never offered the phone')
+      const refused = await call()
+      assert.equal(refused.isError, true); assert.doesNotMatch(refused.content[0].text, /helper|wam agent-runtime/u, 'nor told about the box\'s helper')
       assert.deepEqual(s.phoneCalls, [], 'a routed agent never reaches the helper')
     }
   },

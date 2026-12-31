@@ -135,9 +135,10 @@ const featureScenes = {
   'chats-daily-channel': kind => scene(kind, ({ root }) => ({ channelStore: true, channelDaily: true, dailyTimezone: 'UTC', dailyNow: () => dailyClock.at ?? Date.now(), schedulerNow: () => dailyClock.at ?? Date.now(), schedulerStatePath: join(root, 'schedules.sqlite3'), schedulerTimezone: 'UTC', schedulerEnabled: false, heavyToken: dailyScheduleToken })),
   'capability-registry': kind => scene(kind, ({ root }) => ({ pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false, agentBridge: true, bridgeWriteSkills: false, mcpToken: 'parity-main-gateway', agentGatewayUrl: 'http://gateway/wizard/mcp', bridgeWatchMs: 0 })),
   'usb-phone': kind => {
-    const phoneCalls = []
+    const phoneCalls = [], phoneHelper = { old: false }
     return scene(kind, ({ root }) => ({ pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false, agentBridge: true, bridgeWriteSkills: false, mcpToken: 'parity-main-gateway', agentGatewayUrl: 'http://gateway/wizard/mcp',
-      agentRuntime: { usbPhone: async (action, payload) => { phoneCalls.push({ action, payload }); return { phones: [] } } } })).then(s => Object.assign(s, { phoneCalls }))
+      agentRuntimeUrl: 'http://127.0.0.1:7795', // a helper installed by hand
+      agentRuntime: { usbPhone: async (action, payload) => { phoneCalls.push({ action, payload }); if (phoneHelper.old) throw Object.assign(new Error('not_found'), { code: 'not_found' }); return { phones: [] } } } })).then(s => Object.assign(s, { phoneCalls, phoneHelper }))
   },
   'chats-channels-switch': kind => scene(kind, ({ root }) => ({ pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false, channelAutoEmojiTtlMs: 0, canonicalSessionListing: true, canonicalSessionCacheMs: 0, fixtureSearchIndex: true, agentBridge: true, bridgeWriteSkills: false, mcpToken: 'parity-main-gateway', agentGatewayUrl: 'http://gateway/wizard/mcp' })),
   'chats-agent-filing': kind => scene(kind, ({ root }) => ({ channelStore: true, channelDaily: false, channelFirstPosts: true, routedOwnerTurns: true, canonicalSessionListing: true, canonicalSessionCacheMs: 0, fixtureSearchIndex: true, schedulerStatePath: join(root, 'schedules.sqlite3'), schedulerTimezone: 'UTC', schedulerEnabled: false })),
