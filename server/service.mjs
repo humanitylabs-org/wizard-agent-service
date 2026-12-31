@@ -5561,6 +5561,11 @@ function buildWizardServer(options, lifetime) {
     // everyone (the wizard/catch-up-sent switch was removed) wherever the agent inbox keeps the Sent log.
     sentOn: () => agentInboxOn(),
     readSent: (listing) => catchUpSentThreads(listing),
+    chatNow: (id) => {
+      let working = false
+      try { working = sessionTurnsOf(inboxQueue(MAIN_AGENT_ID), id).some(turn => turn.terminalAt == null) } catch { /* no queue: its last message decides */ }
+      return { working, snoozedAt: threadDispositionStore.deferredAt('direct', id) }
+    },
     readSession: async (id) => {
       try { const value = await hermesJson(`/api/sessions/${encodeURIComponent(id)}`); return value?.session ?? (value?.id ? value : null) }
       catch { return null }

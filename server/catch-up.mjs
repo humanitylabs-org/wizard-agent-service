@@ -250,10 +250,11 @@ function emptyState() { return { schema: 1, last: null, history: [], shown_recor
  * listed, archived, hidden, snoozed, working, smart, last, delivery }` (`listed`: inside the chat listing the shell
  * reads; `archived` is only known for those; `smart`: Smart inbox is on, `last` his newest Sent row, `delivery` a
  * scheduled or pinned thread), and `readSession(id)` reads one unlisted thread's Hermes row (null when it is gone).
+ * Issue 1062: `chatNow(id)` tells a chat's `{ snoozedAt (ms, 0 when not), working }` right now, Sent log or not.
  * Issue 891 (`readListing()` given): one chat listing per catch-up, read with a retry (readListingWithRetry), shared
  * by both reads: `readChats(listing)` and `readSent(listing)` get `listing()`, which resolves to its rows.
  */
-export function createCatchUp({ statePath = '', now = Date.now, inbox = null, readChats, readTurns, archiveChat, skipThreads = () => [], sentOn = () => false, readSent = async () => [], readSession = async () => null, readListing = null, sleep = undefined, readBudgetMs = READ_BUDGET_MS, clock = () => performance.now(), clearWaitMs = CLEAR_WAIT_MS, appTools = true, log = line => console.warn(`[catch-up] ${line}`) } = {}) {
+export function createCatchUp({ statePath = '', now = Date.now, inbox = null, readChats, readTurns, archiveChat, skipThreads = () => [], sentOn = () => false, readSent = async () => [], readSession = async () => null, chatNow = () => ({}), readListing = null, sleep = undefined, readBudgetMs = READ_BUDGET_MS, clock = () => performance.now(), clearWaitMs = CLEAR_WAIT_MS, appTools = true, log = line => console.warn(`[catch-up] ${line}`) } = {}) {
   let state = emptyState()
   if (statePath && existsSync(statePath)) {
     try {
@@ -498,7 +499,10 @@ export function createCatchUp({ statePath = '', now = Date.now, inbox = null, re
     const no = unread ? 'open' : 'changed'
     if (row?.archived) return 'gone'
     if (needsRow && !row) return no
-    if (row && (row.hidden || row.snoozed || row.working)) return no
+    if (row && (row.hidden || row.working || (kind !== 'chat' && row.snoozed))) return no
+    // A listed chat may have been snoozed all along; only a snooze since the catch-up keeps it.
+    const current = chatNow(id)
+    if (current.working || current.snoozedAt > last.at) return no
     if (unread && !unread.listed) {
       const session = await readSession(id)
       if (session?.archived) { state.cleared[id] = { at: now() }; return 'gone' }
@@ -581,7 +585,7 @@ export function createCatchUp({ statePath = '', now = Date.now, inbox = null, re
       if (!last.open) return refuse('That catch-up was made before an update of WizardOS and does not know everything it counted. Run a new catch-up first; nothing was cleared.')
       // A keep that can't be matched would clear what he asked to keep: nothing is cleared then.
       if (args.keep != null && (!Array.isArray(args.keep) || args.keep.length > MAX_KEEP || args.keep.some(v => typeof v !== 'string' || !v || v.length > 180))) return refuse('keep must be a list of ids from this catch-up. Nothing was cleared.')
-      const unknown = keepIds.filter(id => !has(last.chats, id) && !has(last.sent, id) && !isOpenChat(last, id) && !has(last.open.records, id) && !waitingChat(last, id) && !inbox?.get(id))
+      const unknown = keepIds.filter(id => !has(last.chats, id) && !has(last.sent, id) && !isOpenChat(last, id) && !has(last.open.records, id) && !waitingChat(last, id) && !(last.open.asks || []).includes(id))
       if (unknown.length) return refuse(`Nothing was cleared: keep takes ids from this catch-up, and these are not in it: ${unknown.slice(0, 20).map(id => clip(id, 60)).join(', ')}. Use the ids on the list of open items that came with the owner's answer.`)
     }
     const keep = new Set(keepIds.filter(id => has(sentShown, id) || isOpenChat(last, id) || has(last.open?.records, id)))

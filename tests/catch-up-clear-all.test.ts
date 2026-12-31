@@ -33,7 +33,7 @@ function box({ chats = 0, sent = 0, records = 0, appTools = true, options = {} a
     readTurns: async (id: string) => { const c = all.get(id)!; return { data: [{ role: 'user', content: 'Synthetic ask', timestamp: c.at - 5 }, { role: 'assistant', content: `Synthetic answer\n${statusLine({ state: c.state ?? 'done', ask: 'x' })}`, timestamp: c.at }] } },
     archiveChat: async (id: string) => { all.get(id)!.archived = true },
     sentOn: () => true,
-    readSent: async () => [...all.values()].filter(c => c.sent).map(c => ({ id: c.id, title: c.title, at: c.at * 1000, listed: c.listed !== false, archived: Boolean(c.archived), hidden: false, snoozed: false, working: Boolean(c.working) })),
+    readSent: async () => [...all.values()].filter(c => c.sent).map(c => ({ id: c.id, title: c.title, at: c.at * 1000, listed: c.listed !== false, archived: c.listed !== false && Boolean(c.archived), hidden: false, snoozed: false, working: Boolean(c.working) })),
     readSession: async (id: string) => { const c = all.get(id); return c ? { id, title: c.title, archived: Boolean(c.archived), last_active: c.at } : null },
     ...options,
   })
@@ -107,12 +107,35 @@ describe('clear {all: true}', () => {
     const b = box({ chats: 3, records: 3 })
     await b.start()
     b.answer('clear except philosopher')
-    for (const keep of [['philosopher'], 'wizard_c1', [b.ids[0], 7]]) {
+    const later = b.inbox.capture({ thread_id: 'wizard_bg_later', title: 'Filed after the catch-up', ask: 'Later', kind: 'result' }).record.id
+    for (const keep of [['philosopher'], [later], 'wizard_c1', [b.ids[0], 7]]) {
       const out = await b.clear({ all: true, keep })
       expect(out.error).toBe(true)
       expect(out.text).toMatch(/nothing was cleared/iu)
     }
     expect(b.openRecords().length + b.openChats().length).toBe(6)
+  })
+
+  it('a Sent chat past the listing: a hand-archived one is remembered, a cleared one is left out of the Sent log', async () => {
+    const b = box({ sent: 202 })
+    for (const id of ['wizard_s200', 'wizard_s201']) b.all.get(id)!.listed = false
+    await b.start()
+    b.all.get('wizard_s201')!.archived = true
+    b.answer('clear')
+    await b.clear({ all: true })
+    expect(b.openChats()).toEqual([])
+    expect(Object.keys(b.catchUp.cleared()).sort()).toEqual(['wizard_s200', 'wizard_s201'])
+  })
+
+  it('leaves a chat snoozed or set to work since, also with no Sent log; one snoozed before the catch-up is cleared', async () => {
+    const now: Record<string, any> = { wizard_c0: { snoozedAt: clock - 60_000 } }
+    const b = box({ chats: 4, options: { sentOn: () => false, chatNow: (id: string) => now[id] ?? {} } })
+    await b.start()
+    now.wizard_c1 = { snoozedAt: clock }
+    now.wizard_c2 = { working: true }
+    b.answer('clear')
+    await b.clear({ all: true })
+    expect(b.openChats()).toEqual(['wizard_c1', 'wizard_c2'])
   })
 
   it('answers in time and goes on in the background; a keep said meanwhile still counts', async () => {
