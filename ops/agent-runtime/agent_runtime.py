@@ -1541,6 +1541,22 @@ def offline_census(driver, agent: dict) -> dict:
     return {**after, "ids": index['ids']}
 
 
+def same_hermes_images() -> set[str]:
+    """Local image IDs of the approved lock's replaced engine images that carry the locked Hermes itself.
+
+    Such a lock move changed only the image's add-ons (wizard-app-store#115: the Claude plugin), so an agent on
+    one keeps its start and config changes. Any other Hermes stays behind the promotion gate.
+    """
+    lock = hermes_lock.load()
+    if lock['state'] != 'approved':
+        return set()
+    rows = lock.get('previous') or []
+    refs = [row['runtime_image'] for row in (rows if isinstance(rows, list) else [rows])
+            if all(row['hermes'].get(k) == lock['hermes'][k] for k in ('tag', 'commit', 'image'))]
+    ids = (docker(['image', 'inspect', '--format', '{{.Id}}', ref], timeout=60, check=False).stdout.strip() for ref in refs)
+    return {i for i in ids if re.fullmatch(r'sha256:[0-9a-f]{64}', i)}
+
+
 def guard_image_change(driver, agent):
     """Never converge an existing agent to a different Hermes during config/start.
 
@@ -1556,7 +1572,7 @@ def guard_image_change(driver, agent):
         raise RuntimeFailure('hermes_image_identity_ambiguous', 409)
     current = docker(['inspect', '--format', '{{.Image}}', ids[0]], timeout=60).stdout.strip()
     target = docker(['image', 'inspect', '--format', '{{.Id}}', DEFAULT_IMAGE], timeout=60, check=False).stdout.strip()
-    if re.fullmatch(r'sha256:[0-9a-f]{64}', current) and current == target:
+    if re.fullmatch(r'sha256:[0-9a-f]{64}', current) and (current == target or current in same_hermes_images()):
         return
     try:
         hermes_lock.authorize()

@@ -34,7 +34,7 @@ class SharedLockTests(unittest.TestCase):
         image = 'sha256:' + 'a' * 64
         def result(value):
             return SimpleNamespace(stdout=value, returncode=0)
-        with patch.object(runtime, 'docker', side_effect=[result('container'), result(image), result('sha256:' + 'b' * 64)]), patch.object(driver, 'apply') as apply:
+        with patch.object(runtime, 'docker', side_effect=[result('container'), result(image), result('sha256:' + 'b' * 64), result(''), result('')]), patch.object(driver, 'apply') as apply:
             with self.assertRaises(runtime.RuntimeFailure) as exc:
                 runtime.lifecycle_action(driver, agent, 'apply')
         self.assertEqual(exc.exception.code, 'hermes_updates_paused')
@@ -45,6 +45,33 @@ class SharedLockTests(unittest.TestCase):
         with patch.object(runtime, 'docker', return_value=result('')), patch.object(driver, 'apply', return_value={'ok': True}) as apply:
             runtime.lifecycle_action(driver, agent, 'apply')
         apply.assert_called_once()
+
+    def test_agent_on_a_replaced_image_of_the_same_hermes_still_starts(self):
+        # wizard-app-store#115: v0.23.6-wizard2 -> wizard3 changed only the Claude plugin. Agents made on wizard2
+        # keep their start and config changes; an agent on another Hermes still waits for the promotion.
+        lock = json.loads((ROOT / 'ops/agent-runtime/hermes-lock.json').read_text())
+        same = [r for r in lock['previous'] if r['hermes']['commit'] == lock['hermes']['commit']]
+        other = [r for r in lock['previous'] if r['hermes']['commit'] != lock['hermes']['commit']]
+        self.assertTrue(same and other)
+        driver = runtime.ComposeDriver(SimpleNamespace(), runtime.DEFAULT_IMAGE, 'proxy')
+        agent = {'id': 'fixture', 'runtime': {'app_id': 'agent-fixture'}}
+
+        def start_on(row, state='approved'):
+            def docker(args, **_):
+                out = 'container' if args[0] == 'ps' else row['runtime_image'].split('@')[1] if args[0] == 'inspect' else args[-1].split('@')[1]
+                return SimpleNamespace(stdout=out + '\n', returncode=0)
+            with patch.object(runtime, 'docker', side_effect=docker), patch.object(driver, 'start', return_value={'ok': True}), \
+                    patch.object(runtime.hermes_lock, 'load', return_value={**lock, 'state': state}):
+                return runtime.lifecycle_action(driver, agent, 'start')
+
+        for row in same:
+            self.assertEqual(start_on(row), {'ok': True})
+            with self.assertRaises(runtime.RuntimeFailure):
+                start_on(row, state='frozen')
+        for row in other:
+            with self.assertRaises(runtime.RuntimeFailure) as exc:
+                start_on(row)
+            self.assertEqual(exc.exception.code, 'hermes_updates_paused')
 
     def test_cli_refuses_unreviewed_image_before_opening_credentials(self):
         import contextlib
