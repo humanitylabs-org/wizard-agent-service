@@ -48,14 +48,25 @@ const WORDS = {
   job_not_started: 'The box could not start that job.',
   jobs_file_invalid: 'The jobs file on the box (~/.config/wizard-usb-phone/jobs.json) is not valid. The owner can check it against docs/USB_PHONE.md.',
   jobs_file_unsafe: 'The jobs file on the box can be changed by other users, so no job runs. The owner can fix it with: chmod 700 ~/.config/wizard-usb-phone && chmod 600 ~/.config/wizard-usb-phone/jobs.json',
-  not_found: 'This box\'s helper does not know the USB phone yet. It arrives with the next WizardOS update.',
   runtime_unreachable: 'The box\'s helper is not answering, so the phone can\'t be reached. Try again in a minute.',
+}
+
+// A box whose helper can't do the phone (wizard-app-manager issue 1915). WizardOS installs and updates the helper only in
+// standard mode, on a unix: socket; one on an http address was installed by hand and no update ever replaces it.
+const ALONGSIDE = 'On this box the main agent runs on the box itself (alongside mode), and WizardOS updates do not install or change a helper there. In your terminal, use the box\'s own adb and run its phone scripts directly, for example: adb devices. If adb is missing, the owner can install it with: sudo apt install adb'
+const NO_HELPER = 'The Agent Service is not connected to a WizardOS helper on this box, so the USB phone can\'t be reached. The owner can run this on the box: wam agent-runtime. It connects the helper, or says why it can\'t and what to do.'
+const HAND_INSTALLED = 'The helper on this box was installed by hand and has no USB phone support. WizardOS updates never replace it. The owner can run this on the box: wam agent-runtime. It says how to change to WizardOS\'s own helper.'
+const OLD_HELPER = 'The helper on this box is older than the USB phone tools. A WizardOS update brings the new one. If an update was just installed, the owner can run this on the box: wam agent-runtime. It updates the helper now, or says why it can\'t.'
+const noPhoneHelper = ({ url, launchMode }) => {
+  if (launchMode === 'alongside') return ALONGSIDE
+  if (!url) return NO_HELPER
+  return url.startsWith('unix:') ? OLD_HELPER : HAND_INSTALLED
 }
 
 const text = (value, isError = false) => ({ content: [{ type: 'text', text: value }], ...(isError ? { isError: true } : {}) })
 
-/** `on()` = the owner's switch; `runtime()` = the helper client (null on a box without the helper). */
-export function usbPhoneTools({ on, runtime }) {
+/** `on()` = the owner's switch; `runtime()` = the helper client (null on a box without the helper), at `runtimeUrl`. */
+export function usbPhoneTools({ on, runtime, runtimeUrl = '', launchMode = process.env.WIZARD_SETUP_MODE }) {
   return {
     list: (agentId) => (agentId === MAIN_AGENT_ID && on() ? TOOLS.map((t) => t.tool) : []),
     async call(name, args = {}, agentId) {
@@ -65,10 +76,11 @@ export function usbPhoneTools({ on, runtime }) {
       const known = found.tool.inputSchema.properties
       if (Object.keys(args).some((key) => !Object.hasOwn(known, key))) return text(WORDS.invalid_payload, true)
       const helper = runtime()
-      if (!helper) return text('This box has no helper for the USB phone.', true)
+      if (!helper) return text(noPhoneHelper({ url: '', launchMode }), true)
       try {
         return text(JSON.stringify(await helper.usbPhone(found.action, args)))
       } catch (error) {
+        if (error?.code === 'not_found') return text(noPhoneHelper({ url: String(runtimeUrl), launchMode }), true)
         return text(Object.hasOwn(WORDS, error?.code) ? WORDS[error.code] : 'The phone action failed on the box. Try again.', true)
       }
     },

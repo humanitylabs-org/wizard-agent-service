@@ -93,8 +93,20 @@ it('serves no other agent kind, and says plainly when the box cannot reach a pho
   }
   expect(calls).toEqual([])
   expect((await tools.call('usb_phone_screen', {}, 'hermes'))?.content[0].text).toContain('tap Allow')
-  const old = usbPhoneTools({ on: () => true, runtime: () => failing('not_found') as any })
-  expect((await old.call('usb_phone_state', {}, 'hermes'))?.content[0].text).toContain('next WizardOS update')
-  const none = usbPhoneTools({ on: () => true, runtime: () => null })
-  expect((await none.call('usb_phone_state', {}, 'hermes'))?.isError).toBe(true)
+})
+
+// wizard-app-manager issue 1915: an old or missing helper gets the answer that is true for this box.
+it.each([
+  ['alongside', 'http://127.0.0.1:7795', /alongside mode.*adb devices/u],
+  ['alongside', '', /alongside mode.*adb devices/u],
+  ['', 'http://127.0.0.1:7795', /installed by hand.*wam agent-runtime/u],
+  ['', 'unix:/run/wizard-agent-runtime/runtime.sock', /older than the USB phone tools.*wam agent-runtime/u],
+  ['', '', /not connected to a WizardOS helper.*wam agent-runtime/u],
+])('without phone support in the helper it says what is true here (mode "%s", helper "%s")', async (launchMode, runtimeUrl, words) => {
+  const old = { usbPhone: async () => { throw Object.assign(new Error('not_found'), { code: 'not_found' }) } }
+  const tools = usbPhoneTools({ on: () => true, runtime: () => (runtimeUrl ? old : null) as any, runtimeUrl, launchMode })
+  const reply = await tools.call('usb_phone_state', {}, 'hermes')
+  expect(reply?.isError).toBe(true)
+  expect(reply?.content[0].text).toMatch(words)
+  expect(reply?.content[0].text).not.toContain('next WizardOS update')
 })
