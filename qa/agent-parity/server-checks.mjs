@@ -4673,13 +4673,14 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     assert.ok(first.includes('Pick Saturday or Sunday') && first.includes('Synthetic request: Synthetic desk order'), 'each chat carries its ask and the owner\u2019s last message')
     for (const id of Object.values(ids)) assert.ok(first.includes(`id ${id}`), `record ${id} is listed`)
     assert.ok(first.indexOf(`id ${ids.confirm}`) > first.indexOf('Waiting on the owner'), 'the confirm ask is a step-two item')
-    assert.deepEqual([(await record(ids.done)).state, (await record(ids.fyi)).state], ['archived', 'archived'], 'finished and FYI records shown are marked seen')
+    assert.deepEqual([(await record(ids.done)).state, (await record(ids.fyi)).state], ['new', 'new'], 'finished and FYI records stay open until he answers (issue 1062)')
     assert.ok((await record(ids.confirm)).caught_up_at, 'the confirm ask shown is stamped seen')
     // Nothing is cleared before the owner answers.
     const early = await tool({ action: 'clear', chats: ['wizard_parity_cu_a'] })
     assert.equal(early.isError, true, 'clear before the owner answers is refused')
     assert.notEqual(s.sessions.get('wizard_parity_cu_a').archived, true)
-    await turn('wizard_parity_cu1', 'clear')
+    const answer = await turn('wizard_parity_cu1', 'clear')
+    assert.ok(answer.includes('Clear all covers (2)') && [ids.done, ids.fyi, ids.confirm, 'wizard_parity_cu_a'].every(id => answer.includes(`id ${id}`)), 'his answer turn carries the open items with their ids (issue 1062)')
     const outside = await tool({ action: 'clear', chats: ['wizard_parity'] })
     assert.match(outside.content[0].text, /Cleared 0\./u, 'a chat the catch-up did not show is never archived')
     const cleared = await tool({ action: 'clear', chats: ['wizard_parity_cu_a'], records: [ids.confirm] })
@@ -4688,6 +4689,9 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     assert.deepEqual(createArchiveLog({ path: join(s.root, 'archive-log.jsonl') }).read('wizard_parity_cu_a').map(r => [r.archived, r.source, r.by]),
       [[true, 'catch-up', 'service']], 'the catch-up archive names its source (issue 764)')
     assert.equal((await record(ids.confirm)).state, 'archived')
+    const everything = await tool({ action: 'clear', all: true, keep: [ids.fyi] })
+    assert.ok(!everything.isError, everything.content?.[0]?.text)
+    assert.deepEqual([(await record(ids.done)).state, (await record(ids.fyi)).state], ['archived', 'new'], 'all: true clears the counted records and leaves the kept one (issue 1062)')
     const deferred = await tool({ action: 'defer', chats: ['wizard_parity_cu_b'], items: ['Synthetic mail from Sam'] })
     assert.ok(!deferred.isError, deferred.content?.[0]?.text)
     // A second catch-up right after says nothing new; the deferred item is skipped by name.
@@ -5554,6 +5558,19 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     assert.ok(!note.includes('list my installed apps') && !note.includes('Check the apps'), 'main: no app step without app tools')
     assert.ok(!note.includes('call wizard_catch_up'), 'main: no wizard_catch_up call without the gateway')
     assert.ok(note.includes('Do not look for those tools and do not tell the owner they are missing.'), 'main: says once there are none')
+    // Issue 1062: his plain Clear all is done by the Service, with no tool call by the agent.
+    for (const r of s.runs.values()) if (['running', 'queued'].includes(r.status)) Object.assign(r, { status: 'completed', output: 'Synthetic reply', updated_at: Date.now() / 1000 })
+    await s.request(`/v1/runs/${runId}`)
+    assert.notEqual(s.sessions.get(id).archived, true, 'main: nothing is archived before his answer')
+    const seenBefore = s.seen.length
+    const tapped = (await (await s.request('/v1/runs', post({ session_id: thread, input: 'Tapped Clear all · Clear all' }))).json()).run_id
+    let told
+    for (let n = 0; n < 200 && !told; n++) {
+      told = s.seen.slice(seenBefore).filter(r => r.method === 'POST' && r.path.endsWith('/v1/runs') && r.body?.session_id === thread).at(-1)
+      if (!told) { await s.request(`/v1/runs/${tapped}`); await new Promise(r => setTimeout(r, 50)) }
+    }
+    assert.equal(s.sessions.get(id).archived, true, 'main: Clear all archives the chat without the tool')
+    assert.ok(String(told?.body.instructions || '').includes('has done it for you. Cleared 1: 1 chat.'), 'main: the agent is told what was cleared')
   },
   // Issue 890: Hermes 0.22.7 stores the owner's follow-ups admitted through /v1/runs as internal_notification with a
   // submission_id. On main the list's request clock and preview follow the newest of them (a gateway wake with the

@@ -662,6 +662,17 @@ export class AgentInboxStore {
     return { ...record }
   }
 
+  /** Archive many records in one write (issue 1062: Clear all). Returns the ids archived. */
+  archiveMany(ids) {
+    const t = this.now(), done = []
+    for (const id of ids) {
+      const record = RECORD_ID.test(String(id)) ? this.data.records[id] : null
+      if (record) { Object.assign(record, { state: 'archived', updated_at: t }); done.push(id) }
+    }
+    if (done.length) this.#save()
+    return done
+  }
+
   /** A signal sweep (issue 550): park items that sat on PARK_AFTER sweeps unanswered, pick what the card shows
    *  (caps in code), mark the shown Waiting items surfaced (one more sweep each), archive the shown Done items and
    *  the counted Later/FYI ones, and keep the card. Returns the stored card. */
