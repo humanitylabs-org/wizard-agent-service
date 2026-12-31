@@ -3310,6 +3310,10 @@ function buildWizardServer(options, lifetime) {
     : postWithoutTransportDeadline
   const voiceJobs = createVoiceJobs({ keep: (result) => result.status === 200 && !!result.body?.text })
   const voiceJobHoldMs = { sync: 170_000, async: 20_000, poll: 20_000, ...(options.voiceJobHoldMs || {}) }
+  // An installed app's box side may have its own audio transcribed here with its app token (wizard-messenger issue 977:
+  // voice notes are transcribed as they arrive, with no page open).
+  const appVoicePath = (method, path) => (method === 'POST' && path === '/wizard/voice/transcribe')
+    || (method === 'GET' && /^\/wizard\/voice\/transcribe\/jobs\/[0-9a-f]{32}$/u.test(path))
   const voiceAsync = (request) => /\brespond-async\b/i.test(String(request.headers.prefer || ''))
   async function sendVoiceJob(response, job, holdMs, follows) {
     const gone = new AbortController()
@@ -4394,6 +4398,8 @@ function buildWizardServer(options, lifetime) {
   // transcriber (the Speaches-based `transcriber` app) has no such /health but lists its models on /v1/models,
   // and it is usable exactly when it lists at least one: that model is what every transcription request names.
   // Unreachable is `reachable: false`; reachable with no model is honest `ready: false`.
+  // `private`: nobody but the owner can read the audio. Attested, or one of the Voice Service's own-machine profiles.
+  const PRIVATE_SPEECH = new Set(['local-box', 'local-host', 'private-remote'])
   const VOICE_NAMES = { tinfoil: 'Tinfoil', 'openai-compatible': 'OpenAI', local: 'Local model' }
   // The transcription model in a /v1/models listing. Speaches also lists helper models (e.g. silero_vad_v5,
   // task voice-activity-detection) even when no speech model is installed, so when entries carry a task only
@@ -4445,6 +4451,7 @@ function buildWizardServer(options, lifetime) {
         name: VOICE_NAMES[provider] ?? 'Managed by Wizard',
         model: typeof health.value.model === 'string' ? health.value.model.slice(0, 120) : '',
         attested: health.value.attested === true,
+        private: health.value.attested === true || PRIVATE_SPEECH.has(health.value.privacy),
       }
     } else if (health.reachable) {
       const models = await sttProbeGet('/v1/models', timeoutMs)
@@ -4455,7 +4462,7 @@ function buildWizardServer(options, lifetime) {
         if (first) sttModelConfirmed = { ...sttModelCache }
       }
       if (first) {
-        value = { reachable: true, ready: true, provider: 'local', name: VOICE_NAMES.local, model: first.id.slice(0, 200), attested: false }
+        value = { reachable: true, ready: true, provider: 'local', name: VOICE_NAMES.local, model: first.id.slice(0, 200), attested: false, private: true }
       } else {
         value = { reachable: true, ready: false, provider: models.ok ? 'local' : '', name: models.ok ? 'No voice model installed' : 'Voice unavailable', model: '', attested: false }
       }
@@ -8584,6 +8591,8 @@ function buildWizardServer(options, lifetime) {
         || (url.pathname.startsWith('/wizard/v1/agent-inbox') && agentInboxOn() && Boolean(inboxAppOf(request)))
         // An app's wake event (wizard-os issue 634) with its own app token; the route still checks the app's grants.
         || (url.pathname === '/wizard/v1/agent-events' && appWakeOn() && Boolean(inboxAppOf(request)))
+        // An app's own voice notes (wizard-messenger issue 977) with its own app token; the route checks the transcriber is private.
+        || (appVoicePath(request.method, url.pathname) && Boolean(inboxAppOf(request)))
         // The App Manager's owner door for scheduled app checks (issue 1035), with the key only it and this Service hold.
         || (url.pathname === APP_CHECKS_PATH && throughOwnerDoor(request, bridge?.ownerDoor()))
       )
@@ -10326,7 +10335,7 @@ function buildWizardServer(options, lifetime) {
 
       if (url.pathname === '/wizard/voice/status' && request.method === 'GET') {
         if (requireAccess && !await accessVerified(request, accessVerifier)) { sendJson(response, 403, { error: 'access_required' }); return }
-        const { reachable, ...status } = await sttReadiness({ fresh: true })
+        const { reachable, private: _private, ...status } = await sttReadiness({ fresh: true })
         sendJson(response, reachable ? 200 : 503, status)
         return
       }
@@ -10376,8 +10385,17 @@ function buildWizardServer(options, lifetime) {
         finally { clearTimeout(timer) }
         return
       }
+      const voiceApp = appVoicePath(request.method, url.pathname) && !tailnetIngress && principalOf(request).kind !== 'agent' ? inboxAppOf(request) : ''
       if (url.pathname === '/wizard/voice/transcribe' && request.method === 'POST') {
-        if (requireAccess && !await accessVerified(request, accessVerifier)) { sendJson(response, 403, { error: 'access_required' }); return }
+        if (!voiceApp && requireAccess && !await accessVerified(request, accessVerifier)) { sendJson(response, 403, { error: 'access_required' }); return }
+        if (voiceApp) {
+          // No owner tapped anything here, so the audio only goes to a transcriber nobody else can read (DECISIONS 118):
+          // an attested enclave or a model on the owner's own machines. Anything else is refused, never rerouted.
+          if (skinOriginRefused(request)) { sendJson(response, 403, { error: 'cross_origin_request' }); return }
+          const stt = await sttReadiness()
+          if (!stt.ready) { sendJson(response, 503, { error: 'transcriber_unavailable' }, { 'Retry-After': '30' }); return }
+          if (!stt.private) { sendJson(response, 409, { error: 'transcriber_not_private', check: 'voice.private_only' }); return }
+        }
         const contentType = String(request.headers['content-type'] ?? '').toLowerCase()
         // The native WizardOS orb records AAC ADTS (crash-safe on disk) and labels it audio/aac.
         const audioType = /^audio\/(webm|ogg|mp4|wav|x-m4a|aac|x-aac|mpeg)(?:;|$)/.exec(contentType)
@@ -10426,7 +10444,7 @@ function buildWizardServer(options, lifetime) {
       }
       const voiceJobMatch = url.pathname.match(/^\/wizard\/voice\/transcribe\/jobs\/([0-9a-f]{32})$/)
       if (voiceJobMatch && request.method === 'GET') {
-        if (requireAccess && !await accessVerified(request, accessVerifier)) { sendJson(response, 403, { error: 'access_required' }); return }
+        if (!voiceApp && requireAccess && !await accessVerified(request, accessVerifier)) { sendJson(response, 403, { error: 'access_required' }); return }
         const job = voiceJobs.get(voiceJobMatch[1])
         if (!job) { sendJson(response, 404, { error: 'voice_job_not_found' }); return }
         await sendVoiceJob(response, job, voiceJobHoldMs.poll, true)
