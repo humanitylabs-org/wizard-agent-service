@@ -10398,11 +10398,11 @@ function buildWizardServer(options, lifetime) {
         }
         const contentType = String(request.headers['content-type'] ?? '').toLowerCase()
         // The native WizardOS orb records AAC ADTS (crash-safe on disk) and labels it audio/aac.
-        const audioType = /^audio\/(webm|ogg|mp4|wav|x-m4a|aac|x-aac|mpeg)(?:;|$)/.exec(contentType)
+        const audioType = /^audio\/(webm|ogg|mp4|wav|x-m4a|aac|x-aac|mpeg|amr|3gpp|x-caf)(?:;|$)/.exec(contentType)
         if (!audioType) { sendJson(response, 415, { error: 'audio_required' }); return }
         const data = await readBoundedBody(request, WIZARD_VOICE_UPLOAD_LIMIT)
         if (!data.length) { sendJson(response, 400, { error: 'empty_audio' }); return }
-        const voiceExt = { webm: 'webm', ogg: 'ogg', mp4: 'm4a', wav: 'wav', 'x-m4a': 'm4a', aac: 'aac', 'x-aac': 'aac', mpeg: 'mp3' }[audioType[1]]
+        const voiceExt = { webm: 'webm', ogg: 'ogg', mp4: 'm4a', wav: 'wav', 'x-m4a': 'm4a', aac: 'aac', 'x-aac': 'aac', mpeg: 'mp3', amr: 'amr', '3gpp': '3gp', 'x-caf': 'caf' }[audioType[1]]
         const named = safeHeader(request.headers['x-wizard-filename'], `wizard-voice.${voiceExt}`, 120).replaceAll('/', '_').replaceAll('\\', '_')
         // Older shells name every non-mp4/ogg take voice.webm; the transcriber trusts the extension, so match it to the bytes' declared type.
         const filename = named.replace(/\.[a-z0-9]{1,5}$/i, '') + `.${voiceExt}`
