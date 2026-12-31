@@ -3469,7 +3469,12 @@ function buildWizardServer(options, lifetime) {
   const ownerZone = () => options.schedulerTimezone || readSettings(settingsPath).settings.clock.timezone || FALLBACK_ZONE
   const zoneTools = ownerZoneTool({ settingsPath, zone: ownerZone, now: options.schedulerNow ?? Date.now,
     mayChange: (agentId) => agentId === GATEWAY_MAIN_AGENT || agentId === readSettings(settingsPath, settingsOptions).settings.agents.default_agent_id,
-    follow: () => { systemJobs?.followOwnerZone(); return (scheduler?.followOwnerZone() || []).map((job) => scheduler.project(job)) } })
+    follow: (agentId) => {
+      systemJobs?.followOwnerZone()
+      return (scheduler?.followOwnerZone() || []).filter((job) => (job.agent === 'main' ? GATEWAY_MAIN_AGENT : job.agent) === agentId).map((job) => scheduler.project(job))
+    } })
+  // While settings.json can't be read nothing moves: the fallback zone is not the owner's word.
+  const zoneKnown = () => readSettings(settingsPath).source !== 'invalid'
   // wizard_remind / wizard_tips on the gateway (server/onboarding.mjs); bound once the scheduler exists below.
   let onboarding = null
   // Five-choice first chat (issue 650, first-chat.mjs; on for everyone, the wizard/first-chat-goals switch was removed):
@@ -7945,7 +7950,7 @@ function buildWizardServer(options, lifetime) {
   const scheduler = options.schedulerStatePath ? new Scheduler({
     statePath: resolve(String(options.schedulerStatePath)),
     hermesHome: options.schedulerHermesHome ?? '',
-    timezone: ownerZone, zoneBefore: () => zoneBefore(settingsPath),
+    timezone: ownerZone, zoneBefore: () => zoneBefore(settingsPath), zoneKnown,
     now: options.schedulerNow ?? Date.now,
     intervalMs: options.schedulerIntervalMs ?? 15_000,
     ...(options.schedulerTrickleMs !== undefined ? { trickleMs: options.schedulerTrickleMs } : {}),
@@ -8063,7 +8068,7 @@ function buildWizardServer(options, lifetime) {
     statePath: resolve(String(options.systemJobsStatePath)),
     hermesHome: options.systemJobsHermesHome || '',
     timers: options.systemJobsTimers ?? (hostJobsActive ? new SystemdJobTimers({ unitDir: options.systemJobsUnitDir, socketPath: options.systemJobsSocketPath }) : null),
-    notifier: bridge ? scheduleNotifier({ bridge, appsJsonPath }) : null, ownerZone, zoneBefore: () => zoneBefore(settingsPath),
+    notifier: bridge ? scheduleNotifier({ bridge, appsJsonPath }) : null, ownerZone, zoneBefore: () => zoneBefore(settingsPath), zoneKnown,
   }) : null
   if (systemJobs) {
     let socket = null, alertTimer = null

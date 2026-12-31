@@ -38,8 +38,8 @@ const TOOL = {
 const ok = (value) => ({ content: [{ type: 'text', text: JSON.stringify(value) }] })
 const bad = (text) => ({ isError: true, content: [{ type: 'text', text }] })
 
-/** `zone()`: the zone in use; `mayChange(agentId)`: whose word counts as the owner's; `follow()`: moves the schedules
- * now and returns the moved ones. */
+/** `zone()`: the zone in use; `mayChange(agentId)`: whose word counts as the owner's; `follow(agentId)`: moves
+ * every schedule now and returns that agent's own moved ones (another agent's names stay its own). */
 export function ownerZoneTool({ settingsPath, zone, mayChange = () => false, follow = () => [], now = Date.now }) {
   const answer = (more = {}) => {
     const name = zone()
@@ -59,8 +59,8 @@ export function ownerZoneTool({ settingsPath, zone, mayChange = () => false, fol
       if (!wanted) return bad('time_zone must be an IANA name such as America/New_York or Asia/Bangkok.')
       try { setOwnerZone(settingsPath, wanted) } catch { return bad('The time zone could not be saved. Try again.') }
       if (zone() !== wanted) return answer({ note: "Saved, but this Wizard's service is set to a fixed zone (WIZARD_SCHEDULER_TIMEZONE), so schedules stay on it." })
-      return answer({ moved_schedules: follow().filter((job) => job.when.cron).map((job) => ({ name: job.name, next_run: job.nextRun })),
-        note: 'Calendar and other apps follow within a minute or two. Schedules kept in another zone on purpose did not move.' })
+      return answer({ moved_schedules: follow(agentId).filter((job) => job.when.cron).map((job) => ({ name: job.name, next_run: job.nextRun })),
+        note: 'Every daily schedule that follows the owner moved; yours are listed. Calendar and other apps follow within a minute or two. Schedules kept in another zone on purpose, and scheduled app checks, stay as they were.' })
     },
   }
 }

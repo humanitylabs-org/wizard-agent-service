@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ownerZoneTool, zoneBefore, zoneName } from '../server/owner-clock.mjs'
 import { Scheduler } from '../server/scheduler.mjs'
+import { createWizardServer } from '../server/service.mjs'
 import { SystemJobs } from '../server/system-jobs.mjs'
 
 const BKK = 'Asia/Bangkok', NYC = 'America/New_York'
@@ -58,6 +59,9 @@ it('the App Manager took over a zone before this Service first ran: jobs of the 
   s.save(old)
   zone = NYC
   s.zoneBefore = () => BKK
+  s.zoneKnown = () => false
+  expect(s.followOwnerZone()).toEqual([])               // unreadable settings move nothing
+  s.zoneKnown = () => true
   expect(s.followOwnerZone().map((j: any) => j.timezone)).toEqual([NYC])
 })
 
@@ -108,4 +112,30 @@ it('the tool reads the zone for every agent and changes it only for the owner\'s
   expect(JSON.parse(call({ time_zone: 'america/new_york' }).content[0].text)).toMatchObject({ time_zone: NYC, date: '2026-12-31', time: '18:01' })
   expect(read()).toEqual({ schema: 1, clock: { timezone: NYC, day_starts_at: '05:00' }, kept: 1, owner_clock: { source: 'owner' } })
   expect(['UTC', 'New York', '+07:00', '', null].map(zoneName)).toEqual(['UTC', '', '', '', ''])
+})
+
+it('the real service: a zone saved in settings is the owner\'s word, and an agent hears only of its own schedules', async () => {
+  vi.stubEnv('HERMES_HOME', root); vi.stubEnv('WIZARD_OS_HOME', root)
+  const settingsPath = join(root, 'settings.json'), appsJsonPath = join(root, 'apps.json')
+  writeFileSync(settingsPath, JSON.stringify({ schema: 1, clock: { timezone: BKK }, owner_clock: { source: 'device', before: '' } }))
+  writeFileSync(appsJsonPath, JSON.stringify({ schema: 1, apps: [] }))
+  const server: any = createWizardServer({ requireAccess: false, upstreamOrigin: 'http://127.0.0.1:9', settingsPath, appsJsonPath, mcpToken: 'fixture-owner-clock', bridgeWriteSkills: false,
+    schedulerStatePath: join(root, 'schedules.sqlite3') } as any)
+  closers.push(() => vi.unstubAllEnvs(), () => new Promise(r => { server.closeAllConnections(); server.close(r) }))
+  await new Promise<void>(r => server.listen(0, '127.0.0.1', r))
+  const base = `http://127.0.0.1:${server.address().port}`
+  const post = async (path: string, body: any, method = 'POST', headers = {}) => (await fetch(base + path, { method, headers: { 'Content-Type': 'application/json', Origin: base, ...headers }, body: JSON.stringify(body) })).json() as any
+  await post('/wizard/v1/schedules', job())
+  await post('/wizard/v1/schedules', job({ name: 'Synthetic private plan', agent: 'helper' }))
+  const tool = async (time_zone: string) => JSON.parse((await post('/wizard/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'wizard_time_zone', arguments: { time_zone } } }, 'POST',
+    { Authorization: 'Bearer fixture-owner-clock', Accept: 'application/json, text/event-stream' })).result.content[0].text)
+  expect((await tool(BKK)).moved_schedules).toEqual([])
+  expect((await tool(NYC)).moved_schedules.map((j: any) => j.name)).toEqual(['Morning Report'])
+  const { schedules } = await (await fetch(`${base}/wizard/v1/schedules`)).json() as any
+  expect(schedules.map((j: any) => j.timezone)).toEqual([NYC, NYC])
+  writeFileSync(settingsPath, JSON.stringify({ schema: 1, clock: { timezone: NYC }, owner_clock: { source: 'device', before: '' } }))
+  await post('/wizard/v1/settings', { agent: { name: 'Synthetic' } }, 'PUT')
+  expect(JSON.parse(readFileSync(settingsPath, 'utf8')).owner_clock.source).toBe('device')
+  await post('/wizard/v1/settings', { clock: { timezone: BKK } }, 'PUT')
+  expect(JSON.parse(readFileSync(settingsPath, 'utf8')).owner_clock).toEqual({ source: 'owner' })
 })

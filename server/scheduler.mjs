@@ -260,7 +260,7 @@ export class Scheduler {
   get channels() { try { return this.channelsOn() === true } catch { return false } }
   // Daily channel (issue 527): `{on(), thread(agent, instant) -> {thread, title, channel} | null, isDaily(agent, channel)}`.
   get dailyOn() { try { return this.daily?.on?.() === true } catch { return false } }
-  constructor({ statePath, deliver, lookup = null, runStatus = null, onWatchResult = null, notifier = null, agentId = agent => agent, channels = false, daily = null, nightly = null, sweepAgent = null, now = Date.now, timezone = 'Asia/Bangkok', zoneBefore = () => '', hermesHome = '', intervalMs = 15_000, trickleMs = 60_000, maxInflight = 6, random = Math.random }) {
+  constructor({ statePath, deliver, lookup = null, runStatus = null, onWatchResult = null, notifier = null, agentId = agent => agent, channels = false, daily = null, nightly = null, sweepAgent = null, now = Date.now, timezone = 'Asia/Bangkok', zoneBefore = () => '', zoneKnown = () => true, hermesHome = '', intervalMs = 15_000, trickleMs = 60_000, maxInflight = 6, random = Math.random }) {
     if (!statePath) throw fail('scheduler state path required', 503)
     mkdirSync(dirname(statePath), { recursive: true, mode: 0o700 })
     this.db = new DatabaseSync(statePath)
@@ -336,6 +336,7 @@ export class Scheduler {
     this.nightly = typeof nightly === 'function' ? nightly : null
     this.now = now
     this.timezone = timezone
+    this.zoneKnown = zoneKnown
     this.zoneBefore = zoneBefore // the owner's zone before this store first kept it (owner-clock.mjs)
     this.hermesHome = hermesHome
     this.intervalMs = intervalMs
@@ -357,7 +358,7 @@ export class Scheduler {
   // Jobs from before `followsOwner` was kept count as following when they were in his old zone. Returns the moved jobs.
   followOwnerZone() {
     const zone = this.ownerTimezone()
-    if (zone === this.zoneSeen) return []
+    if (zone === this.zoneSeen || !this.zoneKnown()) return []
     let waiting = false
     const moved = this.transaction(() => {
       const before = this.statement("SELECT value FROM schedule_meta WHERE key='owner_zone'").get()?.value ?? (this.zoneBefore() || zone)
