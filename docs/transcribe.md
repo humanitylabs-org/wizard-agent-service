@@ -26,3 +26,12 @@ Service (`WIZARD_STT_ORIGIN`, default `http://127.0.0.1:8864`, loopback only; it
 - The fixed agent kernel carries one line telling agents to prefer Wizard tools to installing software.
 
 Code: `server/transcribe.mjs`; tests: `tests/transcribe.test.ts`.
+
+## An app's own audio (`POST /wizard/voice/transcribe` with an app token)
+
+An installed app's box side can have its own audio transcribed with its app token (`Authorization: Bearer <app-tokens/<app id>>`),
+through the same route, limits and jobs as the owner's Transcribe button (`Prefer: respond-async` → `202` + `poll`, which
+takes the same token). Messenger uses it to transcribe voice notes as they arrive (wizard-messenger#977). Nobody tapped
+anything, so the audio only goes to a transcriber nobody else can read (DECISIONS #118): an attested one, or a model on
+the owner's own machines. Otherwise `409 transcriber_not_private`; nothing is sent and there is no other route. A
+transcriber that is down answers `503 transcriber_unavailable`. Tests: `tests/app-voice-transcribe.test.ts`.

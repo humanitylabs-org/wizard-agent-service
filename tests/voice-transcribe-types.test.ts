@@ -27,6 +27,8 @@ describe('voice transcription accepts every recorder format Wizard ships', () =>
     ['audio/aac', '', 'wizard-voice.aac'],
     ['audio/mp4', 'voice.m4a', 'voice.m4a'],
     ['audio/webm;codecs=opus', 'voice.webm', 'voice.webm'],
+    ['audio/amr', '', 'wizard-voice.amr'],
+    ['audio/x-caf', '', 'wizard-voice.caf'],
   ])('%s named %s reaches the transcriber as %s', async (type, name, expected) => {
     const { url, seen } = await fixture()
     const headers: Record<string, string> = { 'Content-Type': type }
