@@ -117,17 +117,15 @@ export class SystemJobs {
     const zone = this.ownerZone()
     if (this.closed || zone === this.zoneSeen) return
     const before = this.db.prepare("SELECT value FROM system_job_meta WHERE key='owner_zone'").get()?.value ?? (this.zoneBefore() || zone)
-    if (before !== zone) {
-      let waiting = false
-      for (const job of this.list()) {
-        if (!job.when.cron || !followsOwnerZone(job, before, zone)) continue
-        if (this.active.has(job.id) || (job.enabled && job.nextAt <= this.now())) { waiting = true; continue }
-        try { this.edit(job.id, { timezone: 'owner' }) } catch { /* the job says why (timerError) */ }
-      }
-      if (waiting) return
+    let waiting = false
+    for (const job of this.list()) {
+      if (!job.when.cron || !followsOwnerZone(job, before, zone)) continue
+      if (this.active.has(job.id) || (job.enabled && job.nextAt <= this.now())) { waiting = true; continue }
+      try { this.edit(job.id, { timezone: 'owner' }) } catch { /* the job says why (timerError) */ }
     }
+    this.zoneSeen = waiting ? null : zone
+    if (waiting) return
     this.db.prepare("INSERT OR REPLACE INTO system_job_meta VALUES ('owner_zone', ?)").run(zone)
-    this.zoneSeen = zone
   }
   create(input, source = null) {
     const job = { ...this.zoned(input), id: randomUUID(), enabled: false, nextAt: null, timerError: null }
@@ -144,7 +142,7 @@ export class SystemJobs {
     if (typeof enabled !== 'boolean') throw fail('Invalid enabled state')
     const { id: _, enabled: __, nextAt, timerError, source, followsOwner, ...definition } = old
     const job = { ...this.zoned({ ...definition, ...fields }), id, enabled, nextAt, timerError: null }
-    if (!fields.timezone || fields.timezone === old.timezone) job.followsOwner = followsOwner
+    if (!fields.timezone) job.followsOwner = followsOwner
     if (enabled && this.active.has(id) && Object.keys(fields).length) throw fail('Wait for the active command before editing its definition', 409)
     if (enabled && !this.timers) throw fail('Host timers are not configured', 503)
     if (enabled && (old.enabled !== enabled || fields.when || fields.timezone)) job.nextAt = schedule(job.when, job.timezone, this.now())

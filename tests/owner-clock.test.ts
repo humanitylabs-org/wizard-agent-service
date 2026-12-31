@@ -35,6 +35,7 @@ it('a daily job that follows the owner keeps 06:00 in his new zone; one with a z
   expect(s.get(follows.id).timezone).toBe(BKK)
   expect(s.get(pinned.id).timezone).toBe(NYC)
   expect(s.update(other.id, { timezone: 'owner' }).followsOwner).toBe(true)
+  expect(s.update(follows.id, { timezone: BKK }).followsOwner).toBe(false)
 })
 
 it('a job saved before the rule follows when it was in the old zone, also when the zone changed while Wizard was off', async () => {
@@ -60,13 +61,19 @@ it('the App Manager took over a zone before this Service first ran: jobs of the 
   expect(s.followOwnerZone().map((j: any) => j.timezone)).toEqual([NYC])
 })
 
-it('a slot that is already due keeps its time, and a one-off keeps its instant', () => {
+it('a slot that is already due runs under its own time, then the job moves; a one-off keeps its instant', async () => {
   const s = scheduler()
   const due = s.create(job()), once = s.create(job({ when: { once: '2027-01-02T01:30:00Z' } }))
   s.followOwnerZone()
   clock = Date.parse('2026-12-31T23:00:05Z'); zone = NYC
-  s.followOwnerZone()
-  expect(next(s, due.id)).toBe('2026-12-31T23:00:00.000Z')
+  expect(s.followOwnerZone().map((j: any) => j.id)).toEqual([once.id])
+  zone = BKK                                          // back again before the due job moved: nothing is left behind
+  expect(s.followOwnerZone().map((j: any) => j.id)).toEqual([once.id])
+  zone = NYC
+  await s.tick()
+  expect(s.latestOccurrence(due.id).scheduledFor).toBe('2026-12-31T23:00:00.000Z')
+  await s.tick()
+  expect([s.get(due.id).timezone, next(s, due.id)]).toEqual([NYC, '2027-01-01T11:00:00.000Z'])
   expect(next(s, once.id)).toBe('2027-01-02T01:30:00.000Z')
 })
 

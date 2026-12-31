@@ -358,17 +358,21 @@ export class Scheduler {
   followOwnerZone() {
     const zone = this.ownerTimezone()
     if (zone === this.zoneSeen) return []
+    let waiting = false
     const moved = this.transaction(() => {
       const before = this.statement("SELECT value FROM schedule_meta WHERE key='owner_zone'").get()?.value ?? (this.zoneBefore() || zone)
-      if (before !== zone || !this.zoneSeen) this.statement("INSERT OR REPLACE INTO schedule_meta VALUES ('owner_zone', ?)").run(zone)
-      return before === zone ? [] : this.list().filter(job => followsOwnerZone(job, before, zone)).map(job => {
+      const jobs = this.list().filter(job => followsOwnerZone(job, before, zone))
+      // A slot already due still runs under its own time: that job moves on the next look, once it was claimed.
+      const ready = jobs.filter(job => !(job.enabled && job.when.cron && job.nextAt <= this.now()))
+      waiting = ready.length < jobs.length
+      if (!waiting) this.statement("INSERT OR REPLACE INTO schedule_meta VALUES ('owner_zone', ?)").run(zone)
+      return ready.map(job => {
         Object.assign(job, { timezone: zone, followsOwner: true })
-        // A slot already due still runs; the one after it is in the new zone.
-        if (job.when.cron && job.nextAt > this.now()) job.nextAt = nextInstant(job, this.now())
+        if (job.when.cron && job.enabled) job.nextAt = nextInstant(job, this.now())
         return this.save(job)
       })
     })
-    this.zoneSeen = zone
+    this.zoneSeen = waiting ? null : zone
     return moved
   }
   transaction(fn) {
@@ -658,7 +662,7 @@ export class Scheduler {
     // Issue wizard-os 1948: without a zone of its own ('owner', or none given) a job follows the owner's.
     const zone = input.timezone === 'owner' ? null : input.timezone ?? null
     if (zone === null && (!prior || input.timezone === 'owner')) Object.assign(job, { timezone: this.ownerTimezone(), followsOwner: true })
-    else if (zone !== null && zone !== prior?.timezone) job.followsOwner = false
+    else if (zone !== null) job.followsOwner = false
     job.timezone = text(job.timezone ?? this.ownerTimezone(), 100, 'timezone')
     try { new Intl.DateTimeFormat('en', { timeZone: job.timezone }).format() } catch { throw fail('invalid timezone') }
     if (input.when && typeof input.when === 'object' && Object.hasOwn(input.when, 'at') && Object.keys(input.when).length === 1) {
