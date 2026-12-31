@@ -19,7 +19,7 @@ import { createRemoteJWKSet, jwtVerify } from 'jose'
 import { contentDisposition } from './content-disposition.mjs'
 import { createDevices, devicesTool } from './devices.mjs'
 import { diskTool } from './disk-space.mjs'
-import { FALLBACK_ZONE, ownerZoneTool } from './owner-clock.mjs'
+import { FALLBACK_ZONE, ownerZoneTool, zoneBefore } from './owner-clock.mjs'
 import { USB_PHONE_SWITCH, usbPhoneTools } from './usb-phone.mjs'
 import { createPhoneReports } from './phone-reports.mjs'
 import { ffmpegMedia, sealWav, transcribeTool } from './transcribe.mjs'
@@ -7945,7 +7945,7 @@ function buildWizardServer(options, lifetime) {
   const scheduler = options.schedulerStatePath ? new Scheduler({
     statePath: resolve(String(options.schedulerStatePath)),
     hermesHome: options.schedulerHermesHome ?? '',
-    timezone: ownerZone,
+    timezone: ownerZone, zoneBefore: () => zoneBefore(settingsPath),
     now: options.schedulerNow ?? Date.now,
     intervalMs: options.schedulerIntervalMs ?? 15_000,
     ...(options.schedulerTrickleMs !== undefined ? { trickleMs: options.schedulerTrickleMs } : {}),
@@ -8063,7 +8063,7 @@ function buildWizardServer(options, lifetime) {
     statePath: resolve(String(options.systemJobsStatePath)),
     hermesHome: options.systemJobsHermesHome || '',
     timers: options.systemJobsTimers ?? (hostJobsActive ? new SystemdJobTimers({ unitDir: options.systemJobsUnitDir, socketPath: options.systemJobsSocketPath }) : null),
-    notifier: bridge ? scheduleNotifier({ bridge, appsJsonPath }) : null, ownerZone,
+    notifier: bridge ? scheduleNotifier({ bridge, appsJsonPath }) : null, ownerZone, zoneBefore: () => zoneBefore(settingsPath),
   }) : null
   if (systemJobs) {
     let socket = null, alertTimer = null

@@ -2,7 +2,8 @@
 // system-jobs.mjs) and the App Manager hands it to every app (/wizard/owner-clock.json), so Calendar and the reports
 // move with it. `owner_clock.source` says who set it: 'owner' here, 'calendar' or 'device' when the App Manager took
 // over an earlier choice; the App Manager never replaces a zone the owner set.
-import { updateSettings, readSettings } from './wizard-os-settings.mjs'
+import { readFileSync } from 'node:fs'
+import { updateSettings, readSettings, validTimeZone } from './wizard-os-settings.mjs'
 
 // What a box uses until the App Manager or the owner has set a zone.
 export const FALLBACK_ZONE = 'Asia/Bangkok'
@@ -11,6 +12,14 @@ export const FALLBACK_ZONE = 'Asia/Bangkok'
 export function zoneName(value) {
   if (typeof value !== 'string' || value.length > 64 || !/^[A-Za-z]/u.test(value)) return ''
   try { return new Intl.DateTimeFormat('en-US', { timeZone: value.trim().replace(/ /gu, '_') }).resolvedOptions().timeZone } catch { return '' }
+}
+
+/** The zone jobs were made in before the App Manager took over Calendar's or a device's, '' when it did not. */
+export function zoneBefore(settingsPath) {
+  try {
+    const by = JSON.parse(readFileSync(settingsPath, 'utf8')).owner_clock
+    return ['calendar', 'device'].includes(by?.source) ? validTimeZone(by.before) || FALLBACK_ZONE : ''
+  } catch { return '' }
 }
 
 export function setOwnerZone(settingsPath, zone) {

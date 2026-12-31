@@ -71,7 +71,7 @@ export class SystemdJobTimers {
 }
 
 export class SystemJobs {
-  constructor({ statePath, timers = null, notifier = null, now = Date.now, hermesHome = '', execute = executeSystemCommand, ownerZone = () => 'UTC' }) {
+  constructor({ statePath, timers = null, notifier = null, now = Date.now, hermesHome = '', execute = executeSystemCommand, ownerZone = () => 'UTC', zoneBefore = () => '' }) {
     if (!isAbsolute(statePath)) throw fail('Explicit state path required')
     mkdirSync(dirname(statePath), { recursive: true, mode: 0o700 })
     const releaseRegistry = acquireLease(`${statePath}.writer.sqlite`)
@@ -86,7 +86,7 @@ export class SystemJobs {
         CREATE TABLE IF NOT EXISTS system_job_runs(id TEXT PRIMARY KEY, job TEXT NOT NULL, started INTEGER NOT NULL, finished INTEGER, outcome TEXT NOT NULL, code INTEGER, alert INTEGER NOT NULL DEFAULT 0, note TEXT);
         CREATE TABLE IF NOT EXISTS system_job_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS system_job_runs_latest ON system_job_runs(job,started);`)
-      Object.assign(this, { release, timers, notifier, now, hermesHome, execute, ownerZone, active: new Map(), closed: false })
+      Object.assign(this, { release, timers, notifier, now, hermesHome, execute, ownerZone, zoneBefore, active: new Map(), closed: false })
       // An uncertain execution is NEVER replayed: backups/cleanup can be non-idempotent.
       this.db.prepare("UPDATE system_job_runs SET outcome='interrupted',finished=?,alert=1 WHERE finished IS NULL").run(now())
     } catch (error) { this.db?.close(); release(); throw error }
@@ -116,8 +116,8 @@ export class SystemJobs {
   followOwnerZone() {
     const zone = this.ownerZone()
     if (this.closed || zone === this.zoneSeen) return
-    const before = this.db.prepare("SELECT value FROM system_job_meta WHERE key='owner_zone'").get()?.value
-    if (before !== undefined && before !== zone) {
+    const before = this.db.prepare("SELECT value FROM system_job_meta WHERE key='owner_zone'").get()?.value ?? (this.zoneBefore() || zone)
+    if (before !== zone) {
       let waiting = false
       for (const job of this.list()) {
         if (!job.when.cron || !followsOwnerZone(job, before, zone)) continue

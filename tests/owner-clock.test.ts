@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { ownerZoneTool, zoneName } from '../server/owner-clock.mjs'
+import { ownerZoneTool, zoneBefore, zoneName } from '../server/owner-clock.mjs'
 import { Scheduler } from '../server/scheduler.mjs'
 import { SystemJobs } from '../server/system-jobs.mjs'
 
@@ -46,6 +46,18 @@ it('a job saved before the rule follows when it was in the old zone, also when t
   const later = scheduler()
   expect(later.followOwnerZone().map((j: any) => j.id)).toEqual([old.id])
   expect(later.get(elsewhere.id).timezone).toBe('Europe/London')
+})
+
+it('the App Manager took over a zone before this Service first ran: jobs of the earlier zone still move', () => {
+  const settingsPath = join(root, 'settings.json')
+  const by = (owner_clock: any) => { writeFileSync(settingsPath, JSON.stringify({ owner_clock })); return zoneBefore(settingsPath) }
+  expect([by({ source: 'calendar', before: 'Asia/Tokyo' }), by({ source: 'device', before: '' }), by({ source: 'owner' })]).toEqual(['Asia/Tokyo', BKK, ''])
+  const s = scheduler()
+  const { followsOwner: _, ...old } = s.create(job())
+  s.save(old)
+  zone = NYC
+  s.zoneBefore = () => BKK
+  expect(s.followOwnerZone().map((j: any) => j.timezone)).toEqual([NYC])
 })
 
 it('a slot that is already due keeps its time, and a one-off keeps its instant', () => {

@@ -260,7 +260,7 @@ export class Scheduler {
   get channels() { try { return this.channelsOn() === true } catch { return false } }
   // Daily channel (issue 527): `{on(), thread(agent, instant) -> {thread, title, channel} | null, isDaily(agent, channel)}`.
   get dailyOn() { try { return this.daily?.on?.() === true } catch { return false } }
-  constructor({ statePath, deliver, lookup = null, runStatus = null, onWatchResult = null, notifier = null, agentId = agent => agent, channels = false, daily = null, nightly = null, sweepAgent = null, now = Date.now, timezone = 'Asia/Bangkok', hermesHome = '', intervalMs = 15_000, trickleMs = 60_000, maxInflight = 6, random = Math.random }) {
+  constructor({ statePath, deliver, lookup = null, runStatus = null, onWatchResult = null, notifier = null, agentId = agent => agent, channels = false, daily = null, nightly = null, sweepAgent = null, now = Date.now, timezone = 'Asia/Bangkok', zoneBefore = () => '', hermesHome = '', intervalMs = 15_000, trickleMs = 60_000, maxInflight = 6, random = Math.random }) {
     if (!statePath) throw fail('scheduler state path required', 503)
     mkdirSync(dirname(statePath), { recursive: true, mode: 0o700 })
     this.db = new DatabaseSync(statePath)
@@ -336,6 +336,7 @@ export class Scheduler {
     this.nightly = typeof nightly === 'function' ? nightly : null
     this.now = now
     this.timezone = timezone
+    this.zoneBefore = zoneBefore // the owner's zone before this store first kept it (owner-clock.mjs)
     this.hermesHome = hermesHome
     this.intervalMs = intervalMs
     // Agent work trickles: one admission per trickleMs, at most maxInflight scheduled runs
@@ -358,9 +359,9 @@ export class Scheduler {
     const zone = this.ownerTimezone()
     if (zone === this.zoneSeen) return []
     const moved = this.transaction(() => {
-      const before = this.statement("SELECT value FROM schedule_meta WHERE key='owner_zone'").get()?.value
-      if (before !== zone) this.statement("INSERT OR REPLACE INTO schedule_meta VALUES ('owner_zone', ?)").run(zone)
-      return before === undefined || before === zone ? [] : this.list().filter(job => followsOwnerZone(job, before, zone)).map(job => {
+      const before = this.statement("SELECT value FROM schedule_meta WHERE key='owner_zone'").get()?.value ?? (this.zoneBefore() || zone)
+      if (before !== zone || !this.zoneSeen) this.statement("INSERT OR REPLACE INTO schedule_meta VALUES ('owner_zone', ?)").run(zone)
+      return before === zone ? [] : this.list().filter(job => followsOwnerZone(job, before, zone)).map(job => {
         Object.assign(job, { timezone: zone, followsOwner: true })
         // A slot already due still runs; the one after it is in the new zone.
         if (job.when.cron && job.nextAt > this.now()) job.nextAt = nextInstant(job, this.now())
