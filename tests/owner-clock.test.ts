@@ -1,0 +1,92 @@
+// The owner's one time zone (wizard-os issue 1948): what follows it moves with it, what is pinned elsewhere stays.
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { ownerZoneTool, zoneName } from '../server/owner-clock.mjs'
+import { Scheduler } from '../server/scheduler.mjs'
+import { SystemJobs } from '../server/system-jobs.mjs'
+
+const BKK = 'Asia/Bangkok', NYC = 'America/New_York'
+let root: string, zone: string, clock: number
+const closers: Array<() => unknown> = []
+beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'owner-clock-')); zone = BKK; clock = Date.parse('2026-12-31T05:00:00Z') })
+afterEach(async () => { for (const close of closers.splice(0).reverse()) await close(); rmSync(root, { recursive: true, force: true }) })
+
+const scheduler = () => {
+  const s: any = new Scheduler({ statePath: join(root, 'schedules.sqlite3'), deliver: async () => ({ run_id: 'r' }), now: () => clock, timezone: (() => zone) as any })
+  closers.push(() => s.close())
+  return s
+}
+const job = (more = {}) => ({ name: 'Morning Report', when: { cron: '0 6 * * *' }, prompt: 'Make the report', ...more })
+const next = (s: any, id: string) => new Date(s.get(id).nextAt).toISOString()
+
+it('a daily job that follows the owner keeps 06:00 in his new zone; one with a zone of its own stays', async () => {
+  const s = scheduler()
+  const follows = s.create(job()), pinned = s.create(job({ timezone: NYC })), other = s.create(job({ timezone: BKK }))
+  await s.tick()
+  expect(next(s, follows.id)).toBe('2026-12-31T23:00:00.000Z')
+  zone = NYC
+  await s.tick()
+  expect([s.get(follows.id).timezone, next(s, follows.id)]).toEqual([NYC, '2026-12-31T11:00:00.000Z'])
+  expect(s.get(other.id).timezone).toBe(BKK)
+  zone = BKK
+  await s.tick()
+  expect(s.get(follows.id).timezone).toBe(BKK)
+  expect(s.get(pinned.id).timezone).toBe(NYC)
+  expect(s.update(other.id, { timezone: 'owner' }).followsOwner).toBe(true)
+})
+
+it('a job saved before the rule follows when it was in the old zone, also when the zone changed while Wizard was off', async () => {
+  const s = scheduler()
+  const old = s.create(job()), elsewhere = s.create(job({ timezone: 'Europe/London' }))
+  for (const { followsOwner: _, ...row } of [s.get(old.id), s.get(elsewhere.id)]) s.save(row)
+  s.followOwnerZone()
+  zone = NYC
+  const later = scheduler()
+  expect(later.followOwnerZone().map((j: any) => j.id)).toEqual([old.id])
+  expect(later.get(elsewhere.id).timezone).toBe('Europe/London')
+})
+
+it('a slot that is already due keeps its time, and a one-off keeps its instant', () => {
+  const s = scheduler()
+  const due = s.create(job()), once = s.create(job({ when: { once: '2027-01-02T01:30:00Z' } }))
+  s.followOwnerZone()
+  clock = Date.parse('2026-12-31T23:00:05Z'); zone = NYC
+  s.followOwnerZone()
+  expect(next(s, due.id)).toBe('2026-12-31T23:00:00.000Z')
+  expect(next(s, once.id)).toBe('2027-01-02T01:30:00.000Z')
+})
+
+it('host system jobs follow too; a running one moves on the next look', () => {
+  const apply = vi.fn()
+  const jobs: any = new SystemJobs({ statePath: join(root, 'jobs.sqlite'), timers: { apply } as any, now: () => clock, ownerZone: () => zone })
+  closers.push(() => jobs.close())
+  const input = { name: 'Report', command: ['/bin/true'], cwd: '/tmp', when: { cron: '0 6 * * *' } }
+  const [a, b, utc] = [{ timezone: 'owner' }, { timezone: 'owner' }, {}].map(more => jobs.create({ ...input, ...more }))
+  for (const { id } of [a, b, utc]) jobs.edit(id, { enabled: true })
+  jobs.followOwnerZone()
+  zone = NYC
+  jobs.active.set(b.id, { task: Promise.resolve(), abort: new AbortController() })
+  jobs.followOwnerZone()
+  expect([a, b, utc].map(({ id }) => jobs.get(id).timezone)).toEqual([NYC, BKK, 'UTC'])
+  jobs.active.clear()
+  jobs.followOwnerZone()
+  expect(jobs.list().find((j: any) => j.id === b.id)).toMatchObject({ timezone: NYC, enabled: true, nextRun: '2026-12-31T11:00:00.000Z' })
+  expect(apply).toHaveBeenLastCalledWith(expect.objectContaining({ id: b.id, timezone: NYC }))
+})
+
+it('the tool reads the zone for every agent and changes it only for the owner\'s own agent', () => {
+  const settingsPath = join(root, 'settings.json')
+  writeFileSync(settingsPath, JSON.stringify({ schema: 1, clock: { timezone: BKK, day_starts_at: '05:00' }, kept: 1 }))
+  const read = () => JSON.parse(readFileSync(settingsPath, 'utf8'))
+  const tool = ownerZoneTool({ settingsPath, zone: () => read().clock.timezone, mayChange: id => id === 'hermes', now: () => Date.parse('2026-12-31T23:01:00Z') })
+  const call = (args: any, agent = 'hermes') => tool.call('wizard_time_zone', args, agent) as any
+  expect(JSON.parse(call({}, 'other').content[0].text)).toEqual({ time_zone: BKK, date: '2027-01-01', time: '06:01', weekday: 'Friday', chosen: true })
+  expect(call({ time_zone: NYC }, 'other').isError).toBe(true)
+  expect(call({ time_zone: 'Miami' }).isError).toBe(true)
+  expect(read().clock.timezone).toBe(BKK)
+  expect(JSON.parse(call({ time_zone: 'america/new_york' }).content[0].text)).toMatchObject({ time_zone: NYC, date: '2026-12-31', time: '18:01' })
+  expect(read()).toEqual({ schema: 1, clock: { timezone: NYC, day_starts_at: '05:00' }, kept: 1, owner_clock: { source: 'owner' } })
+  expect(['UTC', 'New York', '+07:00', '', null].map(zoneName)).toEqual(['UTC', '', '', '', ''])
+})

@@ -18,9 +18,13 @@ an ordinary run in the destination thread; Hermes writes the answer there.
   (the existing home-resolution convention applies when HERMES_HOME is unset).
   The service's normal authority-directory lease also covers this store.
 - `WIZARD_SCHEDULER_TIMEZONE` overrides the owner's default IANA timezone;
-  otherwise new jobs use the current owner `clock.timezone` setting
-  (default `Asia/Bangkok`). Each job can override it. UTC occurrence keys are independent
-  of timezone/DST. `cron-parser` handles five-field cron and DST.
+  otherwise jobs use the owner's `clock.timezone` setting (`Asia/Bangkok` until one is
+  set). A job made without a `timezone` (or with `"timezone": "owner"`) follows the owner:
+  when he changes zone, a 06:00 job runs at 06:00 there from its next slot on. A job with
+  a named zone stays in it. Jobs from before this rule follow when they were in the
+  owner's old zone. Agents read and change the zone with the `wizard_time_zone` tool
+  (`server/owner-clock.mjs`). Host system jobs follow the same rule, but one made without
+  a zone stays on UTC. UTC occurrence keys are independent of timezone/DST. `cron-parser` handles five-field cron and DST.
 - The loop checks every 15 seconds and drains on service shutdown. State uses
   WAL + `synchronous=FULL`; the directory/file are owner-only on creation.
 

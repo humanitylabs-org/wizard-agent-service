@@ -19,6 +19,7 @@ import { createRemoteJWKSet, jwtVerify } from 'jose'
 import { contentDisposition } from './content-disposition.mjs'
 import { createDevices, devicesTool } from './devices.mjs'
 import { diskTool } from './disk-space.mjs'
+import { FALLBACK_ZONE, ownerZoneTool } from './owner-clock.mjs'
 import { USB_PHONE_SWITCH, usbPhoneTools } from './usb-phone.mjs'
 import { createPhoneReports } from './phone-reports.mjs'
 import { ffmpegMedia, sealWav, transcribeTool } from './transcribe.mjs'
@@ -3464,6 +3465,11 @@ function buildWizardServer(options, lifetime) {
     allowed: (agentId) => (gatewayAgents ? gatewayAgents.allowedApps(agentId) : null),
     sharedFiles: (agentId) => String(gatewayAgents?.read?.(agentId)?.permissions?.files || '').startsWith('shared'),
   })
+  // The owner's one time zone (owner-clock.mjs, wizard-os issue 1948): read on every use, so a change counts at once.
+  const ownerZone = () => options.schedulerTimezone || readSettings(settingsPath).settings.clock.timezone || FALLBACK_ZONE
+  const zoneTools = ownerZoneTool({ settingsPath, zone: ownerZone, now: options.schedulerNow ?? Date.now,
+    mayChange: (agentId) => agentId === GATEWAY_MAIN_AGENT || agentId === readSettings(settingsPath, settingsOptions).settings.agents.default_agent_id,
+    follow: () => { systemJobs?.followOwnerZone(); return (scheduler?.followOwnerZone() || []).map((job) => scheduler.project(job)) } })
   // wizard_remind / wizard_tips on the gateway (server/onboarding.mjs); bound once the scheduler exists below.
   let onboarding = null
   // Five-choice first chat (issue 650, first-chat.mjs; on for everyone, the wizard/first-chat-goals switch was removed):
@@ -3491,7 +3497,7 @@ function buildWizardServer(options, lifetime) {
     transcribeAudio: options.sttConfigured === false ? null : (url, start, seconds, signal) => youTubeAudioTranscriber({ sttOrigin, fetchImpl, modelInfo: () => sttModelInfo(), readingOf: speechText, spawnImpl: spawn, sealWav })(url, start, seconds, signal),
     log: (line) => process.stdout.write(`[screen-context] ${line}\n`),
   })
-  const builtinTools = (agentId) => [...(catchUpTools(agentId)?.list() || []), ...(onboarding?.list(agentId) || []), ...(followUps?.list(agentId) || []), ...(reachOut?.list(agentId) || []), ...(spacesTools?.list(agentId) || []), ...deviceTools.list(agentId), ...phoneTools.list(agentId), ...diskTools.list(), ...(transcribeTools?.list(agentId) || [])]
+  const builtinTools = (agentId) => [...(catchUpTools(agentId)?.list() || []), ...(onboarding?.list(agentId) || []), ...(followUps?.list(agentId) || []), ...(reachOut?.list(agentId) || []), ...(spacesTools?.list(agentId) || []), ...deviceTools.list(agentId), ...phoneTools.list(agentId), ...diskTools.list(), ...zoneTools.list(), ...(transcribeTools?.list(agentId) || [])]
   // System capability registry (issue 463, capabilities.mjs), on for everyone: the wizard_capabilities tool, the
   // generated kernel index line and the routed run note.
   // The shell's interface manual (wizard-ux issue 1437) is on for everyone; WIZARD_INTERFACE_MANUAL=0 keeps it out.
@@ -3536,7 +3542,7 @@ function buildWizardServer(options, lifetime) {
     ? createAgentBridge({
       builtins: {
         list: (agentId) => [...builtinTools(agentId), ...capabilities.list(agentId)],
-        call: async (name, args, agentId) => (await catchUpTools(agentId)?.call(name, args)) ?? (await capabilities.call(name, args, agentId)) ?? (await transcribeTools?.call(name, args, agentId)) ?? (await deviceTools.call(name, args, agentId)) ?? (await phoneTools.call(name, args, agentId)) ?? diskTools.call(name, args, agentId) ?? (await supervisorTools?.call(name, args, agentId)) ?? (await followUps?.call(name, args, agentId)) ?? (await reachOut?.call(name, args, agentId)) ?? (await spacesTools?.call(name, args, agentId)) ?? onboarding?.call(name, args, agentId),
+        call: async (name, args, agentId) => (await catchUpTools(agentId)?.call(name, args)) ?? (await capabilities.call(name, args, agentId)) ?? (await transcribeTools?.call(name, args, agentId)) ?? (await deviceTools.call(name, args, agentId)) ?? (await phoneTools.call(name, args, agentId)) ?? diskTools.call(name, args, agentId) ?? zoneTools.call(name, args, agentId) ?? (await supervisorTools?.call(name, args, agentId)) ?? (await followUps?.call(name, args, agentId)) ?? (await reachOut?.call(name, args, agentId)) ?? (await spacesTools?.call(name, args, agentId)) ?? onboarding?.call(name, args, agentId),
       },
       toolFile: diskFile,
       capabilities: (agentId) => capabilities.jobs(agentId),
@@ -3856,7 +3862,7 @@ function buildWizardServer(options, lifetime) {
   }
   const privateDailySeeded = new Set()
   const dailyClock = options.dailyNow ?? Date.now
-  const dailyTimeZone = () => { try { return options.dailyTimezone || options.schedulerTimezone || readSettings(settingsPath).settings.clock?.timezone || 'Asia/Bangkok' } catch { return 'Asia/Bangkok' } }
+  const dailyTimeZone = () => options.dailyTimezone || ownerZone()
   // Today's thread of an open daily channel, created once (racing first posts share it). -> {sessionId, day, created, title}
   const claimDailyThread = (channel, at = dailyClock()) => {
     const day = dayOf(at, dailyTimeZone())
@@ -7939,7 +7945,7 @@ function buildWizardServer(options, lifetime) {
   const scheduler = options.schedulerStatePath ? new Scheduler({
     statePath: resolve(String(options.schedulerStatePath)),
     hermesHome: options.schedulerHermesHome ?? '',
-    timezone: () => options.schedulerTimezone || readSettings(settingsPath).settings.clock?.timezone || 'Asia/Bangkok',
+    timezone: ownerZone,
     now: options.schedulerNow ?? Date.now,
     intervalMs: options.schedulerIntervalMs ?? 15_000,
     ...(options.schedulerTrickleMs !== undefined ? { trickleMs: options.schedulerTrickleMs } : {}),
@@ -8057,7 +8063,7 @@ function buildWizardServer(options, lifetime) {
     statePath: resolve(String(options.systemJobsStatePath)),
     hermesHome: options.systemJobsHermesHome || '',
     timers: options.systemJobsTimers ?? (hostJobsActive ? new SystemdJobTimers({ unitDir: options.systemJobsUnitDir, socketPath: options.systemJobsSocketPath }) : null),
-    notifier: bridge ? scheduleNotifier({ bridge, appsJsonPath }) : null,
+    notifier: bridge ? scheduleNotifier({ bridge, appsJsonPath }) : null, ownerZone,
   }) : null
   if (systemJobs) {
     let socket = null, alertTimer = null
@@ -8070,7 +8076,7 @@ function buildWizardServer(options, lifetime) {
       socket = systemJobsSocket(systemJobs, options.systemJobsSocketPath)
       socket.on('error', () => { console.error('[system-jobs] host trigger unavailable'); server.close() })
       systemJobs.reconcile()
-      alertTimer = setInterval(() => { void trackWork('system-jobs alerts', () => systemJobs.flushAlerts()).catch(() => console.error('[system-jobs] notification pending')) }, 30_000)
+      alertTimer = setInterval(() => { void trackWork('system-jobs alerts', async () => { systemJobs.followOwnerZone(); await systemJobs.flushAlerts() }).catch(() => console.error('[system-jobs] notification pending')) }, 30_000)
       alertTimer.unref()
     }
   }
@@ -8111,7 +8117,7 @@ function buildWizardServer(options, lifetime) {
   } }
 
   onboarding = scheduler ? onboardingTools({ scheduler, running: () => Boolean(scheduler.timer) && !scheduler.stopped,
-    timezone: () => options.schedulerTimezone || readSettings(settingsPath).settings.clock?.timezone || 'Asia/Bangkok',
+    timezone: ownerZone,
     now: options.schedulerNow ?? Date.now, mainAgent: GATEWAY_MAIN_AGENT }) : null
   followUps = scheduler ? followUpTool({ scheduler, running: () => scheduler.running(), mainAgent: GATEWAY_MAIN_AGENT,
     // A routed agent watches only a thread it has accepted (its pin). Main keeps its own unpinned history.
@@ -8119,7 +8125,7 @@ function buildWizardServer(options, lifetime) {
   // Same ownership rule, but routed agents only: the main agent never reaches these tools (it has its plugin), so
   // a routed agent cannot target a main thread and a private agent's jobs and threads stay its own.
   reachOut = scheduler ? agentReachOutTools({ scheduler, running: () => scheduler.running(), mainAgent: GATEWAY_MAIN_AGENT,
-    timezone: () => options.schedulerTimezone || readSettings(settingsPath).settings.clock?.timezone || 'Asia/Bangkok',
+    timezone: ownerZone,
     now: options.schedulerNow ?? Date.now,
     projectOf: (agentId, sessionId) => projectChannelOf(agentId === GATEWAY_MAIN_AGENT ? MAIN_AGENT_ID : agentId, sessionId), mainProjects: () => projectsOn(),
     // (the oldest unfinished turn: a follow-up the owner sent meanwhile waits behind it)
@@ -9694,6 +9700,7 @@ function buildWizardServer(options, lifetime) {
         // links: only owner-written keys, never the normalized defaults (ownerLinks in wizard-os-settings.mjs).
         const written = { ...stored, ...settings, agents: { ...stored.agents, ...settings.agents }, links: ownerLinks(stored.links, input.links) }
         if (written.links === undefined) delete written.links
+        if (settings.clock.timezone !== current.clock.timezone) written.owner_clock = { source: 'owner' }
         writeFileSync(temporary, `${JSON.stringify(written, null, 2)}\n`, { mode: 0o600 })
         renameSync(temporary, settingsPath)
         sendJson(response, 200, { settings: publicSettingsFor(request, settings) }); return

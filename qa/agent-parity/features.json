@@ -168,6 +168,16 @@
       "policy_exemptions": []
     },
     {
+      "id": "owner-time-zone",
+      "description": "One owner time zone (wizard-os issue 1948): every agent reads the zone and the owner's local date with wizard_time_zone; the main and the default agent may change it, and daily schedules that follow the owner move with it.",
+      "layer": "server",
+      "fixture": "owner-time-zone",
+      "how_to_test": "Through each main, host-profile, container and restricted agent's own gateway credential and transport, call wizard_time_zone with no arguments, then with time_zone America/New_York: main saves it, another agent is refused and the saved zone stays. tests/owner-clock.test.ts covers the schedules and system jobs that move or stay.",
+      "source_refs": ["server/owner-clock.mjs", "server/scheduler.mjs", "server/service.mjs"],
+      "reference_tests": ["tests/owner-clock.test.ts", "qa/agent-parity/server-checks.mjs"],
+      "policy_exemptions": []
+    },
+    {
       "id": "tools-list-cache-hints",
       "description": "The wizard MCP gateway's tools/list carries SEP-2549 cache hints (ttlMs, cacheScope private) so a caching client such as Hermes lazy: true can register app tools at chat start; only a complete discovery is cacheable (one day), and any visible app that is stopped, failing, malformed, filtered, paginated or replaced during the request makes the reply ttlMs 0. Issue 623: a session served without a running app's tools (failing, slow or empty) is rechecked in the background and sent tools/list_changed once they come back, and wizard_apps says per app whether its tools are temporarily unavailable or not yet in the caller's tool list.",
       "layer": "server",
