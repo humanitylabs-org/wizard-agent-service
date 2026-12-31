@@ -134,6 +134,7 @@ const featureScenes = {
   'scheduler-finished-runs': kind => scene(kind, ({ root }) => ({ schedulerStatePath: join(root, 'schedules.sqlite3'), schedulerTimezone: 'UTC', schedulerEnabled: false })),
   'chats-daily-channel': kind => scene(kind, ({ root }) => ({ channelStore: true, channelDaily: true, dailyTimezone: 'UTC', dailyNow: () => dailyClock.at ?? Date.now(), schedulerNow: () => dailyClock.at ?? Date.now(), schedulerStatePath: join(root, 'schedules.sqlite3'), schedulerTimezone: 'UTC', schedulerEnabled: false, heavyToken: dailyScheduleToken })),
   'capability-registry': kind => scene(kind, ({ root }) => ({ pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false, agentBridge: true, bridgeWriteSkills: false, mcpToken: 'parity-main-gateway', agentGatewayUrl: 'http://gateway/wizard/mcp', bridgeWatchMs: 0 })),
+  'owner-time-zone': kind => scene(kind, { agentBridge: true, bridgeWriteSkills: false, mcpToken: 'parity-main-gateway', agentGatewayUrl: 'http://gateway/wizard/mcp', bridgeWatchMs: 0 }),
   'usb-phone': kind => {
     const phoneCalls = []
     return scene(kind, ({ root }) => ({ pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false, agentBridge: true, bridgeWriteSkills: false, mcpToken: 'parity-main-gateway', agentGatewayUrl: 'http://gateway/wizard/mcp',
