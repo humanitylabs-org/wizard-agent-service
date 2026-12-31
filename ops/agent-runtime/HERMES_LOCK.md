@@ -14,7 +14,9 @@ runtime and its SOURCE checksums are unchanged.
 
 Existing non-import agents are not automatically converged to the default during
 apply/start: immutable local image identities must match, or the reviewed
-promotion plus an explicit `WIZARD_HERMES_PROMOTION=<id>` is required. Unknown or
+promotion plus an explicit `WIZARD_HERMES_PROMOTION=<id>` is required. One exception:
+an image from the approved lock's `previous` list with exactly the locked Hermes (a move
+of the image's add-ons only, wizard-app-store#115) still starts and applies. Unknown or
 ambiguous identity fails closed. Stop, delivery and inspection remain available.
 This may refuse a config restart on an old/custom runtime until an operator
 reviews it; it must not silently downgrade that runtime. Journalled imports and
