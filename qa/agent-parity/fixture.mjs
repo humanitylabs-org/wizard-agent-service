@@ -159,6 +159,8 @@ export async function scene(kind, serverOptions = {}) {
       // Stock Hermes refuses a new session whose title another session holds (400 invalid_title), like a rename.
       if (serverOptions.fixtureUniqueTitles && typeof body.title === 'string' && body.title
         && [...sessions.values()].some(other => other.id !== (body.id || body.session_id) && other.title === body.title)) return json(400, { error: 'invalid_title' })
+      // Like stock Hermes, on request: a session that exists already is a 409, not a new one.
+      if (serverOptions.fixtureSessionConflict && sessions.has(body.id || body.session_id)) return json(409, { error: 'session_exists' })
       const row = { ...body, id: body.id || body.session_id, created_at: Date.now() / 1000, messages: [] }
       sessions.set(row.id, row); titleDb.prepare('INSERT OR REPLACE INTO sessions (id,title,title_source,started_at) VALUES (?, ?, ?, ?)').run(row.id, row.title || '', row.title_source || 'llm', row.created_at); return json(201, { session: row })
     }
@@ -199,7 +201,7 @@ export async function scene(kind, serverOptions = {}) {
     if (path === '/v1/runs' && req.method === 'POST') {
       await heldAdmissions.get(body.session_id)
       // Session authority refuses an admission with its reason as the code (409 not_found: the thread was deleted).
-      const refusal = refusedAdmissions.get(body.session_id)
+      const refusal = refusedAdmissions.get(body.session_id) || refusedAdmissions.get('*')
       if (refusal) { refusal.hits++; return json(refusal.status, { error: refusal.error }) }
       const key = req.headers['idempotency-key']
       if (key && keys.has(key)) return json(202, keys.get(key), { 'Idempotency-Replayed': 'true' })

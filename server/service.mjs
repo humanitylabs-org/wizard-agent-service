@@ -4800,7 +4800,11 @@ function buildWizardServer(options, lifetime) {
       if (!created.ok && created.status !== 409) throw new Error(`session ${created.status}`)
       // Stock Hermes keeps `hidden` out of a create body; the PATCH is what hides it from every list and count. Only a
       // worker thread the owner never typed in is hidden (issue 1569, AgentInboxStore.mayHide).
-      if (listed) agentInbox.markListed(MAIN_AGENT_ID, record.thread_id)
+      if (listed) {
+        // (a retry finds the thread an earlier try made, maybe hidden while the switch was off)
+        if (created.status === 409) await setThreadHidden(MAIN_AGENT_ID, record.thread_id, false)
+        agentInbox.markListed(MAIN_AGENT_ID, record.thread_id)
+      }
       else if (agentInbox.mayHide(MAIN_AGENT_ID, record.thread_id)) await hermesJson(`/api/sessions/${encodeURIComponent(record.thread_id)}`, { method: 'PATCH', body: JSON.stringify({ hidden: true }) })
       const run = await deliveryCall(`${PROXY_PREFIX}/v1/runs${agentQuery}`, { session_id: record.thread_id, input: words }, `${INBOX_RUN_PREFIX}${record.id}`)
       if (!run.ok) throw new Error(`run ${run.status}`)

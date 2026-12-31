@@ -13,7 +13,7 @@ const look = (root: string, on: boolean) => {
 const until = async (check: () => boolean | Promise<boolean>) => { for (let n = 0; n < 100; n++) { if (await check()) return true; await new Promise(r => setTimeout(r, 30)) } return false }
 
 async function box(run: (b: any) => Promise<void>) {
-  const s: any = await scene('main', ({ root }: any) => { look(root, false); return { agentInbox: true, fixtureHideHidden: true, pagesRoot: join(root, 'Pages'), smartInboxTtlMs: 0, agentInboxStatePath: join(root, 'agent-inbox.json') } })
+  const s: any = await scene('main', ({ root }: any) => { look(root, false); return { agentInbox: true, fixtureHideHidden: true, fixtureSessionConflict: true, pagesRoot: join(root, 'Pages'), smartInboxTtlMs: 0, agentInboxStatePath: join(root, 'agent-inbox.json') } })
   try {
     const t = Math.floor(Date.now() / 1000) - 600
     for (const id of ['wizard_a', 'wizard_b', 'wizard_c']) s.sessions.set(id, { id, title: `Chat ${id}`, source: 'wizard-mobile', created_at: t, messages: [{ role: 'user', timestamp: t + 1, content: 'hello' }, { role: 'assistant', timestamp: t + 2, content: 'done' }] })
@@ -60,6 +60,18 @@ it('on: a new background task is an ordinary chat from the start', () => box(asy
   await new Promise(r => setTimeout(r, 150))
   expect(s.sessions.get(thread).hidden === true).toBe(false)
   expect(await list()).toContain('wizard_a')
+}))
+
+it('on: a task tried again shows the thread an earlier try hid', () => box(async ({ s, call, turn }) => {
+  const words = { text: 'note to self: water the plants', source: 'orb', accept_dump: true }
+  const allow = s.refuseAdmissions('*', 503, 'busy')
+  const first = (await call('/wizard/v1/route', words)).body.cmd
+  expect(await until(async () => (await call(`/wizard/v1/agent-inbox/${first.record_id}`)).body.record.kind === 'needs_you')).toBe(true)
+  expect(s.sessions.get(first.thread_id).hidden).toBe(true)
+  allow()
+  turn(true)
+  expect((await call('/wizard/v1/route', words)).body.cmd.thread_id).toBe(first.thread_id)
+  expect(await until(() => s.sessions.get(first.thread_id).hidden === false)).toBe(true)
 }))
 
 it('on: Send to inbox places the chat, starts nothing, hides nothing, and can be taken back', () => box(async ({ s, call, inbox, turn }) => {
