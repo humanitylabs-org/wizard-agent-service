@@ -4360,6 +4360,18 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     const resent = await s.raw('/wizard/voice/transcribe', { method: 'POST', headers: { 'Content-Type': 'audio/aac' }, body: take })
     assert.equal((await resent.json()).text, said, 'the same take joins its kept transcript, not a new reading')
     assert.equal((await s.raw(`/wizard/voice/transcribe/jobs/${'0'.repeat(32)}`)).status, 404)
+    // wizard-messenger issue 977: an app's own token has its audio transcribed the same way whatever agent the
+    // box runs, and a transcriber somebody else can read never gets audio nobody tapped to send.
+    const tokens = join(s.root, 'os', 'app-tokens'), app = `parity-messenger-${'v'.repeat(32)}`
+    mkdirSync(tokens, { recursive: true }); writeFileSync(join(tokens, 'messenger'), `${app}\n`)
+    const note = (bytes, token) => s.raw('/wizard/voice/transcribe', { method: 'POST', headers: { 'Content-Type': 'audio/ogg', Authorization: `Bearer ${token}` }, body: Buffer.alloc(2048, bytes) })
+    const heardBy = async privacy => { s.stt.privacy = privacy; assert.equal((await s.raw('/wizard/voice/status')).status, 200) } // the status read probes afresh
+    await heardBy('provider')
+    const refused = await note(4, app)
+    assert.equal(refused.status, 409); assert.equal((await refused.json()).check, 'voice.private_only')
+    await heardBy('local-host')
+    const own = await note(5, app)
+    assert.equal(own.status, 200); assert.equal((await own.json()).text, s.stt.text)
     s.stt.text = ''
     const silent = await s.raw('/wizard/voice/transcribe', { method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body: Buffer.alloc(2048) })
     assert.deepEqual((({ text, no_speech }) => ({ text, no_speech }))(await silent.json()), { text: '', no_speech: true })
