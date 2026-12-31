@@ -1893,6 +1893,9 @@ export const serverChecks = {
   // sends exactly one batch ping, an unchanged hour none, 3 urgent items in an hour 2 interrupts and the 3rd in the next
   // batch, and 03:00-08:30 nothing at all. Routed kinds: the list holds main-agent threads only.
   'attention-triage': async s => {
+    // Days near the real one: the synthetic chat list drops threads older than 30 real days, so a fixed date expires.
+    const today = Date.now()
+    const day = (n, time) => `${new Date(today + (n - 2) * 86_400_000).toISOString().slice(0, 10)}T${time}`
     const look = on => { const dir = join(s.root, 'Pages', 'wizard-look'); mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'look.json'), JSON.stringify({ version: 1, skin: null, tweaks: { 'wizard/attention-triage': { on, at: Date.now() } } })) }
     const line = v => `Synthetic reply\n[WIZARD_STATUS_V1]${JSON.stringify(v)}[/WIZARD_STATUS_V1]`
     const get = async path => { const r = await s.raw(path); return { status: r.status, body: await r.json().catch(() => null) } }
@@ -1917,7 +1920,7 @@ export const serverChecks = {
       assert.fail(`${id} never listed`)
     }
     sent.length = 0
-    clock.at = Date.parse('2026-12-01T09:20:00Z')
+    clock.at = Date.parse(day(0, '09:20:00Z'))
     try {
       look(false)
       await thread('wizard_att_off', { ask: 'Synthetic invoice overdue. Pay it', state: 'needs_you' })
@@ -1955,7 +1958,7 @@ export const serverChecks = {
       const tiers = [...list.top, ...list.waiting].map(i => i.tier)
       assert.deepEqual(tiers, [...tiers].sort((a, b) => a - b), 'ranked by tier')
       assert.ok([...list.top, ...list.waiting].every(i => typeof i.why === 'string' && i.why.length > 0 && i.why.length <= 80), 'why in at most 80 characters')
-      assert.equal(list.next_batch_at, '2026-12-01T10:00:00.000Z')
+      assert.equal(list.next_batch_at, day(0, '10:00:00.000Z'))
       const fourth = list.waiting[0].thread
       const t0 = performance.now()
       assert.equal((await archive(list.top[0].thread)).status, 200)
@@ -1965,34 +1968,34 @@ export const serverChecks = {
       assert.equal((await tick()).interrupts, 0, `the existing pile never interrupts ${JSON.stringify(sent)}`); assert.equal(sent.length, 0)
       // A fresh pile: archive the rest; the first batch of the day goes out at 10:00 only if something waits.
       for (const i of [...(await get('/wizard/v1/attention')).body.top, ...(await get('/wizard/v1/attention')).body.waiting]) await archive(i.thread)
-      clock.at = Date.parse('2026-12-01T10:15:00Z'); await tick()
+      clock.at = Date.parse(day(0, '10:15:00Z')); await tick()
       for (let k = 0; k < 6; k++) { clock.at += 6 * 60_000; await thread(`wizard_att_n${k}`, { ask: `Synthetic quiet result ${k}`, state: 'done' }); await listed(`wizard_att_n${k}`); await tick() }
       assert.equal(sent.length, 0, '6 non-urgent results in 40 min: no notification')
-      clock.at = Date.parse('2026-12-01T11:00:30Z'); await tick(); await tick()
+      clock.at = Date.parse(day(0, '11:00:30Z')); await tick(); await tick()
       assert.deepEqual(sent.map(n => n.title), ['6 things need your attention'], 'then exactly one at the hour')
       sent.length = 0
       await get('/wizard/v1/attention?seen=1') // he looked
-      clock.at = Date.parse('2026-12-01T12:00:30Z'); await tick()
+      clock.at = Date.parse(day(0, '12:00:30Z')); await tick()
       assert.equal(sent.length, 0, 'an hour with no change: nothing')
       for (const [k, ask] of ['Synthetic card charge failed. Update the card', 'Synthetic pharmacy needs the prescription today', 'Synthetic bank saw a suspicious login. Check it'].entries()) {
-        clock.at = Date.parse('2026-12-01T12:10:00Z') + k * 10 * 60_000
+        clock.at = Date.parse(day(0, '12:10:00Z')) + k * 10 * 60_000
         await thread(`wizard_att_u${k}`, { ask, state: 'needs_you' }); await listed(`wizard_att_u${k}`); await tick()
       }
       assert.equal(sent.length, 2, '3 urgent items in one hour: 2 interrupts')
       sent.length = 0
       // Issue 1012: a tick asked for while a step is still running (a poke's) gets a fresh step at the new hour.
       const running = tick()
-      clock.at = Date.parse('2026-12-01T13:00:20Z')
+      clock.at = Date.parse(day(0, '13:00:20Z'))
       const asked = await tick()
       assert.equal((await running).batch, false, 'the running step read 12:30')
       assert.equal(asked.batch, true, 'a tick during a running step gets a fresh step at 13:00')
       assert.deepEqual(sent.map(n => n.title), ['9 things need your attention'], 'the 3rd waits for the batch')
       sent.length = 0
       await get('/wizard/v1/attention?seen=1')
-      clock.at = Date.parse('2026-12-02T03:10:00Z'); await thread('wizard_att_night', { ask: 'Synthetic fraud alert on the card. Call the bank', state: 'needs_you' }); await listed('wizard_att_night'); await tick()
-      for (const at of ['2026-12-02T04:00:10Z', '2026-12-02T08:00:10Z']) { clock.at = Date.parse(at); await tick() }
+      clock.at = Date.parse(day(1, '03:10:00Z')); await thread('wizard_att_night', { ask: 'Synthetic fraud alert on the card. Call the bank', state: 'needs_you' }); await listed('wizard_att_night'); await tick()
+      for (const at of [day(1, '04:00:10Z'), day(1, '08:00:10Z')]) { clock.at = Date.parse(at); await tick() }
       assert.equal(sent.length, 0, '03:00-08:30 owner time: nothing')
-      clock.at = Date.parse('2026-12-02T09:00:10Z'); await tick()
+      clock.at = Date.parse(day(1, '09:00:10Z')); await tick()
       assert.deepEqual(sent.map(n => n.title), ['10 things need your attention'], 'the night item is in the first batch of the day')
     } finally { clock.at = null; sent.length = 0 }
   },
