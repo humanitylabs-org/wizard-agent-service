@@ -22,6 +22,11 @@ export function zoneBefore(settingsPath) {
   } catch { return '' }
 }
 
+/** An app's door to this one setting, with its own app token (`PUT /wizard/v1/owner-clock`, wizard-calendar issue 139):
+ * Calendar's Time zone picker and its agent tool. Only the apps named here, never another installed app. */
+export const OWNER_CLOCK_PATH = '/wizard/v1/owner-clock'
+export const OWNER_CLOCK_APPS = Object.freeze(['wizard-calendar'])
+
 export function setOwnerZone(settingsPath, zone) {
   updateSettings(settingsPath, (raw) => {
     raw.clock = { ...(raw.clock && typeof raw.clock === 'object' ? raw.clock : {}), timezone: zone }
@@ -49,6 +54,16 @@ export function ownerZoneTool({ settingsPath, zone, mayChange = () => false, fol
       chosen: Boolean(readSettings(settingsPath).settings.clock.timezone), ...more })
   }
   return {
+    /** The app's `{ time_zone, agent? }`: with `agent` an agent asked the app, so the same agents may as here. */
+    fromApp(input) {
+      if (!settingsPath) return { status: 503, body: { error: 'settings_unavailable' } }
+      if (Object.hasOwn(input, 'agent') && !mayChange(input.agent)) return { status: 403, body: { error: 'agent_not_allowed' } }
+      const wanted = zoneName(input.time_zone)
+      if (!wanted) return { status: 400, body: { error: 'invalid_time_zone' } }
+      try { setOwnerZone(settingsPath, wanted) } catch { return { status: 500, body: { error: 'settings_not_saved' } } }
+      follow('')
+      return { status: 200, body: { time_zone: wanted } }
+    },
     list: () => (settingsPath ? [TOOL] : []),
     call(name, args = {}, agentId) {
       if (name !== TOOL.name) return undefined
