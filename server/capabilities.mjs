@@ -79,7 +79,7 @@ export const BUILTIN_JOBS = [
   },
   {
     job: 'box status', tool: 'box_status', provider: { kind: 'agent-service', id: 'wizard-agent-service', name: 'Box status' },
-    words: ['box status', 'wizardos version', 'update installed', 'app health', 'app logs', 'restart count', 'uptime', 'memory'], equivalents: [],
+    words: ['box status', 'wizardos version', 'update installed', 'app health', 'app logs', 'restart count', 'uptime', 'free memory', 'ram'], equivalents: [],
     example: {}, limits: 'Read-only. Also box_apps (each app\'s version, health and restarts) and box_logs (the end of an app or update log).',
   },
   {
