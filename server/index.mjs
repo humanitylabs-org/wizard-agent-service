@@ -60,6 +60,12 @@ if (process.env.WIZARD_OWNER_PROOF_FILE) {
     process.exit(1)
   }
 }
+const browserBoundary = browserBoundaryFromEnv()
+// With no sign-in, no owner proof and no shell token nothing tells the shell from any other program that reaches this
+// port, so every one of them is the owner (principals.mjs BOX_OWNER). Say so: this is the one setup without a key.
+if (!requireAccess && !ownerProof && !browserBoundary.enabled) {
+  process.stderr.write('Warning: no owner proof and no browser boundary; every program that reaches this port counts as the owner. `wam browser-boundary on` closes it.\n')
+}
 // Hermes state.db fallback (read-only) for the reads stock Hermes does not serve over HTTP; off unless set.
 // spec/AGENT_BRIDGE.md "Agent adapter" lists them.
 const hermesStatePath = process.env.WIZARD_HERMES_STATE_PATH || ''
@@ -143,6 +149,8 @@ server = createWizardServer({
   agentInbox: envChoice(process.env.WIZARD_AGENT_INBOX),
   // App wake events (wizard-os issue 634): on for everyone (switch removed); a box's WIZARD_APP_WAKE=0 turns it off.
   appWake: envChoice(process.env.WIZARD_APP_WAKE),
+  // Apps that may start chats with their own app token, beside the built-in few (issue 1083, docs/app-threads.md).
+  appThreadApps: process.env.WIZARD_APP_THREADS || '',
   // Replies into messaging-app chats (issue 427): on for everyone; WIZARD_MESSAGING_REPLIES=0 turns them off.
   messagingReplies: envChoice(process.env.WIZARD_MESSAGING_REPLIES),
   // The shell's interface manual (wizard-ux issue 1437): on for everyone; WIZARD_INTERFACE_MANUAL=0 keeps it out.
@@ -181,7 +189,7 @@ server = createWizardServer({
   heavyRpcOrigin: process.env.WIZARD_HEAVY_RPC_ORIGIN || '',
 
   requireAccess,
-  browserBoundary: browserBoundaryFromEnv(),
+  browserBoundary,
   ownerProof,
   helperContinueOrigins: (process.env.WIZARD_HELPER_CONTINUE_ORIGINS || '').split(',').map(value => value.trim()).filter(Boolean),
   accessVerifier,

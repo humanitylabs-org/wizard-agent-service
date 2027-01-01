@@ -108,7 +108,7 @@ describe('browser owner boundary', () => {
     }
     const headers = { 'X-Wizard-Shell-Token': TOKEN, 'X-Wizard-Owner-Proof': PROOF }
     expect((await fetch(base + '/wizard/v1/settings', { headers })).status).toBe(200)
-    expect((await fetch(base + '/wizard/v1/setup', { headers: { 'X-Wizard-Shell-Token': TOKEN } })).status).toBe(403)
+    expect((await fetch(base + '/wizard/v1/setup', { headers: { 'X-Wizard-Shell-Token': TOKEN } })).status).toBe(401)
     // Main's earlier Origin gate also rejects opaque requests, before the boundary.
     expect((await fetch(base + '/wizard/v1/settings', { headers: { ...headers, Origin: 'null' } })).status).toBe(403)
     expect((await fetch(base + '/wizard-os-home/api/voice')).status).toBe(401)

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -10,6 +10,10 @@ import { ThreadSeenStore } from '../server/thread-seen.mjs'
 import { ThreadDispositionStore } from '../server/thread-dispositions.mjs'
 import { DurableRunQueue } from '../server/run-queue.mjs'
 import { threadKey } from '../server/thread-reference.mjs'
+
+// These cover the layer behind the front gate (owner-gate.mjs, issue 1083): what each route itself tells a caller who is
+// not the owner. The gate would answer 401 first, so it is open here; tests/owner-gate.test.ts covers the gate.
+vi.mock('../server/owner-gate.mjs', async original => ({ ...await original<typeof import('../server/owner-gate.mjs')>(), publicRoute: () => true }))
 
 const proof = 'fixture-owner-proof-not-a-real-secret'
 const owner = { 'X-Wizard-Owner-Proof': proof }
