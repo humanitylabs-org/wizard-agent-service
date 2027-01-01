@@ -56,5 +56,5 @@ driver._compose = stop
 rt = SimpleNamespace(app=lambda urn: {'app': {'status': state['status']}}, req=stop,
                      wait_status=lambda *a, **kw: state['status'])
 driver.cli = SimpleNamespace(Config=lambda: SimpleNamespace(runtipi=lambda: rt))
-with ar.lifecycle_lock(driver, driver if kind == 'restricted' else None, agent_id):
-    print(json.dumps(ar.lifecycle_action(driver, agent, action)))
+agents.read = lambda _: agent   # the isolation set above
+print(json.dumps(ar.Runs(agents, driver, driver if kind == 'restricted' else None).act(agent_id, action)))
