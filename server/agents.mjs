@@ -1167,7 +1167,7 @@ export function createAgentRegistry(options = {}) {
           writeJsonAtomic(join(folder(id), 'agent.json'), agent, 0o600)
         }
         const home = join(folder(id), restricted(agent) ? 'managed' : 'home')
-        const pending = join(folder(id), '.harness-apply-pending')
+        const pending = pendingApply(id)
         try {
           let missingToken = false
           if (wantsGateway(agent, gatewayUrlFor(agent))) {
@@ -1308,14 +1308,20 @@ export function createAgentRegistry(options = {}) {
     return { agent: read(id), replayed: false }
   }
 
-  /** Issue 809: apply an existing container agent again (a background first apply cut short by a restart). */
-  async function reapply(id) {
+  const pendingApply = (id) => join(folder(id), '.harness-apply-pending')
+  /** Issue 809: apply an existing container agent again (a background first apply cut short by a restart). `keep` (issue
+   *  1089): until it worked, the next start of this Service applies it too, like a pending harness upgrade. */
+  async function reapply(id, { keep = false } = {}) {
     const agent = read(id)
     if (!agent || agent.runtime?.kind !== 'container' || id === MAIN_AGENT_ID) return { ok: false, error: 'agent_not_found' }
     if (!runtime) return { ok: false, error: 'runtime_unavailable' }
     // Issue 979: an agent the owner stopped is never started again by a retry.
     if (serviceState(id).desired === 'stopped') return { ok: false, error: 'agent_stopped' }
-    return applyNew(id)
+    if (!keep) return applyNew(id)
+    writeTextAtomic(pendingApply(id), 'model change\n')
+    const outcome = await applyNew(id)
+    if (outcome.ok) rmSync(pendingApply(id), { force: true })
+    return outcome
   }
   /** False when the owner stopped this agent (a retried build must leave it stopped). */
   const wantsRunning = (id) => serviceState(id).desired !== 'stopped'
@@ -1754,7 +1760,7 @@ export function createAgentRegistry(options = {}) {
       if (agent.runtime.kind === 'profile') return options.mainHome ? join(options.mainHome, 'profiles', agent.runtime.profile) : ''
       return join(folder(id), 'home')
     },
-    agentsDir, list, read, status, upstream, fetchAgent, apiKey, agentOptions, standardOnlyApps, providers, create, update, setRunning, reapply, wantsRunning, prepareRuntime,
+    agentsDir, list, read, status, upstream, fetchAgent, apiKey, agentOptions, standardOnlyApps, providers, create, update, setRunning, reapply, applyPending: (id) => existsSync(pendingApply(id)), wantsRunning, prepareRuntime,
     credentialValues: () => [...new Set([...folderIds(), ...appRuntimes().map(a => a.id)])].flatMap(id => [apiKey(id),gatewayKey(id)]).filter(Boolean),
     catalogContains, refreshCatalog, observeSessions,
     pinnedAgent, pinnedAgents, pin, runAgents, latestThreadRun: (agentId, sessionId) => [...runs.values()].flat().filter(row => row.agent_id === agentId && row.session_id === sessionId).at(-1), runAgent: runId => { const ids = runAgents(runId); if (ids.length > 1) fail(409, 'ambiguous_thread', 'agent.ambiguous_thread'); return ids[0] ?? '' }, noteRun, defaultAgentId, canStartAgent,

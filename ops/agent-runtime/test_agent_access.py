@@ -307,6 +307,43 @@ class OneWayToStart(Box):
         self.assertEqual((self.runs.retire_apps(), self.tipi.apps), ({"phil": "removed"}, {"wizard-mail"}))
         self.assertEqual(self.runs.retire_apps(), {})
 
+    def test_a_sign_in_that_moved_is_followed_once(self):
+        mounts, applied, running = {}, [], {"agent-phil", "claude-login", "chatgpt-login"}
+
+        def docker(args, **kwargs):
+            out = ""
+            if args[0] == "ps":
+                service = args[-1].rsplit("=", 1)[1]
+                out = service if service in running else ""
+            elif args[0] == "inspect":
+                out = json.dumps(mounts.get(args[-1], []))
+            return subprocess.CompletedProcess(args, 0, out, "")
+
+        def apply(driver, agent, action):   # what Docker then shows
+            applied.append(action)
+            running.update(name for name in driver.document(agent)["services"])
+            mounts["claude-login"] = [{"Type": "volume", "Name": CLAUDE_APP["source"], "Source": "/var/x", "Destination": "/claude-app"}]
+            mounts["chatgpt-login"] = [{"Type": "bind", "Source": "/srv/new", "Destination": "/main-hermes"}]
+        self.runs.level_driver.main = types.SimpleNamespace(data_folder=lambda: "/srv/new")
+        with mock.patch.object(ar, "docker", docker), mock.patch.object(ar, "lifecycle_action", apply):
+            for provider, before in (("anthropic", {"claude-login": [{"Type": "bind", "Source": "/srv/old", "Destination": "/claude-app"}]}),
+                                     ("openai-codex", {"chatgpt-login": [{"Type": "bind", "Source": "/srv/old", "Destination": "/main-hermes"}]})):
+                self.agent("no-app-access", provider)
+                mounts.clear()
+                mounts.update(before)
+                self.assertEqual((self.runs.follow_sign_ins(), self.runs.follow_sign_ins()), ({"phil": "restarted"}, {}))
+            self.agent("no-app-access", "anthropic")
+            running.discard("claude-login")   # the Claude app was stopped when the agent started
+            self.assertEqual((self.runs.follow_sign_ins(), self.runs.follow_sign_ins()), ({"phil": "restarted"}, {}))
+            self.assertEqual(applied, ["apply"] * 3)
+            mounts.clear()
+            running.clear()   # a stopped agent stays stopped
+            self.assertEqual(self.runs.follow_sign_ins(), {})
+
+    def test_a_box_without_agents_yet_still_names_its_accounts(self):
+        (self.root / "agents").rmdir()
+        self.assertEqual(self.driver.running(), [])
+
     def test_an_imported_agent_is_stopped_where_it_would_run_as_the_apps_account(self):
         agent = {**self.agent(None, "anthropic", isolation=""), "imported": {"schema": 1, "format": "hermes"}}
         (self.root / "agents" / "phil" / "agent.json").write_text(json.dumps(agent))
@@ -408,10 +445,14 @@ class RepairsTest(unittest.TestCase):
                         {"command": "doctor", "app": "wizard-mail"}, {"command": ["doctor"]}, {"command": "doctor", "args": "-x"}):
             self.assertEqual(self.run_one(payload)[0], [], payload)
 
-    def test_a_failed_step_stops_and_no_secret_is_shown(self):
+    def test_a_restart_whose_stop_failed_still_starts_and_no_secret_is_shown(self):
         ran, result = self.run_one({"command": "restart", "app": "wizard-mail"}, code=1)
-        self.assertEqual((len(ran), result["ok"]), (1, False))
+        self.assertEqual((len(ran), result["ok"]), (2, False))
         self.assertNotIn(self.hidden, result["output"])
+        answers = [subprocess.TimeoutExpired("wam", 1), subprocess.CompletedProcess([], 0, "started\n", "")]
+        with mock.patch.object(subprocess, "run", side_effect=answers):
+            result = access.Repairs("/wam", lambda: {"wizard-mail"}, ar.RuntimeFailure).handle("run", {"command": "restart", "app": "wizard-mail"})
+        self.assertEqual(result, {"ok": False, "output": "app stop wizard-mail did not finish in time.\nstarted\n"})
 
 
 def token(**facts):

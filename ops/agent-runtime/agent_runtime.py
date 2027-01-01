@@ -1434,6 +1434,7 @@ class RuntipiDriver:
             while True:
                 try:
                     self.reconcile_claude_logins(runs)
+                    runs.follow_sign_ins()
                 except Exception as error:  # noqa: BLE001  (keep watching)
                     sys.stderr.write(f"[agent-runtime] claude login check failed: {str(error)[:200]}\n")
                 time.sleep(every_s)
@@ -2501,6 +2502,25 @@ class Runs:
                 done[agent_id] = "retry"
         if done:
             sys.stderr.write(f"[agent-runtime] old apps of agents with an access level: {json.dumps(done, sort_keys=True)}\n")
+        return done
+
+    def follow_sign_ins(self) -> dict:
+        """RuntipiDriver.reconcile_claude_logins for the level agents: one whose sign-in moved is applied again, once."""
+        done: dict = {}
+        for agent_id in self.run_by(self.level_driver) if self.level_driver else []:
+            try:
+                with self.held(agent_id, "start") as (agent, chosen):
+                    if chosen is self.level_driver and chosen.sign_in_moved(agent):
+                        lifecycle_action(chosen, agent, "apply")
+                        done[agent_id] = "restarted"
+            except RuntimeFailure as failure:
+                if failure.code != "agent_not_running":
+                    done[agent_id] = f"failed:{failure.code}"
+            except Exception as error:  # noqa: BLE001  (one odd agent never stops the others; asked again in a few minutes)
+                sys.stderr.write(f"[agent-runtime] sign-in of {agent_id}: {str(error)[:200]}\n")
+                done[agent_id] = "retry"
+        if done:
+            sys.stderr.write(f"[agent-runtime] sign-in moved: {json.dumps(done, sort_keys=True)}\n")
         return done
 
 

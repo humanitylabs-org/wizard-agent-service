@@ -311,7 +311,7 @@ class LevelDriver:
     def running(self) -> list:
         """The level agents whose container runs now, each with the account Hermes really has in it."""
         found = []
-        for folder in sorted(self.agents.root.iterdir()):
+        for folder in sorted(self.agents.root.iterdir()) if self.agents.root.is_dir() else []:   # made with the first agent
             try:
                 agent = self.agents.read(folder.name)
                 if needs_level(agent) and not agent.get("imported"):
@@ -319,6 +319,23 @@ class LevelDriver:
             except self.rt.RuntimeFailure:
                 continue
         return found
+
+    def sign_in_moved(self, agent: dict) -> bool:
+        """This running agent copies its sign-in from a place where the Claude app or the main Hermes no longer keeps it
+        (`wam alongside` moves both, issue 969), or from none because that was stopped when the agent started."""
+        project = self.project(agent["id"])
+        self.rt.container_for(project, self.rt.service_names(agent)[0])   # agent_not_running
+        doc = self.document(agent)
+        for name in {"claude-login", "chatgpt-login"} & set(doc["services"]):
+            want = doc["services"][name]["volumes"][0]
+            source = doc["volumes"][want["source"]]["name"] if want["type"] == "volume" else want["source"]
+            try:
+                mounts = json.loads(self.rt.docker(["inspect", "--format", "{{json .Mounts}}", self.rt.container_for(project, name)], timeout=30).stdout)
+            except self.rt.RuntimeFailure:
+                return True
+            if not any(m.get("Destination") == want["target"] and m.get("Name" if want["type"] == "volume" else "Source") == source for m in mounts):
+                return True
+        return False
 
     def sign_in_missing(self, agent: dict) -> str:
         if self.rt.uses_claude_login(agent):
@@ -369,15 +386,15 @@ class Repairs:
         try:
             if payload["command"] == "start-all" and "retry" in self.retire().values():
                 raise self.failure("old_app_not_removed", 503)
-            output, code = "", 0
-            for step in steps:
-                run = subprocess.run([sys.executable, "-m", "wam", *(app if part == "{app}" else part for part in step)],
-                                     cwd=self.wam_path, capture_output=True, text=True, timeout=REPAIR_SECONDS / len(steps), stdin=subprocess.DEVNULL)
-                output, code = output + run.stdout + run.stderr, run.returncode
-                if code:
-                    break
-        except subprocess.TimeoutExpired:
-            raise self.failure("repair_timeout", 504) from None
+            output, ok = "", True
+            for step in steps:   # all of them: a restart whose stop failed must still start the app
+                command = [app if part == "{app}" else part for part in step]
+                try:
+                    run = subprocess.run([sys.executable, "-m", "wam", *command], cwd=self.wam_path, capture_output=True, text=True,
+                                         timeout=REPAIR_SECONDS / len(steps), stdin=subprocess.DEVNULL)
+                    output, ok = output + run.stdout + run.stderr, ok and run.returncode == 0
+                except subprocess.TimeoutExpired:
+                    output, ok = output + f"{' '.join(command)} did not finish in time.\n", False
         finally:
             self.busy.release()
-        return {"ok": code == 0, "output": redact(output)[-OUTPUT_CHARS:]}
+        return {"ok": ok, "output": redact(output)[-OUTPUT_CHARS:]}

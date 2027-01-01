@@ -111,7 +111,7 @@ export function createAccessLevels({ on, registry, runtime = () => null, mainOpt
 
   function start(level, id) {
     building.set(level, true)
-    void registry.reapply(id).then((done) => { if (!done.ok) log(`${level}: ${done.error}`) }, (error) => log(`${level}: ${error?.code || 'failed'}`))
+    void registry.reapply(id, { keep: true }).then((done) => { if (!done.ok) log(`${level}: ${done.error}`) }, (error) => log(`${level}: ${error?.code || 'failed'}`))
       .finally(() => building.delete(level))
   }
 
@@ -127,7 +127,11 @@ export function createAccessLevels({ on, registry, runtime = () => null, mainOpt
     const now = agent ? current(agent) : null
     const model = body.model ?? await startModel(ai, row, [now, current(assistant())])
     if (!row.models.includes(model)) throw refusal(400, 'unknown_model')
-    if (now?.provider === row.provider && now.model === model) return state()
+    if (now?.provider === row.provider && now.model === model) {
+      // Picked before, but it never started on it: the same tap tries again.
+      if (agent.id !== MAIN_AGENT_ID && !building.get(level) && registry.applyPending(agent.id) && registry.wantsRunning(agent.id)) start(level, agent.id)
+      return state()
+    }
     if (agent?.id === MAIN_AGENT_ID) {
       // Hermes keeps one endpoint of the owner's own in the same place: another pick would erase its address and key.
       if (connectionProviderOf(now.provider) === 'custom') throw refusal(409, 'ai_set_in_hermes')
