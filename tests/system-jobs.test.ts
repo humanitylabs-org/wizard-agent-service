@@ -250,7 +250,7 @@ describe('owner-facing API and shared notification authority', () => {
     const agentOrigin = `http://127.0.0.1:${(await listen(ingress)).port}`
     expect((await fetch(`${agentOrigin}/wizard/v1/system-jobs`, { headers: { 'X-Wizard-Owner-Proof': 'fixture-owner-proof-with-32-characters' } })).status).toBe(401)
     const req = async (path = '', method = 'GET', body?: any, headers: any = {}) => fetch(`${origin}/wizard/v1/system-jobs${path}`, { method, headers: { 'Content-Type': 'application/json', 'X-Wizard-Owner-Proof': 'fixture-owner-proof-with-32-characters', ...headers }, ...(body ? { body: JSON.stringify(body) } : {}) })
-    expect((await req('', 'POST', input(), { 'X-Wizard-Owner-Proof': '' })).status).toBe(403)
+    expect((await req('', 'POST', input(), { 'X-Wizard-Owner-Proof': '' })).status).toBe(401)
     expect((await req('', 'POST', input(), { Origin: 'https://attacker.invalid' })).status).toBe(403)
     expect((await req('/import-hermes', 'POST', { dryRun: false, timezone: 'UTC' })).status).toBe(200)
     let listed = await (await req()).json(); expect(listed.systemJobs[0].enabled).toBe(false)

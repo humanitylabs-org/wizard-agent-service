@@ -27,7 +27,9 @@ rows = json.loads((d / "containers").read_text())
 if a[0] == "ps": print("\\n".join(r["Id"] for r in rows))
 elif a[0] == "inspect":
     print(json.dumps([r for r in rows if r["Id"] in a[1:] and r["Id"] != "gone"])); sys.exit("gone" in a)
-elif a[0] == "logs": sys.stdout.write((d / f"{a[-1]}.out").read_text()); sys.stderr.write((d / f"{a[-1]}.err").read_text())
+elif a[0] == "logs":
+    if (d / f"{a[-1]}.fails").exists(): sys.exit(1)
+    sys.stdout.buffer.write((d / f"{a[-1]}.out").read_bytes()); sys.stderr.buffer.write((d / f"{a[-1]}.err").read_bytes())
 else: sys.exit(9)
 """
 
@@ -72,7 +74,7 @@ class BoxCase(unittest.TestCase):
     def containers(self, rows, **logs):
         (self.dir / "containers").write_text(json.dumps(rows))
         for r in rows:
-            (self.dir / f"{r['Id']}.out").write_text(logs.get(r["Id"], ""))
+            (self.dir / f"{r['Id']}.out").write_bytes(logs.get(r["Id"], "").encode())
             (self.dir / f"{r['Id']}.err").write_text(logs.get(r["Id"] + "_err", ""))
 
     def put(self, name, doc):
@@ -196,6 +198,22 @@ class LogsTest(BoxCase):
                         b="2026-12-31T10:00:02.1Z two\n")
         self.assertEqual(self.box.handle("logs", {"log": "notes", "lines": 3})["lines"],
                          ["2026-12-31T10:00:02Z db: two", "2026-12-31T10:00:03Z web: three", "2026-12-31T10:00:04Z web: four"])
+
+    def test_a_progress_bar_stays_one_whole_line(self):
+        self.installed({"id": "notes"})
+        self.containers([container("a", "notes_wizardapps")],
+                        a=f"2026-12-31T10:00:01Z pull 10%\rpull 99%\rtoken={RANDOM}\rdone\r\n2026-12-31T10:00:02Z next\n")
+        self.assertEqual(self.box.handle("logs", {"log": "notes"})["lines"],
+                         ["2026-12-31T10:00:01Z pull 10% pull 99% token=[redacted] done", "2026-12-31T10:00:02Z next"])
+
+    def test_one_container_without_a_log_does_not_hide_the_others(self):
+        self.installed({"id": "notes"})
+        self.containers([container("a", "notes_wizardapps", "web"), container("b", "notes_wizardapps", "db")], a="2026-12-31T10:00:01Z one\n")
+        self.put("b.fails", "")
+        out = self.box.handle("logs", {"log": "notes"})
+        self.assertEqual((out["lines"], out["not_read"]), (["2026-12-31T10:00:01Z web: one"], ["db"]))
+        self.put("a.fails", "")
+        self.refuses("docker_unavailable", "logs", {"log": "notes"})
 
     def test_an_apps_own_secret_goes_wherever_it_stands(self):
         plain = "correct-horse-battery"

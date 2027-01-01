@@ -96,6 +96,48 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(row['status'], 'expired')
         self.assertEqual(row['error']['code'], 'expired')
 
+    def _refusing(self, code, body):
+        import io, urllib.error
+        def get(path, token):
+            if token == 'revoked':
+                raise urllib.error.HTTPError('https://api.anthropic.com/', code, 'refused', {}, io.BytesIO(body))
+            return {'account': {'email': 'b@example.com'}}
+        patch = mock.patch.object(projection, '_anthropic_get', get)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_revoked_first_claude_grant_is_settled_by_the_stock_renewal(self):
+        # claude-connection#45: Hermes never rotates on an Anthropic 403, so a revoked grant kept the lead.
+        future = (projection.time.time() + 3600) * 1000
+        for code, body in ((403, b'{"error":{"message":"OAuth token has been revoked. Please obtain a new token."}}'), (401, b'{}')):
+            projection._CACHE.clear()
+            self._refusing(code, body)
+            store = [{'id': 'a%d' % code, 'label': 'One', 'auth_type': 'oauth', 'priority': 0, 'source': 'manual:hermes_pkce',
+                      'access_token': 'revoked', 'refresh_token': 'r', 'expires_at_ms': future},
+                     {'id': 'b%d' % code, 'label': 'Two', 'auth_type': 'oauth', 'priority': 1, 'source': 'manual:hermes_pkce',
+                      'access_token': 'good', 'refresh_token': 'r2', 'expires_at_ms': future}]
+            renewed = []
+            def renew(slug, row, read):
+                renewed.append(row['id'])
+                store[0] = {**store[0], 'last_status': 'dead'}
+                return None, True
+            out = projection.provider_accounts('claude', read=lambda _: list(store), fetch=lambda *a, **k: None, renew=renew)
+            self.assertEqual(renewed, ['a%d' % code])
+            self.assertEqual([a['status'] for a in out['accounts']], ['expired', 'ready'])
+
+    def test_other_refusals_and_one_year_sign_ins_are_never_renewed(self):
+        future = (projection.time.time() + 3600) * 1000
+        def renew(*args):
+            raise AssertionError('renewed')
+        for cid, body, refresh in (('s1', b'{"error":{"message":"OAuth token does not meet scope requirement user:profile"}}', 'r'),
+                                   ('s2', b'{"error":{"message":"OAuth token has been revoked."}}', None)):
+            projection._CACHE.clear()
+            self._refusing(403, body)
+            row = {'id': cid, 'label': 'One', 'auth_type': 'oauth', 'source': 'manual:hermes_pkce', 'access_token': 'revoked',
+                   'refresh_token': refresh, 'expires_at_ms': future}
+            out = projection.provider_accounts('claude', read=lambda _: [row], fetch=lambda *a, **k: None, renew=renew)
+            self.assertEqual(out['accounts'][0]['status'], 'ready')
+
     def test_no_usage_call_with_a_token_that_failed_to_renew(self):
         old = {'id': 'g5', 'label': 'E', 'auth_type': 'oauth', 'last_status': 'ok',
                'access_token': 'stale', 'expires_at_ms': 1}

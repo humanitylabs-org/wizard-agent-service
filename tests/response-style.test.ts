@@ -29,7 +29,7 @@ it('legacy style writes retain owner authorization and always read back Own', as
   const origin = `http://127.0.0.1:${(server.address() as any).port}`
   const req = (body?: object, owner = true) => fetch(origin + '/wizard/v1/settings', { method: body ? 'PUT' : 'GET', headers: { ...(owner ? { 'x-wizard-owner-proof': proof } : {}), 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
   try {
-    expect((await req({ response_style: 'concise' }, false)).status).toBe(403)
+    expect((await req({ response_style: 'concise' }, false)).status).toBe(401)
     expect((await req({ response_style: 'other' })).status).toBe(400)
     for (const style of ['concise', 'summary', 'own']) {
       expect((await req({ response_style: style })).status).toBe(200)

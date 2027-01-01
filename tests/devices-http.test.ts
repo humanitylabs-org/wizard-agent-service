@@ -63,9 +63,9 @@ it('records owner session metadata and keeps the report on the box, on every she
 it('rejects unauthenticated requests, and records verified tailnet owners', async () => {
   const s = await stack()
   const path = '/wizard-os-home/api/diagnostics/scroll-capture'
-  expect((await fetch(`${s.base}${path}`, post(JSON.stringify({ session }), {}))).status).toBe(403)
+  expect((await fetch(`${s.base}${path}`, post(JSON.stringify({ session }), {}))).status).toBe(401)
   expect((await fetch(`${s.tailnet}${path}`, post(JSON.stringify({ session }), {}))).status).toBe(403)
-  expect((await fetch(`${s.base}/wizard/v1/devices`)).status).toBe(403)
+  expect((await fetch(`${s.base}/wizard/v1/devices`)).status).toBe(401)
   expect(s.seen).toHaveLength(0)
   expect((await (await fetch(`${s.base}/wizard/v1/devices`, { headers: owner })).json()).devices).toEqual([])
   const res = await fetch(`${s.tailnet}${path}`, post(report(), { 'x-fixture-owner': 'yes' } as any))

@@ -4,7 +4,7 @@ import { dirname, resolve } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { withSqliteMigration, qualifyContinuation } from './thread-reference.mjs'
 import { DatabaseSync } from 'node:sqlite'
-import { normalizeProviderPreflightFailure } from './run-provider-failure.mjs'
+import { CLAUDE_MODEL_LIMIT_SAFE_ERROR, normalizeProviderPreflightFailure } from './run-provider-failure.mjs'
 import { healSpellingMismatch } from './locked-run-bridge.mjs'
 import { annotateProviderSignOut } from './provider-reconnect.mjs'
 import { classifyRunError, failureReasonOf, noReplyFailure, noReplyRun, refusalCopy, unnamedFailureCopy, wordlessFailureCopy } from './run-error.mjs'
@@ -207,6 +207,15 @@ function startError(error) {
   const code = typeof error?.code === 'string' && error.code ? error.code : ''
   return message || code ? { ...(message ? { message } : {}), ...(code ? { code } : {}) } : undefined
 }
+// claude-connection issue 45: words for a failed Claude send while a working sign-in is only held back.
+const claudePausedCopy = record => record.payload.wizard_claude_paused === 'limit' ? CLAUDE_MODEL_LIMIT_SAFE_ERROR
+  : record.providerRecoveryAttempted ? "Wizard couldn't reach Claude just now. Your message is saved: tap Retry in a few minutes."
+    : "Wizard couldn't reach Claude just now. Your message is saved: Wizard tries it again by itself, or tap Retry."
+const CLAUDE_CHECK_HOLD_SECONDS = 45
+// A Claude send that failed on its sign-in before the model answered anything, so sending it again repeats nothing.
+const unansweredSignInFailure = (record, failure) => record.status === 'failed'
+  && Boolean(record.payload?.wizard_claude_paused || failure.reconnect?.provider === 'claude' || (!failure.reconnect && failure.runError?.code === 'provider_auth'))
+  && !['input_tokens', 'output_tokens', 'total_tokens'].some(key => Number(record.payload?.usage?.[key]) > 0)
 const failureProjection = (record) => {
   const payload = record.payload && typeof record.payload === 'object' ? record.payload : {}
   // 9 Nov 2026: a refusal Hermes reports on the run (not on the POST) carried no words, so the thread said only
@@ -219,6 +228,7 @@ const failureProjection = (record) => {
     if (noReply) return { status: 'failed', safeError: noReply.safeError, ...(noReply.runError ? { runError: noReply.runError } : {}) }
   }
   if (record.status !== 'failed') return { safeError }
+  if (payload.wizard_claude_paused) safeError = claudePausedCopy(record)
   // wizard-os issue 1195: no Wizard-named reason, but the run failed with words of its own: show those.
   if (!safeError || safeError === NOT_STARTED_ERROR) {
     const reason = failureReasonOf(payload)
@@ -232,6 +242,7 @@ const failureProjection = (record) => {
   // Issue 942: a safety-filter refusal says so and points at another model (Retry on this one is refused again).
   if (runError?.code === 'provider_refusal' && !(typeof payload.safe_error === 'string' && payload.safe_error)) safeError = refusalCopy(runError.provider)
   const withReason = (value) => runError ? { ...value, runError } : value
+  if (payload.wizard_claude_paused) return withReason({ safeError })
   if (record.providerRecoveryAttempted && annotateProviderSignOut({ ...payload, status: 'failed' }, body).wizard_reconnect) {
     return withReason({ safeError: 'The automatic send could not finish because sign-in still needs attention. Your message is saved. Sign in again, then tap Retry.' })
   }
@@ -337,6 +348,9 @@ export class DurableRunQueue {
     steerDelivered = null,
     onPendingSteerReplay = () => {},
     providerSignInReady = null,
+    // claudePoolCheck(record) -> what the agent's own Claude sign-ins can do for that failed send right now
+    // (claude-cooldown-bridge.mjs createClaudePoolCheck), undefined while it is being read, null when unknown.
+    claudePoolCheck = null,
     providerAccessRecovery = false,
     providerAccessWindowSeconds = 6 * 3600,
     providerFailureDismissed = () => false,
@@ -398,6 +412,8 @@ export class DurableRunQueue {
     this.interruptRecoveryMaxAgeSeconds = Math.max(60, Number(interruptRecoveryMaxAgeSeconds) || 6 * 3600)
     this.steerDelivered = steerDelivered
     this.providerSignInReady = providerSignInReady
+    this.claudePoolCheck = claudePoolCheck
+    this.claudeHeld = new Map()
     this.providerAccessRecovery = providerAccessRecovery === true
     this.providerFailureDismissed = providerFailureDismissed
     this.providerAccessWindowSeconds = Math.max(1, Math.min(6 * 3600, Number(providerAccessWindowSeconds) || 6 * 3600))
@@ -1056,6 +1072,12 @@ export class DurableRunQueue {
     if (!payload.status) payload.status = current.status
     payload.updated_at ??= current.updatedAt
     const failure = failureProjection(current)
+    if (payload.wizard_claude_paused && current.status === 'failed') {
+      delete payload.wizard_reconnect; delete payload.wizard_provider_auth
+      payload.safe_error = failure.safeError
+      payload.error = { type: 'wizard_claude_paused', message: failure.safeError }
+      payload.output = ''; if ('final_response' in payload) payload.final_response = ''
+    }
     if (current.providerRecoveryAttempted && current.status === 'failed'
         && annotateProviderSignOut({ ...payload, status: 'failed' }, parseJson(current.body, null)).wizard_reconnect) {
       delete payload.wizard_reconnect; delete payload.wizard_provider_auth
@@ -1236,6 +1258,7 @@ export class DurableRunQueue {
           'failure_reason', json_extract(current.payload_json, '$.failure_reason'),
           'safe_error', json_extract(current.payload_json, '$.safe_error'),
           'wizard_reconnect', current.payload_json -> '$.wizard_reconnect',
+          'wizard_claude_paused', json_extract(current.payload_json, '$.wizard_claude_paused'),
           'error', current.payload_json -> '$.error',
           'output', substr(json_extract(current.payload_json, '$.output'), 1, 4000),
           'final_response', substr(json_extract(current.payload_json, '$.final_response'), 1, 4000),
@@ -1311,7 +1334,7 @@ export class DurableRunQueue {
       return { record: existing, replayed: true }
     }
     if ((!automatic && this.savedRetry(sessionId)?.publicRunId !== publicRunId)
-        || (automatic && source.waitingReason !== 'provider_access' && !(source.status === 'failed' && failureProjection(source).reconnect && !source.providerRecoveryAttempted && this.savedRetry(sessionId)?.publicRunId === publicRunId)) || this._ownerStopped(source)) throw requestError('saved request is no longer current', 409)
+        || (automatic && source.waitingReason !== 'provider_access' && !(source.status === 'failed' && (failureProjection(source).reconnect || unansweredSignInFailure(source, failureProjection(source))) && !source.providerRecoveryAttempted && this.savedRetry(sessionId)?.publicRunId === publicRunId)) || this._ownerStopped(source)) throw requestError('saved request is no longer current', 409)
     const value = parseJson(source.body, {})
     if (!value.input || (typeof value.input === 'string' && !value.input.trim()) || (Array.isArray(value.input) && !value.input.length)) throw requestError('saved request is empty', 409)
     if (route.model) Object.assign(value, { model: route.model, ...(route.provider ? { provider: route.provider } : {}), require_model_lock: true })
@@ -1319,7 +1342,9 @@ export class DurableRunQueue {
       const runtime = source.payload?.runtime || source.payload?.usage?.runtime || {}
       value.model ||= runtime.model || runtime.requested?.model
       value.provider ||= runtime.provider || runtime.requested?.provider
-      value.require_model_lock = true // never permit provider fallback on a recovered owner request
+      // Never permit provider fallback on a recovered owner request. A send that named no route (a reminder, whose
+      // failure names none either) goes out again exactly as it was saved.
+      if (value.model || value.provider) value.require_model_lock = true
     }
     const body = JSON.stringify(value)
     // One synchronous transaction: a process crash cannot insert a child without its inherited bounds.
@@ -1389,7 +1414,7 @@ export class DurableRunQueue {
   }
 
   async _resumeDiagnosedSignIns() {
-    if (!this.providerSignInReady) return
+    if (!this.providerSignInReady && !this.claudePoolCheck) return
     // Exclude expired failures through the existing covering FIFO index before
     // SELECT * hydrates saved requests. Filtering them inside the loop rereads
     // every historical failure's attachment-bearing body on each queue tick.
@@ -1400,8 +1425,12 @@ export class DurableRunQueue {
       // The unary + keeps the planner on the id list above. Left bare, runtime='direct' picks the
       // (runtime, idempotency_key) index and walks every direct row (3.3k, ~110 MB of bodies) per tick.
       if (source.createdAt + this.providerAccessWindowSeconds <= nowSeconds()) continue
-      const diagnosis = this._failureProjection(source).reconnect
-      if (!diagnosis || this._ownerStopped(source) || this.savedRetry(source.sessionId)?.publicRunId !== source.publicRunId) continue
+      const failure = this._failureProjection(source)
+      const diagnosis = failure.reconnect
+      const recheck = this._claudeRecheckable(source, failure)
+      if (!recheck && (!diagnosis || this._ownerStopped(source) || this.savedRetry(source.sessionId)?.publicRunId !== source.publicRunId)) continue
+      if (recheck && this._settleClaudeSignIn(source)) continue
+      if (!diagnosis || !this.providerSignInReady) continue
       let ready
       try { ready = await this.providerSignInReady(diagnosis.provider) === true } catch { continue }
       if (!ready) {
@@ -1412,6 +1441,42 @@ export class DurableRunQueue {
       if (!this.database.prepare('SELECT 1 FROM wizard_provider_signin_seen WHERE public_run_id=?').get(source.publicRunId)) continue
       try { this._retrySavedRow(source.publicRunId, source.sessionId, {}, true) } catch (error) { if (![404, 409].includes(error.status)) throw error }
     }
+  }
+
+  _claudeRecheckable(source, failure) {
+    return Boolean(this.claudePoolCheck) && source.runtime === 'direct' && unansweredSignInFailure(source, failure)
+      && !this._ownerStopped(source) && !this.providerFailureDismissed(source)
+      && this.savedRetry(source.sessionId)?.publicRunId === source.publicRunId
+  }
+
+  // True while the first read of the sign-ins for this failed turn is out, for at most CLAUDE_CHECK_HOLD_SECONDS.
+  _claudeSignInPending(failed) {
+    if (!this.claudePoolCheck || failed.runtime !== 'direct' || this._ownerStopped(failed) || !unansweredSignInFailure(failed, failureProjection(failed))) return false
+    const id = failed.publicRunId, since = this.claudeHeld.get(id) ?? nowSeconds()
+    if (this.claudePoolCheck(failed) !== undefined || nowSeconds() - since > CLAUDE_CHECK_HOLD_SECONDS) { this.claudeHeld.delete(id); return false }
+    this.claudeHeld.set(id, since)
+    return true
+  }
+
+  // claude-connection issue 45: one refused sign-in doesn't mean Claude is signed out. Ask the agent's own sign-ins:
+  // one that works gets the saved message once; one that is only held back is named as that, and the message goes when
+  // it is back. False leaves the failure to the ordinary sign-in diagnosis.
+  _settleClaudeSignIn(source) {
+    const pool = this.claudePoolCheck(source)
+    if (pool === undefined) return true
+    // One automatic send per message: after it, a pool that reads ready again says nothing about why it failed.
+    if (pool?.state === 'ready' && source.providerRecoveryAttempted) return Boolean(source.payload?.wizard_claude_paused)
+    if (pool?.state === 'ready') {
+      try { this._retrySavedRow(source.publicRunId, source.sessionId, {}, true) } catch (error) { if (![400, 404, 409].includes(error.status)) throw error }
+      return true
+    }
+    if (!pool) return Boolean(source.payload?.wizard_claude_paused) // no evidence now: keep what was last known
+    const paused = pool.state === 'paused' ? pool.why : undefined
+    if (source.payload?.wizard_claude_paused !== paused) {
+      const { wizard_claude_paused: _was, ...payload } = source.payload || {}
+      this._update(source.publicRunId, { payload: paused ? { ...payload, wizard_claude_paused: paused } : payload })
+    }
+    return Boolean(paused)
   }
 
   _resumeProviderAccess() {
@@ -1866,6 +1931,9 @@ export class DurableRunQueue {
       }
       this._notePendingSteer(record, capacityStatus, nextPayload)
       const workerRunId = result?.workerRunId ?? record.workerRunId
+      // claude-connection issue 45: while the agent's other sign-ins are read, the turn is not failed yet, so the
+      // thread never asks for a sign-in the owner may not need.
+      if (capacityStatus === 'failed' && this._claudeSignInPending({ ...record, status: 'failed', payload: nextPayload })) return record
       // An UPDATE rewrites the whole row, saved request body included (up to ~6 MB with
       // attachments): ~30-70 ms and MBs of journal per running reply every 1.5 s. Write only
       // when something changed, plus a 30 s heartbeat so updated_at stays fresh.
@@ -1880,6 +1948,7 @@ export class DurableRunQueue {
         terminalAt: TERMINAL.has(capacityStatus) ? nowSeconds() : null,
       })
       this._noteProviderSuccess(refreshed)
+      if (this._claudeRecheckable(refreshed, this._failureProjection(refreshed)) && this._settleClaudeSignIn(refreshed)) return this.get(record.publicRunId)
       return this._waitForProvider(refreshed)
     } catch {
       return record

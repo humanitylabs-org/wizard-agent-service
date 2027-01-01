@@ -146,7 +146,7 @@ describe('agents registry and API', () => {
     const proof = 'synthetic-owner-proof-01234567890123456789'
     const { base, calls } = await start(dir, main, { agentIsolation: 'restricted', ownerProof: proof })
     const route = base + '/wizard/v1/agents/' + agent.id + '/prepare-import'
-    expect((await fetch(route, json({}))).status).toBe(403)
+    expect((await fetch(route, json({}))).status).toBe(401)
     const headers = { 'x-wizard-owner-proof': proof }
     expect((await fetch(route, json({}, headers))).status).toBe(202)
     expect(calls).toEqual([])

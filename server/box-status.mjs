@@ -55,8 +55,8 @@ export function boxStatusTools({ on, runtime, allowed = () => new Set(), isPriva
     const names = await readable(helper, agentId)
     if (args.log === undefined) return text(JSON.stringify({ logs: names }))
     if (!names.includes(args.log)) return text(`There is no log with that name that you can read. You can read: ${names.join(', ')}.`, true)
-    const { log, lines, left_out } = await helper.box('logs', { log: args.log, ...(args.lines === undefined ? {} : { lines: args.lines }) })
-    return text(JSON.stringify({ log, lines, ...(left_out ? { older_lines_left_out: left_out } : {}) }))
+    const { log, lines, left_out, not_read } = await helper.box('logs', { log: args.log, ...(args.lines === undefined ? {} : { lines: args.lines }) })
+    return text(JSON.stringify({ log, lines, ...(left_out ? { older_lines_left_out: left_out } : {}), ...(not_read ? { containers_not_read: not_read } : {}) }))
   }
 
   return {

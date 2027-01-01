@@ -422,7 +422,7 @@ describe('HTTP routes', () => {
   })
   it('owner-only, same-origin, JSON/body/method checks are enforced before side effects', async () => {
     const net = await network(), proof = 'synthetic-owner-proof-for-skins-tests', { call } = await api(net, { ownerProof: proof })
-    expect((await call('')).status).toBe(403)
+    expect((await call('')).status).toBe(401)
     expect((await call('', 'GET', undefined, { 'X-Wizard-Owner-Proof': proof })).status).toBe(200)
     for (const headers of [{ Origin: 'https://evil.example' }, { 'Sec-Fetch-Site': 'cross-site' }, { 'Sec-Fetch-Site': 'same-site' }]) {
       expect((await call('', 'POST', { name: 'Never' }, { ...headers, 'X-Wizard-Owner-Proof': proof })).status).toBe(403)

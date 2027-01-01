@@ -100,7 +100,7 @@ it('shows an agent only what it may use, and says plainly what is wrong', async 
     { id: 'agent-daily', who: { ...who, agent: true } }, { id: 'agent-other', who: { ...who, agent: true } }]
   const logs = [{ name: 'wizardos-update', kind: 'update' }, { name: 'app-manager', kind: 'core' }, { name: 'notes', kind: 'app', who }, { name: 'mail', kind: 'app', who },
     { name: 'relay', kind: 'app', who: { ...who, grantable: false } }, { name: 'vault', kind: 'app', who: { ...who, privacy: 'private', grantable: false } }]
-  const box = async (action: string, args: any) => (action === 'apps' ? { apps } : args.log ? { log: args.log, lines: [], left_out: 3 } : { logs })
+  const box = async (action: string, args: any) => (action === 'apps' ? { apps } : args.log ? { log: args.log, lines: [], left_out: 3, not_read: ['db'] } : { logs })
   const tools = (over = {}) => boxStatusTools({ on: () => true, runtime: () => ({ box }) as any, allowed: () => new Set(['notes']), ...over })
   const seen = async (agent: string, over = {}) => names(await tools(over).call('box_apps', {}, agent), 'apps').map((a: any) => a.id)
   expect(await seen('daily')).toEqual(['notes', 'mail', 'agent-daily'])
@@ -110,6 +110,7 @@ it('shows an agent only what it may use, and says plainly what is wrong', async 
   expect(names(await tools().call('box_logs', {}, 'hermes'), 'logs')).toEqual(['wizardos-update', 'app-manager', 'notes', 'relay'])
   expect((await tools().call('box_logs', { log: 'mail' }, 'daily'))?.content[0].text).toContain('You can read: wizardos-update, notes.')
   expect(names(await tools().call('box_logs', { log: 'notes' }, 'daily'), 'older_lines_left_out')).toBe(3)
+  expect(names(await tools().call('box_logs', { log: 'notes' }, 'daily'), 'containers_not_read')).toEqual(['db'])
 
   const failing = (code: string) => ({ box: async () => { throw Object.assign(new Error(code), { code }) } }) as any
   for (const [runtime, words] of [[null, 'wam agent-runtime'], [failing('not_found'), 'wam agent-runtime'], [failing('docker_unavailable'), 'Docker on this box'], [failing('box_failed'), 'could not be read']] as const) {

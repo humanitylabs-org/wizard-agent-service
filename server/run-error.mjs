@@ -92,6 +92,8 @@ export function classifyRunError(payload, body = null) {
   if (!payload || typeof payload !== 'object' || payload.status !== 'failed') return null
   // Wizard's own recovery or delivery failures are not provider answers.
   if (payload.error && typeof payload.error === 'object' && /^(?:provider_recovery_failed|provider_preflight_failed)$/.test(String(payload.error.type || ''))) return null
+  // claude-connection issue 45: a Claude subscription works but is held back for a while; nobody has to sign in.
+  if (payload.wizard_claude_paused) return { code: payload.wizard_claude_paused === 'limit' ? 'provider_quota' : 'network', provider: 'anthropic', message: '' }
   // A failed run's output can hold a partial answer; only Hermes' failure copy ("… Provider said: …") counts.
   // Issue 964: Hermes' own copies name the raw error on a "Details:" line too.
   const copy = (v) => { const t = textOf(v); return /Provider said:|(?:^|\n)\s*Details:/.test(t) ? t : '' }

@@ -118,10 +118,10 @@ describe('box-wide UI preferences HTTP contract', () => {
     const body = (method: string, value: any, headers = {}) => fetch(u, { method, headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(value) })
     // Anonymous and a wrong proof: nothing read, nothing written.
     for (const h of [{}, { 'x-wizard-owner-proof': 'wrong-proof-0123456789abcdef0123456789' }]) {
-      expect((await fetch(u, { headers: h })).status).toBe(403)
-      expect((await body('PUT', { compact: true }, h)).status).toBe(403)
-      expect((await body('PATCH', { ops: [{ op: 'add', key: 'pinnedChats', item: 'wizard_x' }] }, h)).status).toBe(403)
-      expect((await fetch(`${base}/wizard/v1/channels`, { headers: h })).status).toBe(403)
+      expect((await fetch(u, { headers: h })).status).toBe(401)
+      expect((await body('PUT', { compact: true }, h)).status).toBe(401)
+      expect((await body('PATCH', { ops: [{ op: 'add', key: 'pinnedChats', item: 'wizard_x' }] }, h)).status).toBe(401)
+      expect((await fetch(`${base}/wizard/v1/channels`, { headers: h })).status).toBe(401)
     }
     expect(existsSync(file)).toBe(false)
     // The owner, but from another site, a sibling app (same-site) or a foreign Origin: refused for reads too.

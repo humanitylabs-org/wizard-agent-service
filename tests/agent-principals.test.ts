@@ -4,9 +4,13 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createAgentIngress, createWizardServer, listen } from '../server/service.mjs'
 import { createPrincipalResolver, markAgentIngress, sameSecret } from '../server/principals.mjs'
+
+// These cover the layer behind the front gate (owner-gate.mjs, issue 1083): what each route itself tells a caller who is
+// not the owner. The gate would answer 401 first, so it is open here; tests/owner-gate.test.ts covers the gate.
+vi.mock('../server/owner-gate.mjs', async original => ({ ...await original<typeof import('../server/owner-gate.mjs')>(), publicRoute: () => true }))
 
 const servers: Server[] = []
 afterEach(async () => { for (const s of servers.splice(0)) await new Promise((r) => s.close(() => r(undefined))) })

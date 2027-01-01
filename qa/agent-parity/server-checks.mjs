@@ -1,3 +1,5 @@
+import { fakeSecretDrop, hpkeOpen, keyPair } from './fake-secret-drop.mjs'
+import { hpkeSeal } from '../../server/hpke-seal.mjs'
 import { AgentInboxStore } from '../../server/agent-inbox.mjs'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
@@ -1016,7 +1018,7 @@ export const serverChecks = {
     assert.deepEqual([both.chatOnboarding.steps, both.chatOnboarding.at], [{ phone: 'done', importer: 'skipped' }, 'messenger'], 'a same-chat write merges')
     assert.equal((await tips('go')).status, 400)
     assert.equal((await s.raw('/wizard/v1/tips')).status, 405)
-    assert.equal((await tips('start', { 'X-Wizard-Owner-Proof': 'not-the-owner' })).status, 403, 'only the owner starts tips')
+    assert.equal((await tips('start', { 'X-Wizard-Owner-Proof': 'not-the-owner' })).status, 401, 'only the owner starts tips')
     const started = await tips('start')
     assert.equal(started.status, 200)
     const body = await started.json()
@@ -1363,6 +1365,24 @@ export const serverChecks = {
       assert.equal(row.wizard_reconnect?.app_id, 'wizard-claude', 'main: the detail read names the Claude app')
       assert.equal(row.wizard_last_run_error?.code, 'provider_auth', 'main: the detail read names the reason')
     }
+  },
+  // claude-connection issue 45: the first Claude sign-in is signed out while another one works or only waits.
+  'claude-pool-fallback': async s => {
+    const first = await admit(s, { input: 'Synthetic reminder words for the other subscription.', model: 'fixture-model', provider: 'anthropic' })
+    Object.assign([...s.runs.values()].at(-1), { status: 'failed', output: "⚠️ I couldn't connect to the AI model service, so this message wasn't processed. Use /login to sign in again, or /model to pick a different model. If it keeps failing, run `hermes doctor` on the host.", usage: {} })
+    const read = async () => (await s.request('/v1/runs/' + first.run_id)).json()
+    const sends = () => s.seen.filter(r => r.method === 'POST' && /\/(?:v1\/runs|chat\/stream)$/.test(r.path)).length
+    s.signin.pool = { state: 'paused', why: 'limit' }
+    for (let i = 0; i < 3; i++) await read()
+    const waiting = await read(), before = sends()
+    assert.equal(waiting.status, 'failed', `${s.kind}: the refused send is a saved failure`)
+    if (s.kind === 'main') {
+      assert.equal(waiting.safe_error, CLAUDE_MODEL_LIMIT_SAFE_ERROR, 'main: says the limit')
+      assert.equal(waiting.wizard_reconnect, undefined, 'main: never a sign-in diagnosis while a subscription only waits')
+    } else assert.notEqual(waiting.error?.type, 'wizard_claude_paused', `${s.kind}: never judged on main's sign-ins`)
+    s.signin.pool = { state: 'ready' }
+    for (let i = 0; i < 4; i++) await read()
+    assert.equal(sends(), before + (s.kind === 'main' ? 1 : 0), `${s.kind}: ${s.kind === 'main' ? 'one resend on the working subscription' : 'no resend'}`)
   },
   'claude-model-limit-saved-turn': async s => {
     const first = await admit(s, { input: 'Synthetic saved owner words for a capped Claude model.', model: 'fixture-model', provider: 'anthropic' })
@@ -2651,6 +2671,51 @@ export const serverChecks = {
   // Issue 569: an app (Messenger's Agent chat) is a second door to the one agent inbox. Its own app token (the
   // delivery route's app-tokens/<id> file) opens capture, sweep, answer on its card and the door probe; a sweep from
   // the Daily and then from the app is one sweep event (same card, each item seen once).
+  'app-own-chats': async s => {
+    // Issue 1083: an app on the list starts a chat with this kind's agent with its own token and reaches only that chat.
+    const osHome = join(s.root, 'os'), tokens = join(osHome, 'app-tokens')
+    mkdirSync(tokens, { recursive: true })
+    const token = app => `parity-${app}-${'k'.repeat(32)}`
+    for (const app of ['movies', 'wisdom']) writeFileSync(join(tokens, app), `${token(app)}\n`)
+    const entry = id => ({ id, name: id, status: 'running', mcp: { url: 'http://127.0.0.1:9/mcp' } })
+    const grant = apps => {
+      if (s.kind === 'main') return
+      const file = join(osHome, 'agents', s.id, 'agent.json'), agent = JSON.parse(readFileSync(file, 'utf8'))
+      agent.permissions.wizard_apps = apps
+      writeFileSync(file, JSON.stringify(agent))
+    }
+    grant(['parity-qa', 'movies'])
+    writeFileSync(join(s.root, 'apps.json'), JSON.stringify({ schema: 1, apps: [{ id: 'parity-qa', name: 'Synthetic Parity App', view: '/parity/', agent_binding: true }, entry('movies'), entry('wisdom')] }))
+    await s.restart()
+    // No owner proof on these calls: the app's own token, or nothing at all.
+    let sent = 0
+    const call = async (app, method, path, body) => {
+      const answer = await fetch(`${s.origin()}${path}${path.includes('?') ? '&' : '?'}agent=${s.id}`, { method, headers: { ...(app ? { Authorization: `Bearer ${token(app)}` } : {}), ...(body ? { 'Content-Type': 'application/json', 'Idempotency-Key': `own-chats-${++sent}` } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) })
+      const text = await answer.text()
+      return { status: answer.status, text, body: JSON.parse(text) }
+    }
+    const id = `wizard_${Date.now()}_${'a1'.repeat(6)}`, chats = '/wizard/hermes/api/sessions', turns = '/wizard/hermes/v1/runs'
+    assert.equal((await call('', 'POST', chats, { id })).status, 401, 'no key, no chat')
+    const created = await call('movies', 'POST', chats, { id, source: 'wizard-mobile', title: 'Add Heat' })
+    assert.ok([200, 201].includes(created.status), created.text)
+    assert.ok(s.sessions.has(id), `the chat is on ${s.id}`)
+    const run = await call('movies', 'POST', turns, { session_id: id, input: 'Add Heat' })
+    assert.equal(run.status, 202, run.text)
+    assert.equal((await call('movies', 'GET', `${turns}/${run.body.run_id}`)).status, 200, 'the app follows its own run')
+    assert.equal((await call('movies', 'GET', `${chats}/${id}`)).status, 200, 'and reads its own chat')
+    assert.ok((await call('movies', 'GET', '/wizard/v1/agents')).body.agents.some(agent => agent.id === s.id), 'the agent is offered to the app')
+    // The owner's chat on the same agent, another app's chat and the keyless caller: nothing.
+    const owners = [...s.sessions.keys()].find(session => session !== id)
+    assert.ok(owners, 'the owner has a chat here')
+    for (const path of [`${chats}/${encodeURIComponent(owners)}`, `${chats}/${encodeURIComponent(owners)}/messages`]) assert.equal((await call('movies', 'GET', path)).status, 404, path)
+    assert.equal((await call('movies', 'POST', turns, { session_id: owners, input: 'x' })).status, 404, 'no turn in the owner\'s chat')
+    assert.ok([403, 404].includes((await call('wisdom', 'GET', `${chats}/${id}`)).status), 'another app can\'t read it')
+    assert.equal((await call('', 'GET', `${chats}/${id}`)).status, 401)
+    if (s.kind !== 'main') {
+      grant(['parity-qa'])
+      assert.deepEqual([(await call('movies', 'POST', turns, { session_id: id, input: 'again' })).status], [403], 'taking the app away from the agent stops it at once')
+    }
+  },
   'app-wake-events': async s => {
     // wizard-os issue 634: an installed app's own token wakes this kind's agent with a small typed event.
     const osHome = join(s.root, 'os'), tokens = join(osHome, 'app-tokens')
@@ -4866,10 +4931,44 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     const { logs } = await read('box_logs')
     assert.ok(logs.includes('wizardos-update') && !logs.includes('parity-vault'), logs.join(', '))
     assert.equal(logs.includes('app-manager'), s.kind === 'main', 'the App Manager log is the main agent\'s only')
-    assert.deepEqual((await read('box_logs', { log: 'wizardos-update', lines: 1 })).lines, ['synthetic line'])
+    assert.deepEqual(await read('box_logs', { log: 'wizardos-update', lines: 1 }), { log: 'wizardos-update', lines: ['synthetic line'] })
+    assert.deepEqual(await read('box_logs', { log: 'wizardos-update', lines: 2 }), { log: 'wizardos-update', lines: ['synthetic line'], containers_not_read: ['db'] }, 'a partial log says so')
     const before = s.boxCalls.filter(c => c.payload.log).length
     for (const args of [{ log: 'parity-vault' }, { log: '../../etc/passwd' }, { log: 'wizardos-update', command: 'id' }]) assert.equal((await call('box_logs', args)).isError, true)
     assert.equal(s.boxCalls.filter(c => c.payload.log).length, before, 'a refused log never reaches the helper')
+  },
+  'chat-secret-request': async s => {
+    // secret-drop issue 3: every kind asks through its own gateway credential and transport; the card names that agent,
+    // the agent gets no private part it could read, and the owner's ciphertext opens with the agent's key only.
+    const relay = await fakeSecretDrop(), agent = keyPair()
+    try {
+      const look = on => { const dir = join(s.root, 'Pages', 'wizard-look'); mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'look.json'), JSON.stringify({ version: 1, skin: null, tweaks: { 'wizard/chat-secret-requests': { on, at: Date.now() } } })) }
+      const rpc = async (method, params) => { const r = await s.agentMcp(method, params); assert.equal(r.status, 200, 'own gateway credential and transport'); return (await r.json()).result }
+      const listed = async () => (await rpc('tools/list', {})).tools.some(t => t.name === 'wizard_secret_request')
+      const ask = () => rpc('tools/call', { name: 'wizard_secret_request', arguments: { key: 'DUMMY_API_KEY', label: 'Dummy key', public_key: agent.publicRaw.toString('base64url') } })
+      const card = (id, init = {}) => fetch(`${s.origin()}/wizard/v1/secret-requests/${id}`, { ...init, headers: { ...s.ownerHeaders, 'content-type': 'application/json' } })
+      writeFileSync(join(s.root, 'apps.json'), JSON.stringify({ schema: 1, apps: [{ id: 'parity-qa', name: 'Synthetic Parity App', view: '/parity/', agent_binding: true }, relay.app] }))
+      look(false)
+      assert.equal(await listed(), false); assert.equal((await ask()).isError, true); assert.equal(relay.requests.size, 0, 'off: nothing reaches Secret Drop')
+      look(true)
+      if (s.kind !== 'main') {
+        assert.equal(await listed(), false, 'an agent without Secret Drop in Connections has no tool'); assert.equal((await ask()).isError, true); assert.equal(relay.requests.size, 0)
+        const file = join(s.root, 'os', 'agents', s.id, 'agent.json'), saved = JSON.parse(readFileSync(file, 'utf8'))
+        saved.permissions.agent_apps = [...(saved.permissions.agent_apps || []), 'secret-drop']; writeFileSync(file, JSON.stringify(saved))
+      }
+      assert.equal(await listed(), true)
+      const answer = (await ask()).content[0].text, made = JSON.parse(answer)
+      for (const secret of relay.secrets) assert.ok(!answer.includes(secret), 'no private part in the agent\'s context')
+      assert.equal(hpkeOpen(agent, `wizard-secret-drop/v1/pickup|${made.request_id}`, / --sealed=(\S+)/u.exec(made.accept_command)[1]), relay.secrets[1])
+      const shown = await (await card(made.request_id)).json()
+      assert.equal(shown.status, 'pending'); assert.equal(shown.requester, relay.requests.get(made.request_id).requester)
+      const label = s.kind === 'main' ? '' : JSON.parse(readFileSync(join(s.root, 'os', 'agents', s.id, 'agent.json'), 'utf8')).label
+      if (label) assert.equal(shown.requester, label, 'the card names the agent that asked')
+      const blob = hpkeSeal(agent.publicRaw, shown.info, 'dummy-value')
+      const body = JSON.stringify({ version: 1, suite: shown.suite, enc: blob.subarray(0, 32).toString('base64url'), ct: blob.subarray(32).toString('base64url') })
+      assert.equal((await (await card(made.request_id, { method: 'POST', body })).json()).status, 'submitted')
+      assert.equal((await card(made.request_id, { method: 'POST', body })).status, 409, 'once')
+    } finally { await relay.close() }
   },
   'capability-registry': async s => {
     // Issue 463: agents find what the box already does (built-ins, host voice service, app jobs) before installing

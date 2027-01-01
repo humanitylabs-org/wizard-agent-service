@@ -191,6 +191,28 @@ def _anthropic_quota(token):
     return plan, usage, email
 
 
+def _note_refusal(token, exc):
+    """Remember that Anthropic refused this token as signed out: a 401, or its 403 "OAuth token has been revoked".
+    Any other 403 (a scope or an organization rule) says nothing about the sign-in."""
+    code = getattr(exc, 'code', None)
+    if code == 403:
+        try:
+            refused = b'revoked' in exc.read(4096).lower()
+        except Exception:
+            refused = False
+    else:
+        refused = code == 401
+    if refused:
+        with _LOCK:
+            _CACHE[('refused', hashlib.sha256(token.encode()).hexdigest())] = (time.monotonic(), True)
+
+
+def _refused(token):
+    with _LOCK:
+        seen = _CACHE.get(('refused', hashlib.sha256((token or '').encode()).hexdigest()))
+    return bool(seen) and time.monotonic() - seen[0] < 60
+
+
 def _claude_profile(token):
     """The Claude OAuth profile for one stored token (no refresh), cached briefly; None when unavailable."""
     key = ('profile', hashlib.sha256(token.encode()).hexdigest())
@@ -200,8 +222,9 @@ def _claude_profile(token):
         return cached[1]
     try:
         prof = _anthropic_get('profile', token)
-    except Exception:
+    except Exception as exc:
         prof = None  # Never leak provider errors or tokens.
+        _note_refusal(token, exc)
     with _LOCK:
         if len(_CACHE) > 256:
             _CACHE.clear()
@@ -295,8 +318,10 @@ def _quota(provider, row, fetch):
     return value
 
 
-def claude_model_cooldowns(read=None, inventory=None):
-    """Fresh secret-free raw grant projection; never fetch provider usage or cache."""
+def claude_model_cooldowns(read=None, inventory=None, state=None):
+    """Fresh secret-free raw grant projection; never fetch provider usage or cache.
+
+    `state(row, sole)` adds each grant's standing (claude_cooldown_recovery.grant_state): ready, paused or signed_out."""
     if inventory is None:
         if read is None:
             from hermes_cli.auth import read_credential_pool
@@ -305,6 +330,7 @@ def claude_model_cooldowns(read=None, inventory=None):
     if not isinstance(inventory, list):
         return None
     grants = []
+    sole = sum(1 for r in inventory if isinstance(r, dict) and r.get('last_status') != 'dead') <= 1
     for r in inventory:
         if not isinstance(r, dict) or r.get('auth_type') != 'oauth' or not isinstance(r.get('id'), str) or not r['id']:
             return None
@@ -316,7 +342,8 @@ def claude_model_cooldowns(read=None, inventory=None):
                 and isinstance(until, (int, float)) and not isinstance(until, bool) and math.isfinite(until)}
         if len(safe) != len(values):
             return None
-        grants.append({'id': hashlib.sha256(r['id'].encode()).hexdigest()[:24], 'models': safe})
+        grants.append({'id': hashlib.sha256(r['id'].encode()).hexdigest()[:24], 'models': safe,
+                       **(state(r, sole) if state else {})})
     return {'contract': 'wizard.model-cooldowns/1', 'observedAt': time.time(), 'grants': grants}
 
 
@@ -333,6 +360,31 @@ def _can_lead(slug, own, pool):
     # Stock Hermes keeps manually added anthropic grants ahead of seeded ones (the Claude Code mirror), so a
     # seeded grant cannot be moved first while any manual grant exists; never offer an action that cannot work.
     return slug != 'anthropic' or any(_manual(r) for r in own) or not any(_manual(r) for r in pool)
+
+
+def _drop_refused(slug, rows, added, claude_ids, read, renew):
+    """Renew every added Claude grant whose unexpired token Anthropic just refused (claude-connection#45).
+
+    Hermes reads each Anthropic 403 as an account rule, never as a signed-out grant, so a revoked sign-in kept its
+    place at the front of the pool and the healthy ones behind it were never tried. The stock renewal settles it: a
+    live grant gets a fresh token, a dead one is marked `dead` and leaves rotation. A grant without a refresh token
+    (the one-year sign-in) has nothing to renew and is left alone."""
+    refused = [r for r in added if r.get('refresh_token') and str(r.get('last_status') or '') not in _BROKEN
+               and not _expired(r, {}) and _refused(r.get('access_token'))]
+    for r in refused:
+        renew(slug, r, read)
+    if not refused:
+        return rows
+    try:
+        stored = {r.get('id'): r for r in read(slug) if isinstance(r, dict) and r.get('auth_type') == 'oauth'}
+    except Exception:
+        return rows
+    swapped = []
+    for r in rows:
+        now = stored.get(r.get('id'), r) if any(r is x for x in refused) else r
+        claude_ids[id(now)] = claude_ids.get(id(r))
+        swapped.append(now)
+    return swapped
 
 
 def provider_accounts(provider, read=None, fetch=None, renew=None):
@@ -355,6 +407,7 @@ def provider_accounts(provider, read=None, fetch=None, renew=None):
             _seen(str(r['id']))
         with ThreadPoolExecutor(max_workers=4) as executor:
             claude_ids = dict(zip([id(r) for r in added], executor.map(_claude_identity, added)))
+        rows = _drop_refused(slug, rows, added, claude_ids, read, renew)
     grouped = {}
     for row in rows:
         claims = _claims(row.get('access_token') or '')

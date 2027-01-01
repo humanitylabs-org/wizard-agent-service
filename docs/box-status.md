@@ -8,7 +8,7 @@ Every agent can read what its own box runs: the WizardOS release, the update sta
 |---|---|
 | `box_status` | installed release, channel, latest available; update state (`idle`, `installing`, `waiting for the owner`, `queued`, `failed`, `interrupted`), what it waits for, the last failure; uptime, load, memory, disk |
 | `box_apps` | each installed app's version, health, restart count and containers |
-| `box_logs` | the last 1 to 500 lines of one log; without `log`, the names the agent can read |
+| `box_logs` | the last 1 to 500 lines of one log; without `log`, the names the agent can read. `containers_not_read` names a container docker gave no log of |
 
 ## Read-only
 
