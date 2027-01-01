@@ -156,7 +156,7 @@ class RouteTests(unittest.TestCase):
             response = self.client.get(PREFIX + '/provider-accounts/claude/model-cooldowns')
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), evidence)
-        read.assert_called_once_with()
+        read.assert_called_once_with(state=api._recovery.grant_state)
         with patch.object(api._accounts, 'claude_model_cooldowns', return_value=None):
             self.assertEqual(self.client.get(PREFIX + '/provider-accounts/claude/model-cooldowns').status_code, 503)
 
