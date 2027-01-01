@@ -4861,7 +4861,7 @@ function buildWizardServer(options, lifetime) {
   // One thread's Hermes `hidden` flag, through its own agent (main, or the private default agent, issue 631).
   const setThreadHidden = async (agent, thread, hidden) => {
     const path = `/api/sessions/${encodeURIComponent(thread)}`
-    if (agent === MAIN_AGENT_ID) return hermesJson(path, { method: 'PATCH', body: JSON.stringify({ hidden }) })
+    if (agent === MAIN_AGENT_ID) return hermesJson(path, { method: 'PATCH', body: JSON.stringify({ hidden }) }, true)
     const done = await deliveryCall(`${PROXY_PREFIX}${path}?agent=${encodeURIComponent(agent)}`, { hidden }, '', 'PATCH')
     if (!done.ok) throw inboxError(done.status === 404 ? 404 : 503, done.status === 404 ? 'not_found' : 'agent_unavailable')
     return done.payload
@@ -5290,7 +5290,7 @@ function buildWizardServer(options, lifetime) {
     } else if (shouldReply && row.source === 'typed' && (row.would_route === 'dump' || row.would_route === 'reminder')) {
       moved = { record: null, example: agentInbox.addRouteExample({ utterance: row.text, chosen: 'dump', wanted: 'agent' }) }
     } else return { row: sentView(row), changed: false }
-    // A thread sent to the background now has an inbox record: the row's state is read from it from here on.
+    // A row that has an inbox record (an opened thread) reads its state from it from here on.
     const updated = sentLog.update(row.id, { correction_id: moved.example?.id || row.correction_id || null, corrected: { should_reply: shouldReply, at: Date.now() },
       ...(moved.record?.id && !row.record_id ? { record_id: moved.record.id } : {}) })
     return { row: sentView(updated), changed: true, ...(moved.record ? { record: moved.record } : {}) }

@@ -101,3 +101,9 @@ it('only chats he hid and tasks still running come back, never a finished worker
   legacySent(store, 'his_1')
   expect(store.hiddenToList('hermes').sort()).toEqual(['his_1', 'running_1'])
 })
+
+it('a hidden chat Hermes no longer has is retired, not asked for again', () => box(async ({ s, inbox }) => {
+  s.sessions.delete('wizard_a')
+  await inbox()
+  expect(await until(async () => (await inbox()).body.records[0].listed_at > 0)).toBe(true)
+}, ['wizard_a']))
