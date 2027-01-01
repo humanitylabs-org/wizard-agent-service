@@ -77,6 +77,8 @@ function routeOf(payload, body) {
 export function classifyProviderSignOut(payload, body = null) {
   if (!payload || typeof payload !== 'object' || payload.status !== 'failed') return null
   const text = [textOf(payload.error), textOf(payload.output), textOf(payload.final_response)].join('\n').slice(0, 8000)
+  // A Claude sign-in that works is only held back (run-queue.mjs _checkClaudeSignIns): not a sign-out.
+  if (payload.wizard_claude_paused) return null
   const known = reconnectOf(payload.wizard_reconnect)
   if (known) return known
   if (!text.trim()) return null

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { writeFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { scene } from '../qa/agent-parity/fixture.mjs'
-import { confirmedClaudePoolExhaustion, cooldownsBlockModel } from '../server/claude-cooldown-bridge.mjs'
+import { claudePoolState, confirmedClaudePoolExhaustion, cooldownsBlockModel, createClaudePoolCheck } from '../server/claude-cooldown-bridge.mjs'
 
 const model = 'claude-opus-5-5'
 const route = { provider: 'anthropic', model, require_model_lock: true }
@@ -85,4 +85,34 @@ test('missing connector and alternate route never falsely block', async t => {
     body: JSON.stringify({ session_id: 'wizard_parity', input: 'normal', ...route }) })
   assert.equal(response.status, 202)
   assert.notEqual((await response.json()).error?.type, 'wizard_claude_pool_exhausted')
+})
+
+test('claude-connection issue 45: the agent\'s own sign-ins say whether Claude works, waits or needs a sign-in', () => {
+  const pool = (...grants) => ({ provider: 'claude', owner: 'hermes', modelCooldowns: { contract: 'wizard.model-cooldowns/1',
+    observedAt: Date.now() / 1000, grants: grants.map((g, i) => ({ id: String(i).repeat(24), models: {}, ...g })) } })
+  const dead = { state: 'signed_out' }, ready = { state: 'ready' }, cooled = { state: 'ready', models: { [model]: Date.now() / 1000 + 600 } }
+  assert.deepEqual(claudePoolState(pool(dead, ready), model), { state: 'ready' })
+  assert.deepEqual(claudePoolState(pool(dead, dead), model), { state: 'signed_out' })
+  assert.deepEqual(claudePoolState(pool(dead, cooled), model), { state: 'paused', why: 'limit' })
+  assert.deepEqual(claudePoolState(pool(dead, cooled), 'claude-sonnet-5-5'), { state: 'ready' })
+  assert.deepEqual(claudePoolState(pool(dead, { state: 'paused', why: 'connection' }), model), { state: 'paused', why: 'connection' })
+  assert.equal(claudePoolState(pool(dead, {}), model), null, 'an older plugin sends no state')
+  assert.equal(claudePoolState(pool(), model), null)
+  assert.equal(claudePoolState(null, model), null)
+})
+
+test('the sign-in check re-reads the accounts first, never holds the queue and only speaks for the Claude route', async t => {
+  const s = await scene('main'); t.after(() => s.close())
+  const asked = []
+  const evidence = { provider: 'claude', owner: 'hermes', modelCooldowns: { contract: 'wizard.model-cooldowns/1',
+    observedAt: Date.now() / 1000, grants: [{ id: 'a'.repeat(24), models: {}, state: 'signed_out' }, { id: 'b'.repeat(24), models: {}, state: 'ready' }] } }
+  const check = createClaudePoolCheck({ appsJsonPath: appRegistry(s.root),
+    route: async record => record.route,
+    fetchImpl: async url => { asked.push(new URL(url).pathname); return new Response(JSON.stringify(String(url).endsWith('/model-cooldowns') ? evidence : {})) } })
+  const settle = async record => { for (let i = 0; i < 50 && check(record) === undefined; i++) await new Promise(r => setTimeout(r, 5)); return check(record) }
+  assert.equal(check({ publicRunId: 'one', route }), undefined)
+  assert.deepEqual(await settle({ publicRunId: 'one', route }), { state: 'ready' })
+  assert.deepEqual(asked, ['/api/connection', '/api/model-cooldowns'])
+  assert.equal(await settle({ publicRunId: 'two', route: { provider: 'openai-codex', model: 'gpt-6.1-sol' } }), null)
+  assert.equal(asked.length, 2, 'another provider never reads the Claude app')
 })

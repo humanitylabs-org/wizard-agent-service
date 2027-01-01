@@ -209,6 +209,40 @@ def _benched(row, now, sole=False):
     return until > now
 
 
+def _mirror_works():
+    """Whether the Claude Code login Hermes mirrors holds an unexpired token (its pool row stores none)."""
+    try:
+        from agent.anthropic_credentials import is_claude_code_token_valid, read_claude_code_credentials
+        creds = read_claude_code_credentials()
+        return bool(creds) and bool(is_claude_code_token_valid(creds))
+    except Exception:
+        return False
+
+
+def grant_state(row, sole=False, now=None):
+    """A grant's standing in Hermes' pool, without any id or token (claude-connection#45).
+
+    `signed_out`: only a new sign-in brings it back. `paused`: Hermes benched the whole sign-in until `until`; `why` is
+    'limit' (a usage or billing refusal) or 'connection' (a failed renewal or another passing error). Else `ready`; a
+    cooldown on one model is reported beside it, in `models`."""
+    now = time.time() if now is None else now
+    status = row.get('last_status')
+    token = row.get('access_token') or (row.get('source') == 'claude_code' and _mirror_works())
+    if status in ('dead', 'invalid', 'disabled') or not token:
+        return {'state': 'signed_out'}
+    if status != 'exhausted':
+        return {'state': 'ready'}
+    code, reason = row.get('last_error_code'), row.get('failure_reason')
+    until = _when(row.get('last_error_reset_at'))
+    if until is None:
+        until = (_when(row.get('last_status_at')) or 0) + _ttl(code, reason, sole)
+    limit = code in (402, 429) or reason in ('billing', 'billing_unverified')
+    # Benched because its renewal failed and the token is past its expiry: it works again only once a renewal does.
+    if until <= now and (limit or not _expired(row, now)):
+        return {'state': 'ready'}
+    return {'state': 'paused', 'why': 'limit' if limit else 'connection', 'until': until}
+
+
 def _active(row, now):
     values = row.get('model_cooldowns') or {}
     if not isinstance(values, dict):

@@ -180,7 +180,7 @@ def get_claude_model_cooldowns():
     # Cheap fresh store read; the account listing fetches live usage and can take
     # tens of seconds when cold. No provider requests or credentials cross this API.
     try:
-        result = _accounts.claude_model_cooldowns()
+        result = _accounts.claude_model_cooldowns(state=_recovery.grant_state)
     except Exception:
         result = None
     if result is None:

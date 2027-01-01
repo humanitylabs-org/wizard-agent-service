@@ -1364,6 +1364,24 @@ export const serverChecks = {
       assert.equal(row.wizard_last_run_error?.code, 'provider_auth', 'main: the detail read names the reason')
     }
   },
+  // claude-connection issue 45: the first Claude sign-in is signed out while another one works or only waits.
+  'claude-pool-fallback': async s => {
+    const first = await admit(s, { input: 'Synthetic reminder words for the other subscription.', model: 'fixture-model', provider: 'anthropic' })
+    Object.assign([...s.runs.values()].at(-1), { status: 'failed', output: "⚠️ I couldn't connect to the AI model service, so this message wasn't processed. Use /login to sign in again, or /model to pick a different model. If it keeps failing, run `hermes doctor` on the host.", usage: {} })
+    const read = async () => (await s.request('/v1/runs/' + first.run_id)).json()
+    const sends = () => s.seen.filter(r => r.method === 'POST' && /\/(?:v1\/runs|chat\/stream)$/.test(r.path)).length
+    s.signin.pool = { state: 'paused', why: 'limit' }
+    for (let i = 0; i < 3; i++) await read()
+    const waiting = await read(), before = sends()
+    assert.equal(waiting.status, 'failed', `${s.kind}: the refused send is a saved failure`)
+    if (s.kind === 'main') {
+      assert.equal(waiting.safe_error, CLAUDE_MODEL_LIMIT_SAFE_ERROR, 'main: says the limit')
+      assert.equal(waiting.wizard_reconnect, undefined, 'main: never a sign-in diagnosis while a subscription only waits')
+    } else assert.notEqual(waiting.error?.type, 'wizard_claude_paused', `${s.kind}: never judged on main's sign-ins`)
+    s.signin.pool = { state: 'ready' }
+    for (let i = 0; i < 4; i++) await read()
+    assert.equal(sends(), before + (s.kind === 'main' ? 1 : 0), `${s.kind}: ${s.kind === 'main' ? 'one resend on the working subscription' : 'no resend'}`)
+  },
   'claude-model-limit-saved-turn': async s => {
     const first = await admit(s, { input: 'Synthetic saved owner words for a capped Claude model.', model: 'fixture-model', provider: 'anthropic' })
     const upstream = [...s.runs.values()].at(-1)
