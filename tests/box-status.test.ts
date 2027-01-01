@@ -95,14 +95,14 @@ it('reads the box through the gateway only while the owner has it on', async () 
 
 it('shows an agent only what it may use, and says plainly what is wrong', async () => {
   const names = (result: any, key: string) => JSON.parse(result.content[0].text)[key]
-  const apps = [{ id: 'notes' }, { id: 'mail' }, { id: 'vault', private: true }, { id: 'agent-daily' }, { id: 'agent-other' }]
+  const apps = [{ id: 'notes' }, { id: 'mail' }, { id: 'vault', privacy: 'private' }, { id: 'mizel', provides: ['meeting-transcripts'] }, { id: 'agent-daily' }, { id: 'agent-other' }]
   const logs = [{ name: 'wizardos-update', kind: 'update' }, { name: 'app-manager', kind: 'core' }, { name: 'notes', kind: 'app' }, { name: 'mail', kind: 'app' }]
   const box = async (action: string, args: any) => (action === 'apps' ? { apps } : args.log ? { log: args.log, lines: [], left_out: 3 } : { logs })
   const tools = (over = {}) => boxStatusTools({ on: () => true, runtime: () => ({ box }) as any, allowed: () => new Set(['notes']), ...over })
   const seen = async (agent: string, over = {}) => names(await tools(over).call('box_apps', {}, agent), 'apps').map((a: any) => a.id)
   expect(await seen('daily')).toEqual(['notes', 'mail', 'agent-daily'])
   expect(await seen('daily', { isPrivate: () => true })).toEqual(['notes', 'agent-daily'])
-  expect(await seen('hermes', { allowed: () => null })).toEqual(['notes', 'mail', 'vault', 'agent-daily', 'agent-other'])
+  expect(await seen('hermes', { allowed: () => null })).toEqual(['notes', 'mail', 'vault', 'mizel', 'agent-daily', 'agent-other'])
   expect(names(await tools().call('box_logs', {}, 'daily'), 'logs')).toEqual(['wizardos-update', 'notes'])
   expect((await tools().call('box_logs', { log: 'mail' }, 'daily'))?.content[0].text).toContain('You can read: wizardos-update, notes.')
   expect(names(await tools().call('box_logs', { log: 'notes' }, 'daily'), 'older_lines_left_out')).toBe(3)

@@ -186,7 +186,8 @@ class BoxStatus:
             own = [c["show"] for c in self._of(app, containers)]
             out.append({"id": app["id"], "name": str(app.get("name") or app["id"]), "version": str(app.get("version") or ""),
                         "health": app_health(own, app.get("status") == "stopped"), "restart_count": sum(c["restart_count"] for c in own),
-                        "private": app.get("privacy") == "private", "containers": own})
+                        # The Agent Service decides from these two who may see the app (isPrivateApp), and keeps them.
+                        "privacy": app.get("privacy"), "provides": app.get("provides") or [], "containers": own})
         return {"apps": out}
 
     # ---- box_logs ----

@@ -135,7 +135,7 @@ class StatusTest(BoxCase):
 
 class AppsTest(BoxCase):
     def test_version_health_and_restarts(self):
-        self.installed({"id": "notes"}, {"id": "mail"}, {"id": "maps", "status": "stopped"}, {"id": "money", "privacy": "private"}, {"id": "gone"}, {"id": "loop"})
+        self.installed({"id": "notes"}, {"id": "mail"}, {"id": "maps", "status": "stopped"}, {"id": "money", "privacy": "private", "provides": ["budget"]}, {"id": "gone"}, {"id": "loop"})
         self.containers([
             container("a", "notes_wizardapps", health="healthy", restarts=2), container("b", "notes_wizardapps", "db", restarts=1),
             container("j", "notes_wizardapps", "setup", state="exited"),
@@ -145,7 +145,7 @@ class AppsTest(BoxCase):
         self.assertEqual({k: (a["version"], a["health"], a["restart_count"]) for k, a in apps.items()}, {
             "notes": ("1.2.3", "healthy", 3), "mail": ("1.2.3", "unhealthy", 0), "maps": ("1.2.3", "stopped", 0),
             "money": ("1.2.3", "running", 0), "gone": ("1.2.3", "not running", 0), "loop": ("1.2.3", "restarting", 40)})
-        self.assertEqual([a for a in apps.values() if a["private"]], [apps["money"]])
+        self.assertEqual((apps["money"]["privacy"], apps["money"]["provides"], apps["notes"]["privacy"]), ("private", ["budget"], None))
 
     def test_a_container_secret_never_shows(self):
         self.installed({"id": "notes"})

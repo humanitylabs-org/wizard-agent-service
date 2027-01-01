@@ -145,7 +145,7 @@ const featureScenes = {
   'box-status': kind => {
     const boxCalls = []
     const logs = [{ name: 'wizardos-update', kind: 'update' }, { name: 'app-manager', kind: 'core' }, { name: 'parity-notes', kind: 'app' }, { name: 'parity-vault', kind: 'app' }]
-    const apps = [{ id: 'parity-notes', version: '1.0.0', health: 'healthy', restart_count: 2, private: false }, { id: 'parity-vault', version: '1.0.0', health: 'running', restart_count: 0, private: true }, { id: 'agent-other', version: '1.0.0', health: 'running', restart_count: 0, private: false }]
+    const apps = [{ id: 'parity-notes', version: '1.0.0', health: 'healthy', restart_count: 2 }, { id: 'parity-vault', version: '1.0.0', health: 'running', restart_count: 0, privacy: 'private' }, { id: 'agent-other', version: '1.0.0', health: 'running', restart_count: 0 }]
     return scene(kind, ({ root }) => ({ pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false, agentBridge: true, bridgeWriteSkills: false, mcpToken: 'parity-main-gateway', agentGatewayUrl: 'http://gateway/wizard/mcp',
       agentRuntime: { box: async (action, payload) => { boxCalls.push({ action, payload }); return action === 'apps' ? { apps } : action === 'status' ? { wizardos: { installed: '0.1.900' } } : payload.log ? { log: payload.log, lines: ['synthetic line'], left_out: 0 } : { logs } } } })).then(s => Object.assign(s, { boxCalls }))
   },

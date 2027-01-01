@@ -4,7 +4,7 @@
 // only by a name from its own list, and redacts secrets before a line leaves the host.
 // Off unless the owner's switch wizard/box-status is on (reason personal-data: log lines go to the agent's model); every
 // call reads the switch again. Log lines are never logged here.
-import { MAIN_AGENT_ID } from './agents.mjs'
+import { MAIN_AGENT_ID, isPrivateApp } from './agents.mjs'
 
 export const BOX_STATUS_SWITCH = 'wizard/box-status'
 const TAG = '[WizardOS] '
@@ -40,14 +40,14 @@ export function boxStatusTools({ on, runtime, allowed = () => new Set(), isPriva
   const has = (agentId, app) => { const apps = allowed(agentId); return !apps || apps.has(app) }
   const mayRead = (agentId, { name, kind }) => kind === 'update' || (kind === 'core' ? agentId === MAIN_AGENT_ID : has(agentId, name))
   const maySee = (agentId, app) => (isAgentApp(app.id) ? agentId === MAIN_AGENT_ID || app.id === `agent-${agentId}`
-    : has(agentId, app.id) || (app.private !== true && !isPrivate(agentId)))
+    : has(agentId, app.id) || (!isPrivateApp(app) && !isPrivate(agentId)))
   const readable = async (helper, agentId) => (await helper.box('logs', {})).logs.filter((row) => mayRead(agentId, row)).map((row) => row.name)
 
   async function read(helper, action, args, agentId) {
     if (action === 'apps') {
       const { apps } = await helper.box('apps', {})
       const shown = apps.filter((app) => maySee(agentId, app))
-      return text(JSON.stringify({ apps: shown.map(({ private: _, ...app }) => app), ...(shown.length < apps.length ? { not_shown: apps.length - shown.length } : {}) }))
+      return text(JSON.stringify({ apps: shown.map(({ privacy: _p, provides: _s, ...app }) => app), ...(shown.length < apps.length ? { not_shown: apps.length - shown.length } : {}) }))
     }
     if (action !== 'logs') return text(JSON.stringify(await helper.box(action, {})))
     const names = await readable(helper, agentId)
