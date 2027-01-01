@@ -33,6 +33,7 @@ async function box({ on = true, status = PLAIN as any, tinfoil = false, retry = 
   writeFileSync(join(dir, 'apps.json'), JSON.stringify({ schema: 1, apps: [MAIL, ...(tinfoil ? [{ id: 'wizard-tinfoil', name: 'Tinfoil', status: 'running', provides: ['ai-connection', 'tinfoil-api-key', 'private-inference'], view: { local: `http://127.0.0.1:${proxy}/` } }] : [])] }))
   const runtime = {
     apply: async (id: string) => { calls.push(['apply', id]); return { ok: true } }, start: async () => ({ ok: true }), stop: async () => ({ ok: true }),
+    repair: async (payload: unknown) => { calls.push(['repair', payload]); return { ok: true, output: 'fine' } },
     access: async (action: string, payload: any) => { calls.push([action, payload]); if (action === 'main-model') Object.assign(main, payload); return action === 'status' ? (typeof status === 'function' ? status() : status) : { ok: true } },
   }
   const svc = createWizardServer({
@@ -168,6 +169,24 @@ describe('access levels (issue 1089)', () => {
 })
 
 describe('repairs (issue 1089)', () => {
+  it("the card's route is the owner's own page, answers one repair once, and is closed while the switch is off", async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'repair-route-')), id = `repair_${'a1'.repeat(12)}`, path = `/wizard/v1/repairs/${id}`
+    writeFileSync(join(dir, 'repairs.json'), JSON.stringify({ schema: 1, repairs: [{ id, agent: 'machine-access', command: 'restart', app: 'wizard-mail', status: 'waiting', at: Date.now() }] }))
+    const off = await box({ dir, on: null })
+    expect((await off.call('GET', path)).status).toBe(404)
+    const b = await box({ dir })
+    expect(await b.call('GET', path)).toMatchObject({ status: 200, json: { id, command: 'restart', app: 'wizard-mail', status: 'waiting' } })
+    for (const headers of [{ 'sec-fetch-site': 'cross-site' }, { Origin: 'http://evil.example' }]) expect((await b.call('POST', path, { approve: true }, headers)).status).toBe(403)
+    expect((await b.call('POST', path, { approve: 'yes' })).status).toBe(400)
+    expect((await b.call('GET', '/wizard/v1/repairs/nope')).status).toBe(404)
+    expect((await b.call('DELETE', path)).status).toBe(405)
+    expect(b.calls.filter(([name]) => name === 'repair')).toEqual([])
+    expect((await b.call('POST', path, { approve: true })).json).toMatchObject({ status: 'running' })
+    expect((await b.call('POST', path, { approve: true })).status).toBe(409)
+    await expect.poll(async () => (await b.call('GET', path)).json.status).toBe('done')
+    expect(b.calls.filter(([name]) => name === 'repair')).toEqual([['repair', { command: 'restart', app: 'wizard-mail' }]])
+  })
+
   const make = (more = {}) => {
     const ran: unknown[] = []
     const repairs = createRepairs({ on: () => true, mayUse: (id: string) => id === 'machine-access', run: async (r: unknown) => { ran.push(r); return { ok: true, output: 'fine' } }, ...more })

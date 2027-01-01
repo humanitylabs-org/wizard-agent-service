@@ -16,10 +16,12 @@ Sent to Python with -c, so an update of the helper's folder never takes a runnin
 """
 import base64
 import http.client
+import itertools
 import json
 import os
 import re
 import shutil
+import socket
 import sys
 import tempfile
 import time
@@ -28,6 +30,7 @@ from pathlib import Path
 
 EVERY_S = 2
 CHATGPT_HOST = "chatgpt.com"
+RELAY_NAME = "chatgpt-relay"   # its alias on the agent's own network alone
 CHATGPT_BASE = "/backend-api/codex"
 CHATGPT_PATH = re.compile(r"/codex(/(?:responses(?:/compact)?|models))(\?[A-Za-z0-9_.=&-]{0,200})?")
 CHATGPT_HEADERS = {"content-type", "accept", "user-agent", "originator", "openai-beta", "session_id", "session-id",
@@ -43,7 +46,8 @@ def sync(managed: Path, home: Path, uid: int, gid: int) -> None:
     fresh private folder, and whatever lies in its place (a link, a file where a folder goes) is moved out first."""
     first = home.lstat().st_uid != uid
     work = Path(tempfile.mkdtemp(prefix=".wizard-sync.", dir=home))
-    aside = lambda path: path.rename(work / f"old-{len(os.listdir(work))}") if os.path.lexists(path) else None   # noqa: E731
+    number = itertools.count()
+    aside = lambda path: path.rename(work / f"old-{next(number)}") if os.path.lexists(path) else None   # noqa: E731
     try:
         for item in sorted(managed.rglob("*")):
             rel = item.relative_to(managed)
@@ -56,7 +60,7 @@ def sync(managed: Path, home: Path, uid: int, gid: int) -> None:
                     aside(parent)
                 parent.mkdir(mode=0o700, exist_ok=True)
                 os.chown(parent, uid, gid, follow_symlinks=False)
-            fresh, target = work / f"new-{len(os.listdir(work))}", home / rel
+            fresh, target = work / f"new-{next(number)}", home / rel
             if item.is_dir():
                 shutil.copytree(item, fresh, symlinks=True)
             else:
@@ -73,11 +77,12 @@ def sync(managed: Path, home: Path, uid: int, gid: int) -> None:
 
 
 def own(path: Path, uid: int, gid: int) -> None:
-    os.chown(path, uid, gid, follow_symlinks=False)
+    """The top last: a run cut off half-way leaves the old owner there, and the next one starts over."""
     if path.is_dir() and not path.is_symlink():
         for folder, dirs, files in os.walk(path):
             for name in dirs + files:
                 os.chown(os.path.join(folder, name), uid, gid, follow_symlinks=False)
+    os.chown(path, uid, gid, follow_symlinks=False)
 
 
 # ---------------------------------------------------------------- sign-ins
@@ -210,7 +215,7 @@ def main(argv: list[str]) -> None:
     elif mode == "chatgpt-login":
         keep(lambda: chatgpt_login(json.loads(Path("/main-hermes/auth.json").read_text()), time.time()), "chatgpt.json", uid, gid)
     elif mode == "chatgpt":
-        ThreadingHTTPServer(("0.0.0.0", 3310), ChatGPT).serve_forever()
+        ThreadingHTTPServer((socket.gethostbyname(RELAY_NAME), 3310), ChatGPT).serve_forever()
     else:
         raise SystemExit("unknown mode")
 

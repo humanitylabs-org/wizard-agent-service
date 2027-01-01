@@ -30,6 +30,7 @@ import sys
 import threading
 from pathlib import Path
 
+from agent_signin import RELAY_NAME
 from log_redact import redact
 
 LAYOUT = Path(os.environ.get("WIZARD_USERS_LAYOUT", "/etc/wizard-users/layout"))
@@ -237,14 +238,16 @@ class LevelDriver:
         service["depends_on"] = ["claude-login"]
 
     def _chatgpt(self, services: dict, volumes: dict) -> None:
+        # On the agent's own network only (RELAY_NAME leads there), never at an address a user of this box can open.
+        services["chatgpt"] = self._sidecar(f"{NOBODY}:{NOBODY}", inline((HERE / "agent_signin.py").read_text(), "chatgpt"),
+                                            networks={"own": {"aliases": [RELAY_NAME]}, "uplink": {}}, volumes=["chatgpt-login:/run/login:ro"])
+        volumes["chatgpt-login"] = self._login_volume(NOBODY, NOBODY)
         home = self.main.data_folder()
         if not home:
-            return
-        volumes["chatgpt-login"] = self._login_volume(NOBODY, NOBODY)
+            return   # no main Hermes to take the sign-in from: the relay answers that ChatGPT is signed out
         source = {"type": "bind", "source": home, "target": "/main-hermes", "read_only": True, "bind": {"create_host_path": False}}
         services["chatgpt-login"] = self._seeder("chatgpt-login", [], "chatgpt-login", NOBODY, NOBODY, source)
-        services["chatgpt"] = self._sidecar(f"{NOBODY}:{NOBODY}", inline((HERE / "agent_signin.py").read_text(), "chatgpt"),
-                                            networks=["own", "uplink"], volumes=["chatgpt-login:/run/login:ro"], depends_on=["chatgpt-login"])
+        services["chatgpt"]["depends_on"] = ["chatgpt-login"]
 
     def _builder(self):
         return self.builder_dir() if callable(self.builder_dir) else self.builder_dir
@@ -272,11 +275,15 @@ class LevelDriver:
                         "-c", (HERE / "agent_signin.py").read_text(), "sync"], timeout=600)
 
     def apply(self, agent: dict) -> dict:
-        self.access.ids(level_of(agent))   # no account, no start: checked before anything is stopped or written
-        if not (self.agents.root / agent["id"] / "gateway" / "gateway.sock").is_socket():
-            raise self.rt.RuntimeFailure("agent_socket_not_ready", 409)   # the Agent Service makes it first
         if self.before:
             self.before(agent)   # no app of the App Manager is left that could run this agent as another account
+        try:
+            self.access.ids(level_of(agent))
+        except self.rt.RuntimeFailure:
+            self.stop(agent)   # no account, no start, and nothing of it keeps running as another one
+            raise
+        if not (self.agents.root / agent["id"] / "gateway" / "gateway.sock").is_socket():
+            raise self.rt.RuntimeFailure("agent_socket_not_ready", 409)   # the Agent Service makes it first
         managed = self.agents.managed(agent["id"])
         managed.mkdir(mode=0o700, exist_ok=True)
         if (managed / ".env").is_file():

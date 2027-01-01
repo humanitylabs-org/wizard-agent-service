@@ -5079,6 +5079,9 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
       assert.match((await restart()).content[0].text, /Nothing has run yet[\s\S]*\[WIZARD_ACTION_V1\]\{"app":"repair","id":"repair_[a-f0-9]{24}"\}/u)
       on('no-app-access')
       assert.deepEqual(await names(), ['wizard_apps'], `${s.kind}: nothing`)
+      // App Access beside its apps: the Service can't open a level agent's home, so it offers no tool that reads files there.
+      const reads = async isolation => { writeFileSync(file, JSON.stringify({ ...agent, access: 'app-access', privacy: 'standard', runtime: { ...agent.runtime, isolation } })); return (await names()).includes('wizard_transcribe') }
+      if (s.kind === 'restricted') assert.deepEqual([await reads('restricted'), await reads('level')], [true, false])
     } finally { writeFileSync(file, before) }
   },
   'external-drive-tool': async s => {

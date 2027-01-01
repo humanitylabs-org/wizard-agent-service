@@ -1302,13 +1302,16 @@ class RuntipiDriver:
         """Takes the agent's app out of Runtipi, so nothing (Runtipi after a reboot, `wam`, a repair) can start this
         agent there again. The agent's home is no part of the app and stays. False when there was no app."""
         c = self.cli.Config()
-        if not self._installed(c.runtipi(), agent):
+        rt = c.runtipi()
+        if not self._installed(rt, agent):
             return False
+        if ((rt.app(self.urn(agent)) or {}).get("app") or {}).get("status") != "stopped":
+            self._stopped(agent)   # first: an app that can't be removed must not keep running either
         try:
             self.cli.uninstall(c, agent["runtime"]["app_id"], force=True)
         except SystemExit as error:
             sys.stderr.write(f"[agent-runtime] wam uninstall refused: {str(error)[:300]}\n")
-        if self._installed(c.runtipi(), agent):
+        if self._installed(rt, agent):
             raise RuntimeFailure("old_app_not_removed", 503)
         return True
 
@@ -2397,8 +2400,7 @@ def driver_for(agent: dict, driver, restricted_driver, level_driver=None, action
     """A restricted agent runs only in the restricted runtime; it never falls back to the default driver. Nor does an
     agent with an access level, or any extra agent of a box with separate accounts (issue 1089)."""
     if needs_level(agent):
-        if agent.get("imported"):
-            # It runs as this helper's own account, which there owns Docker and the app data: it may only stop.
+        if agent.get("imported"):   # it runs as this helper's own account, which there owns Docker and the app data
             if action in ("apply", "start"):
                 raise RuntimeFailure("access_import_unsupported", 409)
         elif level_driver is None:
@@ -2478,10 +2480,17 @@ class Runs:
             return self.driver.remove(agent)
 
     def retire_apps(self) -> dict:
-        """The same for every level agent at once, also a stopped one that nothing will apply. {agent id: outcome}."""
+        """The same for every level agent at once, also a stopped one that nothing will apply, and an imported agent,
+        which can't run here (driver_for), is stopped. {agent id: outcome}."""
         done: dict = {}
-        if self.level_driver is None or not isinstance(self.driver, RuntipiDriver):
+        if self.level_driver is None:
             return done
+        for agent in self.records():
+            if agent.get("imported") and needs_level(agent):
+                found = docker(["ps", "-q", "--filter", f"label=wizard.import.id={agent['id']}"], timeout=30, check=False).stdout.split()
+                if found:
+                    docker(["stop", *found], timeout=120, check=False)
+                    done[agent["id"]] = "stopped"
         for agent_id in self.run_by(self.level_driver):
             try:
                 with self.held(agent_id, "stop") as (agent, chosen):

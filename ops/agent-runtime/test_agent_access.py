@@ -3,6 +3,7 @@ Run: python3 -m unittest ops/agent-runtime/test_agent_access.py (test_agent_runt
 import base64
 import http.client
 import http.server
+import ipaddress
 import json
 import os
 import pwd
@@ -118,8 +119,9 @@ class Levels(Box):
         bad = [{**UIDS, "wizard-no-app-access": uid} for uid in (0, 1000, 1001)] + [{k: v for k, v in UIDS.items() if k != "wizard-no-app-access"}]
         for uids in bad:
             self.uids = uids
-            with mock.patch.object(ar, "docker", side_effect=AssertionError("nothing may run")), self.assertRaisesRegex(ar.RuntimeFailure, "access_account"):
+            with mock.patch.object(ar, "docker") as docker, self.assertRaisesRegex(ar.RuntimeFailure, "access_account"):
                 self.driver.apply(self.agent("no-app-access", "anthropic"))
+            self.assertEqual([call[0][0] for call in docker.call_args_list], [["compose", "-p", "agent-phil", "stop"]])   # and what ran stops
 
     def test_a_sealed_private_agent_gets_no_public_sign_in(self):
         for provider in ("anthropic", "openai-codex"):
@@ -133,6 +135,40 @@ class Levels(Box):
         self.assertEqual((status(1001, 1002)["main"]["account"], status(1001, 1002)["agents"]), ("wizard-app-access", {"phil": "wizard-no-app-access"}))
         self.assertEqual((status(1000, 10000)["main"]["account"], status(1000, 10000)["agents"]), (None, {"phil": None}))
 
+
+    def test_the_uid_is_read_from_the_running_container(self):
+        self.agent("no-app-access", "anthropic")
+        seen = []
+
+        def docker(args, **kwargs):
+            seen.append(args)
+            return subprocess.CompletedProcess(args, 0, "1002\n" if args[0] == "exec" else "abc\n", "")
+        with mock.patch.object(ar, "docker", docker):
+            self.assertEqual([(agent["id"], uid) for agent, uid in self.driver.running()], [("phil", 1002)])
+        self.assertIn("label=com.docker.compose.project=agent-phil", " ".join(seen[0]))
+        self.assertEqual(seen[-1], ["exec", "abc", "id", "-u", "hermes"])
+        for answer in (subprocess.CompletedProcess([], 1, "", "no such user"), subprocess.CompletedProcess([], 0, "root\n", "")):
+            with mock.patch.object(ar, "docker", lambda *args, answer=answer, **kwargs: answer):
+                self.assertIsNone(ar.hermes_uid("abc"))
+
+    def test_the_offline_index_is_read_as_the_level_account(self):
+        agent, seen = self.agent("no-app-access", "anthropic"), []
+        (self.root / "agents" / "phil" / "home").mkdir()
+        files = dict.fromkeys(("state.db", "state.db-wal", "state.db-shm", "state.db-journal"), "absent")
+
+        def docker(args, **kwargs):
+            seen.append(args)
+            return subprocess.CompletedProcess(args, 0, json.dumps({"files": files, "ids": []}), "")
+        with mock.patch.object(ar, "docker", docker):
+            self.assertEqual(ar.read_index(self.driver, agent, ids=True)["ids"], [])
+        self.assertEqual((seen[0][seen[0].index("--user") + 1], "hermes" in seen[0], "--read-only" in seen[0]), ("1002:1002", True, True))
+
+    def test_the_chatgpt_relay_is_on_the_agents_network_and_says_when_there_is_no_sign_in(self):
+        doc = self.service("no-app-access", "openai-codex")[1]["services"]
+        self.assertEqual((doc["chatgpt"]["networks"], doc["chatgpt"]["depends_on"]), ({"own": {"aliases": ["chatgpt-relay"]}, "uplink": {}}, ["chatgpt-login"]))
+        self.driver.main = types.SimpleNamespace(data_folder=lambda: "")
+        doc = self.service("no-app-access", "openai-codex")[1]["services"]
+        self.assertTrue("chatgpt" in doc and "chatgpt-login" not in doc)
 
     def test_rootless_docker_names_no_account(self):
         said = access.Access(ar.RuntimeFailure, lambda: True).status(lambda: 1001, lambda: [(self.agent("no-app-access", "anthropic"), 1002)])
@@ -193,7 +229,7 @@ class OneWayToStart(Box):
         old = object.__new__(ar.RuntipiDriver)
         old.agents, old.cli, old.image, old.proxy_image = self.driver.agents, self.tipi, "hermes", ar.DEFAULT_PROXY_IMAGE
         old.home_mount, old.builder_dir, old.wam_path = "stock", self.root / "bundle", self.root
-        old._claude_engine_source = lambda: {"type": "bind", "source": "/home/owner/.claude"}
+        old._claude_engine_source = lambda: {"type": "bind", "source": "/srv/claude-login"}
         old._running_claude_mount = lambda agent: None
         self.old, self.runs = old, ar.runs_for(old, None, types.SimpleNamespace(data_folder=lambda: ""))
 
@@ -248,10 +284,20 @@ class OneWayToStart(Box):
             self.tipi.stuck = True
             with self.assertRaisesRegex(ar.RuntimeFailure, "old_app_not_removed"):
                 self.runs.act("phil", "apply")
-            self.assertEqual(up, [])
+            self.assertEqual((up, self.tipi.running), ([], {"wizard-mail"}))   # not removed, but no longer running
+            self.assertFalse((self.root / "agents" / "phil" / "managed").exists())
             self.tipi.stuck = False
             self.assertEqual(self.runs.act(agent["id"], "apply")["driver"], "level")
-        self.assertEqual(up, [{"wizard-mail"}])
+            own = self.root / "agents" / "phil" / "managed" / "auth.json"
+            self.assertFalse(own.exists())
+            self.agent("no-app-access", "openai-codex")
+            self.runs.act("phil", "apply")
+            tokens = json.loads(own.read_text())["providers"]["openai-codex"]["tokens"]
+            self.assertEqual((signin.claims(tokens["access_token"])["sub"], tokens["refresh_token"]), ("wizard-relay", "wizard-relay"))   # opens nothing
+            self.agent("no-app-access", "local")
+            self.runs.act("phil", "apply")
+            self.assertFalse(own.exists())   # and leaves with the model
+        self.assertEqual(up, [{"wizard-mail"}] * 3)
 
     def test_a_stopped_agents_old_app_goes_when_the_helper_starts(self):
         self.agent("no-app-access", "anthropic")
@@ -260,6 +306,20 @@ class OneWayToStart(Box):
         self.tipi.stuck = False
         self.assertEqual((self.runs.retire_apps(), self.tipi.apps), ({"phil": "removed"}, {"wizard-mail"}))
         self.assertEqual(self.runs.retire_apps(), {})
+
+    def test_an_imported_agent_is_stopped_where_it_would_run_as_the_apps_account(self):
+        agent = {**self.agent(None, "anthropic", isolation=""), "imported": {"schema": 1, "format": "hermes"}}
+        (self.root / "agents" / "phil" / "agent.json").write_text(json.dumps(agent))
+        ran = []
+
+        def docker(args, **kwargs):
+            ran.append(args)
+            return subprocess.CompletedProcess(args, 0, "abc\n" if args[0] == "ps" else "", "")
+        with mock.patch.object(ar, "docker", docker):
+            self.assertEqual(self.runs.retire_apps(), {"phil": "stopped"})
+            self.assertEqual(ran, [["ps", "-q", "--filter", "label=wizard.import.id=phil"], ["stop", "abc"]])
+            self.file.unlink()   # a plain box leaves it alone
+            self.assertEqual((self.runs.retire_apps(), len(ran)), ({}, 2))
 
     def test_no_repair_starts_an_agent(self):
         self.agent("no-app-access", "anthropic")
@@ -295,7 +355,7 @@ class Egress(unittest.TestCase):
 
     def test_any_public_name_and_nothing_of_this_box(self):
         self.assertEqual(self.leads_to("93.184.215.14"), ["93.184.215.14"])
-        for address in ("127.0.0.1", "172.17.0.1", "192.168.1.5", "10.0.0.2", "100.64.0.9", "169.254.169.254", "::1", "fd7a::1"):
+        for address in ("127.0.0.1", "172.17.0.1", "192.168.1.5", "10.0.0.2", str(ipaddress.ip_network((0x64400000, 10))[9]), "169.254.169.254", "::1", "fd7a::1"):
             with self.assertRaises(PermissionError):
                 self.leads_to("93.184.215.14", address)
         with self.assertRaises(PermissionError):
@@ -475,22 +535,24 @@ class Sync(unittest.TestCase):
     def test_nothing_the_agent_leaves_in_the_way_stops_its_next_start(self):
         plants = {"a file": lambda path: path.write_text("x"), "a link to a folder": lambda path: path.symlink_to("/tmp"),
                   "a dead link": lambda path: path.symlink_to("nowhere"), "a pipe": os.mkfifo, "a folder": lambda path: path.mkdir()}
-        for where in ("config.yaml", "skills", "skills/supervisor", "plugins", "plugins/wizard-supervisor-tools"):
-            for name, plant in plants.items():
-                with self.subTest(where=where, plant=name), tempfile.TemporaryDirectory() as d:
-                    managed, home = Path(d) / "managed", Path(d) / "home"
-                    for folder in ("skills/supervisor", "plugins/wizard-supervisor-tools"):
-                        (managed / folder).mkdir(parents=True)
-                        (managed / folder / "file").write_text(folder)
-                    (managed / "config.yaml").write_text("new")
+        spots = ("config.yaml", "skills", "skills/supervisor", "plugins", "plugins/wizard-supervisor-tools")
+        every = [(places, name, plant) for name, plant in plants.items() for places in [(spot,) for spot in spots] + [("config.yaml", "skills", "plugins"), ("config.yaml", "skills/supervisor", "plugins")]]
+        for places, name, plant in every:
+            with self.subTest(where=places, plant=name), tempfile.TemporaryDirectory() as d:
+                managed, home = Path(d) / "managed", Path(d) / "home"
+                for folder in ("skills/supervisor", "plugins/wizard-supervisor-tools"):
+                    (managed / folder).mkdir(parents=True)
+                    (managed / folder / "file").write_text(folder)
+                (managed / "config.yaml").write_text("new")
+                for where in places:
                     (home / where).parent.mkdir(parents=True, exist_ok=True)
                     plant(home / where)
-                    signin.sync(managed, home, os.getuid(), os.getgid())
-                    self.assertEqual((home / "config.yaml").read_text(), "new")
-                    for folder in ("skills/supervisor", "plugins/wizard-supervisor-tools"):
-                        self.assertFalse((home / folder).is_symlink() or (home / folder).parent.is_symlink())
-                        self.assertEqual((home / folder / "file").read_text(), folder)
-                    self.assertEqual(sorted(os.listdir(home)), ["config.yaml", "plugins", "skills"])
+                signin.sync(managed, home, os.getuid(), os.getgid())
+                self.assertEqual((home / "config.yaml").read_text(), "new")
+                for folder in ("skills/supervisor", "plugins/wizard-supervisor-tools"):
+                    self.assertFalse((home / folder).is_symlink() or (home / folder).parent.is_symlink())
+                    self.assertEqual((home / folder / "file").read_text(), folder)
+                self.assertEqual(sorted(os.listdir(home)), ["config.yaml", "plugins", "skills"])
 
 
 if __name__ == "__main__":

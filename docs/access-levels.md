@@ -27,8 +27,10 @@ The Service can't write into the agent's home, so its files go to `managed/` and
 
 Its home is another account's, so the Service reads the pages a grant or the owner opens (memory, skills, notes) through
 the helper's `state` action, which reads them inside the container as the agent (`openStateStore`, agent-bridge.mjs).
-Files for and from a chat use `place` and `fetch` as before. Two things need a home the Service can open and say so or
-stay empty: sharing a file straight to such an agent, and its own past chats in Look up.
+Files for and from a chat use `place` and `fetch` as before. Three things need a home the Service can open and say so,
+stay empty or are not offered: sharing a file straight to such an agent, its own past chats in Look up, and
+`wizard_transcribe`. Incognito is not offered either: its container needs a port on the box, which this network has not. So
+a private Tinfoil agent from before the accounts keeps every rule and loses Incognito on a box that gets them.
 
 A sign-in is handed over as a copy of the current access token, never the refresh token, and leaves with the model:
 Claude's is mounted read-only; ChatGPT's stays in a relay container beside the agent, which adds it to each request;
@@ -39,8 +41,8 @@ Tinfoil uses its own key and attestation proxy as before.
 A box with separate Linux accounts has the root-written `/etc/wizard-users/layout` (wizard-app-manager#1827). There each
 level runs as its own account, and every extra agent runs through this driver, whatever the switch says, so none runs as
 the account that owns Docker and the app data. A missing, shared or root account stops the start. Agents made before the
-layout existed move over when the Service starts. Imported host-profile agents can't start there yet
-(`access_import_unsupported`), only stop.
+layout existed move over when the Service starts. Imported host-profile agents run as the
+helper's account, so there they are stopped and can't start (`access_import_unsupported`).
 
 One place starts an agent: `Runs` in `agent_runtime.py`. The HTTP API and the helper's own restarts (system skills, Claude's
 sign-in) all go through its `held`, which reads the record under the agent's lock and picks the driver from it; the older
