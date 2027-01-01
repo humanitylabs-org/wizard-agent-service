@@ -15,9 +15,42 @@ const THREAD = 'wizard_1700000000000_aaaaaaaaaaaa'
 const METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE']
 // The only paths that may answer 2xx (or redirect to the shell) without a key. Adding one is a security decision.
 const PUBLIC = new Set(['/', '/wizard', '/wizard/', '/wizard-os-home', '/wizard-ux', '/wizard/health'])
-// With the browser boundary on, a sandboxed window reads an own screen's page and scripts: code, never the owner's data.
+// With the browser boundary on and no owner proof, a sandboxed window reads an own screen's page and scripts: code, never the owner's data.
 const OWN_SCREEN = /^\/wizard\/views\//u
 const isPublic = (path: string) => PUBLIC.has(path) || (/^\/wizard-(?:os-home|ux)\//u.test(path) && !/^\/wizard-(?:os-home|ux)\/api\//u.test(path))
+
+/** The path patterns in a source file, each from `/^\\/wizard` to the slash that ends it. */
+function routePatterns(source: string) {
+  const open = '/^\\/wizard', found: string[] = []
+  for (let at = source.indexOf(open); at >= 0; at = source.indexOf(open, at + 1)) {
+    let end = at + 2, inClass = false
+    for (; end < source.length && source[end] !== '\n'; end++) {
+      if (source[end] === '\\') end++
+      else if (source[end] === '[') inClass = true
+      else if (source[end] === ']') inClass = false
+      else if (source[end] === '/' && !inClass) break
+    }
+    found.push(source.slice(at + 2, end))
+  }
+  return found
+}
+
+/** One address a pattern matches, near enough: the first choice of each group, `x1` for each character class. */
+function samplePath(pattern: string) {
+  let out = '', depth = 0
+  const skip: number[] = [] // group depths whose later choices are left out
+  for (let at = 0; at < pattern.length; at++) {
+    const char = pattern[at], on = !skip.length
+    if (char === '\\') { at++; if (on) out += pattern[at] === 'd' ? '1' : pattern[at]; continue }
+    if (char === '[') { at = pattern.indexOf(']', at); if (on) out += 'x1'; continue }
+    if (char === '{') { at = pattern.indexOf('}', at); continue }
+    if (char === '(') { depth++; if (pattern[at + 1] === '?') at += 2; continue }
+    if (char === ')') { if (skip.at(-1) === depth) skip.pop(); depth--; continue }
+    if (char === '|') { if (on) skip.push(depth); continue }
+    if (on && !'?*+$^'.includes(char)) out += char
+  }
+  return out
+}
 
 /** Every address the server code names: quoted paths, and path patterns with a sample value for each variable part. */
 function registeredRoutes() {
@@ -26,9 +59,8 @@ function registeredRoutes() {
   for (const name of readdirSync(dir).filter(file => file.endsWith('.mjs'))) {
     const source = readFileSync(join(dir, name), 'utf8')
     for (const [, path] of source.matchAll(/['"`](\/wizard(?:-os-home|-ux)?(?:\/[A-Za-z0-9._/-]*)?)/gu)) routes.add(path)
-    for (const [, pattern] of source.matchAll(/\/\^(\\\/wizard(?:\\.|\[(?:\\.|[^\]])*\]|[^/\n])*)\/u?/gu)) {
-      const sample = pattern.replace(/\\\//gu, '/').replace(/\(\?:?[=!]?/gu, '(').replace(/\[(?:\\.|[^\]])*\](?:\{[^}]*\}|[+*?])?/gu, 'x1')
-        .replace(/\(([^()|]*)(?:\|[^()]*)?\)\??/gu, '$1').replace(/\(([^()|]*)(?:\|[^()]*)?\)\??/gu, '$1').replace(/\\(.)/gu, '$1').replace(/[()$?|^]/gu, '')
+    for (const pattern of routePatterns(source)) {
+      const sample = samplePath(pattern)
       if (/^\/wizard[A-Za-z0-9._/-]*$/u.test(sample)) routes.add(sample)
     }
   }
@@ -87,7 +119,7 @@ describe('no key, no answer', () => {
 
   for (const [name, options, refusal, open] of [
     ['sign-in mode none with an owner proof (an alongside box)', { ownerProof: PROOF }, 401, null],
-    ['an owner proof and the browser boundary', { ownerProof: PROOF, browserBoundary: { enabled: true, token: SHELL } }, 401, OWN_SCREEN],
+    ['an owner proof and the browser boundary', { ownerProof: PROOF, browserBoundary: { enabled: true, token: SHELL } }, 401, null],
     ['the browser boundary on (a standard box)', { browserBoundary: { enabled: true, token: SHELL } }, 401, OWN_SCREEN],
     ['an outer sign-in that did not pass', { requireAccess: true, accessVerifier: async () => false }, 403, null],
   ] as const) it(`walks every route: ${name}`, async () => {

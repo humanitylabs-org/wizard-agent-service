@@ -31,7 +31,7 @@ Movies, Wisdom, Goals and Day Close start chats with the owner's agent. They sen
   `wizard_<ms>_<12 hex>`; one that already exists is `409 thread_exists`.
 - `GET | PATCH { title?, archived? } /wizard/hermes/api/sessions/<id>`, `GET .../messages?limit&offset&order`
 - `POST /wizard/hermes/v1/runs` `{ session_id, input, instructions?, model?, provider?, require_model_lock? }` with an
-  optional `Idempotency-Key`; `input` is text.
+  `Idempotency-Key`; `input` is text.
 - `GET /wizard/hermes/v1/runs/<run id>`
 - `GET /wizard/v1/agents`: the agents this app may use, as `{ id, label, privacy, status }`.
 
