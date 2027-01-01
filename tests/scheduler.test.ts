@@ -697,7 +697,7 @@ describe('authenticated schedule routes and ordinary thread delivery', () => {
   it('requires owner auth for CRUD/run/import and sends through the ordinary queue into one durable named thread', async () => {
     const f = await fixture()
     for (const [path, method, body] of [['', 'GET'], ['', 'POST', job()], ['/missing', 'PATCH', { enabled: false }], ['/missing', 'DELETE'], ['/missing/run', 'POST'], ['/import-hermes', 'POST', { dryRun: true }]] as any[]) {
-      expect((await api(f.origin, path, method, body, false)).status).toBe(403)
+      expect((await api(f.origin, path, method, body, false)).status).toBe(401)
     }
     const response = await api(f.origin, '', 'POST', job())
     expect(response.status).toBe(201)
@@ -1068,7 +1068,7 @@ describe('windows, reminders and trickled agent work', () => {
     const made = await call('create', { session_id: 'wizard_a', name: 'Reminder', kind: 'remind', when: { at: 'morning' }, text: 'Water the plants' })
     expect(made.status).toBe(201)
     expect((await (await call('list', { session_id: 'wizard_a' })).json()).schedules).toHaveLength(1)
-    expect((await call('list', { session_id: 'wizard_a' }, 'wrong-token-wrong-token-wrong-token-xx')).status).toBe(403)
+    expect((await call('list', { session_id: 'wizard_a' }, 'wrong-token-wrong-token-wrong-token-xx')).status).toBe(401)
     expect((await call('list', { session_id: 'wizard_a' }, key, { Origin: 'https://evil.example' })).status).toBe(403)
     // A box with a heavy-lane token keeps it as the only credential: the gateway key is refused there.
     const heavy = 'fixture-heavy-token-with-more-than-32-chars'
@@ -1080,7 +1080,7 @@ describe('windows, reminders and trickled agent work', () => {
     const bothOrigin = `http://127.0.0.1:${(await listen(both)).port}`
     const bothCall = (auth: string) => fetch(`${bothOrigin}/wizard/internal/schedules/list`, { method: 'POST',
       headers: { Authorization: 'Bearer ' + auth, 'Content-Type': 'application/json' }, body: JSON.stringify({ session_id: 'wizard_a' }) })
-    expect((await bothCall(key)).status).toBe(403)
+    expect((await bothCall(key)).status).toBe(401)
     expect((await bothCall(heavy)).status).toBe(200)
   })
 
@@ -1093,7 +1093,7 @@ describe('windows, reminders and trickled agent work', () => {
     const origin = `http://127.0.0.1:${(await listen(server)).port}`
     const call = (action: string, body: any, auth = token) => fetch(`${origin}/wizard/internal/schedules/${action}`, { method: 'POST',
       headers: { Authorization: `Bearer ${auth}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-    expect((await call('create', { session_id: 'wizard_a', name: 'x', when: { at: 'morning' }, text: 'hi' }, 'wrong-token-wrong-token-wrong-token-xx')).status).toBe(403)
+    expect((await call('create', { session_id: 'wizard_a', name: 'x', when: { at: 'morning' }, text: 'hi' }, 'wrong-token-wrong-token-wrong-token-xx')).status).toBe(401)
     const made = await (await call('create', { session_id: 'wizard_a', name: 'Reminder · Loomis', kind: 'remind', when: { at: 'morning' }, text: 'Email Loomis' })).json()
     expect(made).toMatchObject({ thread: 'wizard_a', kind: 'remind', window: 'morning', nextRun: '2026-10-21T01:30:00.000Z' })
     await call('create', { session_id: 'wizard_b', name: 'Other', when: { at: 'overnight' }, text: 'Run it' })
@@ -1120,7 +1120,7 @@ describe('windows, reminders and trickled agent work', () => {
       { id: 'backup', name: 'Backup', script: 'backup.sh', schedule: { kind: 'interval', minutes: 60 } },
       { id: 'sysjob', name: 'Sys', no_agent: true, prompt: 'x', schedule: { kind: 'interval', minutes: 60 } },
     ]
-    expect((await call('import-history', { session_id: 'wizard-importer', source: 'abc123', jobs }, 'wrong-token-wrong-token-wrong-token-xx')).status).toBe(403)
+    expect((await call('import-history', { session_id: 'wizard-importer', source: 'abc123', jobs }, 'wrong-token-wrong-token-wrong-token-xx')).status).toBe(401)
     expect((await call('import-history', { session_id: 'wizard-importer', source: '../x', jobs })).status).toBe(400)
     const first = await (await call('import-history', { session_id: 'wizard-importer', source: 'abc123', jobs })).json()
     expect(first.results.map((r: any) => r.status)).toEqual(['imported (paused)', 'not imported: it runs a script from the old agent', 'not imported: script-only job'])
@@ -1173,7 +1173,7 @@ describe('windows, reminders and trickled agent work', () => {
     expect(retried.id).toBe(second.id)
     expect((await call({ action: 'list', session_id: 'wizard_origin' })).value.follow_ups).toHaveLength(1)
     const stopBody = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session_id: 'wizard_origin' }) }
-    expect((await fetch(`${origin}/wizard/follow-ups/stop`, stopBody)).status).toBe(403)
+    expect((await fetch(`${origin}/wizard/follow-ups/stop`, stopBody)).status).toBe(401)
     const stopped = await fetch(`${origin}/wizard/follow-ups/stop`, { ...stopBody,
       headers: { ...stopBody.headers, 'X-Wizard-Owner-Proof': 'fixture-owner-proof-with-32-characters' } })
     expect(await stopped.json()).toMatchObject({ ok: true, stopped: 1 })

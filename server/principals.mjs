@@ -6,7 +6,7 @@
 //             the owner. No query parameter, UI flag, Origin, Host, identity header or loopback peer counts.
 //   service   this Service calling itself (share delivery and similar in-process work).
 //   agent     an agent presenting its own gateway credential; scoped to that agent's own work.
-//   anonymous anything else. Keeps whatever the deployment's auth mode allows for non-private routes.
+//   anonymous anything else. Refused on every route outside the short public list (owner-gate.mjs, issue 1083).
 //
 // A box-only install (auth mode none) without an owner proof has no way to tell callers apart: there the
 // box itself is the owner, as before. Configuring the owner proof switches it to strict mode, where only

@@ -1019,6 +1019,23 @@
       "policy_exemptions": []
     },
     {
+      "id": "app-own-chats",
+      "description": "An app's own chats (issue 1083, docs/app-threads.md): Movies, Wisdom, Goals and Day Close, which used to call the owner's chat routes with no key, start a chat with the main agent or a standard agent the owner gave the app, with the app's own token, and reach only the chats and runs they started. A caller without a key gets 401 on every route; the owner's chats, another app's chats and an agent the app was not given stay closed.",
+      "layer": "server",
+      "how_to_test": "Through each runtime's actual Service HTTP routes with the agent bridge on, token files for Movies and Wisdom and (routed kinds) this agent's wizard_apps granting Movies: with no key nothing starts (401); Movies creates a chat on this kind's agent, starts a turn, follows its run and reads its chat; the owner's chat on the same agent answers 404 and takes no turn; Wisdom can't read Movies' chat; taking Movies away from the agent stops it at once.",
+      "source_refs": [
+        "server/app-threads.mjs",
+        "server/owner-gate.mjs",
+        "server/service.mjs"
+      ],
+      "reference_tests": [
+        "tests/app-threads.test.ts",
+        "tests/owner-gate.test.ts"
+      ],
+      "fixture": "app-own-chats",
+      "policy_exemptions": []
+    },
+    {
       "id": "app-wake-events",
       "description": "App wake events (wizard-os issue 634, contract wizard.app-wake/1 in wizard-os spec/APP_WAKE.md; on for everyone, the wizard/app-wake switch is removed, only a box's WIZARD_APP_WAKE=0 turns it off): the box is the agent's event inbox. An installed app's own app token (<wizard-os home>/app-tokens/<app id>) reads GET /wizard/v1/agent-events (on, the contract, the agents it may wake) and POSTs {event, agent, data} to wake one agent with a small typed event named <app>.<event> (flat data, strings up to 200 characters, at most one nested level, 2 KB). Only an agent the owner gave this app (its app grant) is woken; the owner and agents are refused (403 app_token_required). A wake is one turn in a new hidden thread of that agent (a thread that can't be hidden gets no turn) (durable run admission, idempotency key wizard-wake-), whose words say it is an app's signal, never the owner's words. The same event to the same agent within a minute is merged and woken once more when the window ends; each app is capped at 60 wakes an hour (429). WIZARD_APP_WAKE=0: 404 and nothing runs.",
       "layer": "server",

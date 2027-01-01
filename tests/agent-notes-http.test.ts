@@ -93,7 +93,7 @@ describe('agent notebooks for the Notes app', () => {
       // The owner route: any bearer credential without the owner session is refused before any read.
       for (const suffix of ['', `/${priv.id}`, `/${priv.id}/read?path=index.md`, `/${priv.id}/search?q=canary`]) {
         const r = await fetch(`${f.origin}/wizard/v1/agent-notes${suffix}`, { headers: { Authorization: `Bearer ${token}` } })
-        expect(r.status, `${token.slice(0, 6)} ${suffix}`).toBe(403)
+        expect(r.status, `${token.slice(0, 6)} ${suffix}`).toBe(tokens.includes(token) ? 403 : 401)
         expect(await r.text()).not.toMatch(/PRIVATE-CANARY|Sealed/u)
       }
     }
@@ -160,7 +160,7 @@ describe('agent notebooks for the Notes app', () => {
     const reader = await f.create('Reader')
     f.write(sage.id, 'wiki/index.md', 'OWNER-ONLY-CANARY')
     const anonymous = await fetch(`${f.origin}/wizard/v1/agent-notes/${sage.id}/read?path=index.md`)
-    expect(anonymous.status).toBe(403)
+    expect(anonymous.status).toBe(401)
     const token = readFileSync(join(f.root, 'agents', reader.id, 'gateway.key'), 'utf8').trim()
     const agent = await fetch(`${f.origin}/wizard/v1/agent-notes/${sage.id}/read?path=index.md`, { headers: { Authorization: `Bearer ${token}` } })
     expect(agent.status).toBe(403)

@@ -4,7 +4,7 @@ Notes is a human view (James, 31 Oct 2026, v2): the owner sees the notebook of *
 standard, private and hidden alike. An agent's notebook is `agent.json` `notes_dir`, else the default `wiki` folder
 under its home; a missing folder is an empty notebook. New agents appear with no per-agent setup.
 
-Routes (owner principal only; agent credentials, the Service's internal token and anonymous callers get 403;
+Routes (owner principal only; agent credentials and the Service's internal token get 403, a caller without a key 401;
 anything but GET/HEAD gets 405 `read_only`):
 
 | Route | Answer |

@@ -9,6 +9,10 @@ import { createWizardServer } from '../server/service.mjs'
 import { createAgentRegistry } from '../server/agents.mjs'
 import { threadKey } from '../server/thread-reference.mjs'
 import { archivedMainDir } from './support/archived-main'
+
+// These cover the layer behind the front gate (owner-gate.mjs, issue 1083): what each route itself tells a caller who is
+// not the owner. The gate would answer 401 first, so it is open here; tests/owner-gate.test.ts covers the gate.
+vi.mock('../server/owner-gate.mjs', async original => ({ ...await original<typeof import('../server/owner-gate.mjs')>(), publicRoute: () => true }))
 // These compare against archived main and spawn helpers; under CI load they exceed the 5 s default.
 vi.setConfig({ testTimeout: 60_000 })
 const execFileAsync = promisify(execFile)

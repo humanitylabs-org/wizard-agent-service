@@ -75,8 +75,8 @@ describe('workspace sync HTTP contract', () => {
   })
   it('with an owner proof configured, only the owner reads or writes (auth-mode none)', async () => {
     const proof = 'p'.repeat(40), u = await start(home(), false, { ownerProof: proof })
-    expect((await fetch(u)).status).toBe(403)
-    expect((await put(u, { baseRev: 0, state: { desks: [] } })).status).toBe(403)
+    expect((await fetch(u)).status).toBe(401)
+    expect((await put(u, { baseRev: 0, state: { desks: [] } })).status).toBe(401)
     expect((await fetch(u, { headers: { 'x-wizard-owner-proof': proof } })).status).toBe(200)
   })
 })

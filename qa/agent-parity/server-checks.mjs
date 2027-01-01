@@ -1016,7 +1016,7 @@ export const serverChecks = {
     assert.deepEqual([both.chatOnboarding.steps, both.chatOnboarding.at], [{ phone: 'done', importer: 'skipped' }, 'messenger'], 'a same-chat write merges')
     assert.equal((await tips('go')).status, 400)
     assert.equal((await s.raw('/wizard/v1/tips')).status, 405)
-    assert.equal((await tips('start', { 'X-Wizard-Owner-Proof': 'not-the-owner' })).status, 403, 'only the owner starts tips')
+    assert.equal((await tips('start', { 'X-Wizard-Owner-Proof': 'not-the-owner' })).status, 401, 'only the owner starts tips')
     const started = await tips('start')
     assert.equal(started.status, 200)
     const body = await started.json()
@@ -2669,6 +2669,51 @@ export const serverChecks = {
   // Issue 569: an app (Messenger's Agent chat) is a second door to the one agent inbox. Its own app token (the
   // delivery route's app-tokens/<id> file) opens capture, sweep, answer on its card and the door probe; a sweep from
   // the Daily and then from the app is one sweep event (same card, each item seen once).
+  'app-own-chats': async s => {
+    // Issue 1083: an app on the list starts a chat with this kind's agent with its own token and reaches only that chat.
+    const osHome = join(s.root, 'os'), tokens = join(osHome, 'app-tokens')
+    mkdirSync(tokens, { recursive: true })
+    const token = app => `parity-${app}-${'k'.repeat(32)}`
+    for (const app of ['movies', 'wisdom']) writeFileSync(join(tokens, app), `${token(app)}\n`)
+    const entry = id => ({ id, name: id, status: 'running', mcp: { url: 'http://127.0.0.1:9/mcp' } })
+    const grant = apps => {
+      if (s.kind === 'main') return
+      const file = join(osHome, 'agents', s.id, 'agent.json'), agent = JSON.parse(readFileSync(file, 'utf8'))
+      agent.permissions.wizard_apps = apps
+      writeFileSync(file, JSON.stringify(agent))
+    }
+    grant(['parity-qa', 'movies'])
+    writeFileSync(join(s.root, 'apps.json'), JSON.stringify({ schema: 1, apps: [{ id: 'parity-qa', name: 'Synthetic Parity App', view: '/parity/', agent_binding: true }, entry('movies'), entry('wisdom')] }))
+    await s.restart()
+    // No owner proof on these calls: the app's own token, or nothing at all.
+    let sent = 0
+    const call = async (app, method, path, body) => {
+      const answer = await fetch(`${s.origin()}${path}${path.includes('?') ? '&' : '?'}agent=${s.id}`, { method, headers: { ...(app ? { Authorization: `Bearer ${token(app)}` } : {}), ...(body ? { 'Content-Type': 'application/json', 'Idempotency-Key': `own-chats-${++sent}` } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) })
+      const text = await answer.text()
+      return { status: answer.status, text, body: JSON.parse(text) }
+    }
+    const id = `wizard_${Date.now()}_${'a1'.repeat(6)}`, chats = '/wizard/hermes/api/sessions', turns = '/wizard/hermes/v1/runs'
+    assert.equal((await call('', 'POST', chats, { id })).status, 401, 'no key, no chat')
+    const created = await call('movies', 'POST', chats, { id, source: 'wizard-mobile', title: 'Add Heat' })
+    assert.ok([200, 201].includes(created.status), created.text)
+    assert.ok(s.sessions.has(id), `the chat is on ${s.id}`)
+    const run = await call('movies', 'POST', turns, { session_id: id, input: 'Add Heat' })
+    assert.equal(run.status, 202, run.text)
+    assert.equal((await call('movies', 'GET', `${turns}/${run.body.run_id}`)).status, 200, 'the app follows its own run')
+    assert.equal((await call('movies', 'GET', `${chats}/${id}`)).status, 200, 'and reads its own chat')
+    assert.ok((await call('movies', 'GET', '/wizard/v1/agents')).body.agents.some(agent => agent.id === s.id), 'the agent is offered to the app')
+    // The owner's chat on the same agent, another app's chat and the keyless caller: nothing.
+    const owners = [...s.sessions.keys()].find(session => session !== id)
+    assert.ok(owners, 'the owner has a chat here')
+    for (const path of [`${chats}/${encodeURIComponent(owners)}`, `${chats}/${encodeURIComponent(owners)}/messages`]) assert.equal((await call('movies', 'GET', path)).status, 404, path)
+    assert.equal((await call('movies', 'POST', turns, { session_id: owners, input: 'x' })).status, 404, 'no turn in the owner\'s chat')
+    assert.ok([403, 404].includes((await call('wisdom', 'GET', `${chats}/${id}`)).status), 'another app can\'t read it')
+    assert.equal((await call('', 'GET', `${chats}/${id}`)).status, 401)
+    if (s.kind !== 'main') {
+      grant(['parity-qa'])
+      assert.deepEqual([(await call('movies', 'POST', turns, { session_id: id, input: 'again' })).status], [403], 'taking the app away from the agent stops it at once')
+    }
+  },
   'app-wake-events': async s => {
     // wizard-os issue 634: an installed app's own token wakes this kind's agent with a small typed event.
     const osHome = join(s.root, 'os'), tokens = join(osHome, 'app-tokens')

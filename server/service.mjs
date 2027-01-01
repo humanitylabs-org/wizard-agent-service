@@ -148,6 +148,8 @@ import { createIncognito, isIncognitoPath } from './incognito.mjs'
 import { AgentChatInputs } from './agent-chat-inputs.mjs'
 import { WIZARD_CHAT_MEDIA_INSTRUCTIONS } from './chat-presentation.mjs'
 import { createBrowserBoundary, passiveMediaPath } from './browser-boundary.mjs'
+import { createRefusalLog, publicRoute } from './owner-gate.mjs'
+import { appThreadApps, appThreadRoute, createAppThreads } from './app-threads.mjs'
 import { agentIngressPathAllowed, agentPathAllowed, createPrincipalResolver, isAgentIngress, markAgentIngress, ownerLike, principalOf, sameSecret } from './principals.mjs'
 import { createAppBindings, appForToken } from './app-bindings.mjs'
 import { createShareAgentRouting } from './share-agents.mjs'
@@ -7822,6 +7824,7 @@ function buildWizardServer(options, lifetime) {
   // run admission with an idempotency key), exactly like a Wizard client send.
   const MAIN_SHARE_AGENT = 'hermes'
   const internalToken = randomBytes(32).toString('hex')
+  const logRefusal = createRefusalLog()
   const internalCall = (request) => {
     const supplied = request.headers['x-wizard-internal-token']
     if (typeof supplied !== 'string' || supplied.length !== internalToken.length) return false
@@ -7912,6 +7915,22 @@ function buildWizardServer(options, lifetime) {
     try { payload = raw ? JSON.parse(raw) : {} } catch { payload = {} }
     return { status: result.status, ok: result.ok, payload }
   }
+  // An app's own chats (issue 1083, app-threads.mjs): the app's token, this service's own chat routes.
+  const appThreads = createAppThreads({
+    path: options.appThreadsPath ?? join(bridgeOsHome || wizardOsHome(), 'app-threads.sqlite3'),
+    apps: appThreadApps(options.appThreadApps), mainAgent: MAIN_AGENT_ID,
+    // The main agent, plus the standard agents the owner gave this app. Never a private agent: the apps could not
+    // open one before either.
+    agentsFor: async app => {
+      const granted = new Set([MAIN_AGENT_ID, ...appWakeAgents(app)])
+      const rows = (agents?.list() ?? [{ id: MAIN_AGENT_ID, label: MAIN_AGENT_ID }])
+        .filter(agent => granted.has(agent.id) && agent.privacy !== 'private' && agent.role !== 'recovery')
+      return Promise.all(rows.map(async agent => ({ id: agent.id, label: agent.label || agent.id, privacy: 'standard',
+        status: agents ? (await agents.status(agent).catch(() => null))?.status ?? 'unknown' : 'running' })))
+    },
+    call: (path, method, body, idempotencyKey) => method === 'GET' ? deliverySession(path) : deliveryCall(path, body, idempotencyKey, method),
+  })
+  lifetime.own(() => appThreads.close(), () => appThreads.close())
   // Action buttons (wizard-ux issue 1973): the tapped message is read from the thread's own history through this
   // service's own proxy (main and routed agents alike, each scoped to its agent), and the app is called on that agent's
   // grant. Outcomes are kept per thread on the box.
@@ -8633,10 +8652,12 @@ function buildWizardServer(options, lifetime) {
       if (principal.kind === 'refused') { sendJson(response, url.pathname.startsWith('/wizard/v1/agent-heavy/') ? 403 : principal.status, { error: principal.error, check: principal.check }); return }
       // An installed app's page at its Wizard path on the box's own loopback address (switch wizard/local-app-routes).
       if (!isAgentIngress(request) && serveLocalAppRoute(request, response, { on: localAppRoutesOn, routes: localAppRoutes, tailnetIngress, owner: principal.kind === 'owner' })) return
-      const staticRequest = ['GET', 'HEAD'].includes(request.method) && (shellStaticPath(url.pathname, uxPrefix) || (browserBoundary.enabled && appViewFile(request.method, url.pathname)))
+      const shellFile = shellStaticPath(url.pathname, uxPrefix)
+      const staticRequest = ['GET', 'HEAD'].includes(request.method) && (shellFile || (browserBoundary.enabled && appViewFile(request.method, url.pathname)))
       // Dedicated machine routes keep their own credentials and downstream route gates.
       // This exemption never grants an owner principal and is never available on Serve.
-      const machineRequest = browserBoundary.enabled && !tailnetIngress && (
+      const appThread = appThreadRoute(request.method, url.pathname)
+      const machineCredential = !tailnetIngress && !isAgentIngress(request) && (
         (request.method === 'POST' && url.pathname.startsWith('/wizard/internal/heavy/')
           && sameSecret(String(request.headers.authorization || '').replace(/^Bearer /u, ''), options.heavyToken))
         || (['/wizard/mcp', '/wizard/standard-chats/mcp', '/wizard/v1/agent-context'].includes(url.pathname) && Boolean(bridge?.agentFor(request)))
@@ -8652,13 +8673,44 @@ function buildWizardServer(options, lifetime) {
         || (url.pathname === OWNER_CLOCK_PATH && Boolean(inboxAppOf(request)))
         // The App Manager's owner door for scheduled app checks (issue 1035), with the key only it and this Service hold.
         || (url.pathname === APP_CHECKS_PATH && throughOwnerDoor(request, bridge?.ownerDoor()))
+        // An app's or the host's recap delivery with its own token; the route checks which app or agent it is for.
+        || (request.method === 'POST' && /^\/wizard\/v1\/apps\/[^/]+\/deliveries$/u.test(url.pathname) && Boolean(inboxAppOf(request)))
+        || (request.method === 'POST' && /^\/wizard\/v1\/agents\/[^/]+\/deliveries$/u.test(url.pathname)
+          && sameSecret(String(request.headers.authorization || '').replace(/^Bearer\s+/iu, ''), options.agentDeliveryToken))
+        // An app's own chats (issue 1083) with its own app token; answered below, never by the owner's routes.
+        || (appThread !== null && Boolean(inboxAppOf(request)))
       )
+      const machineRequest = browserBoundary.enabled && machineCredential
       // Passive owner media (<img>/<video>/<audio>, a download link) of a known attachment or saved file id.
       const mediaRequest = browserBoundary.enabled && passiveMediaPath(request.method, url.pathname)
       // The box's own health probes (GET /wizard/health with no browser metadata; browserBoundary.allows).
       const healthRequest = browserBoundary.enabled && request.method === 'GET' && url.pathname === '/wizard/health'
       if (!browserBoundary.allows(request, principal, { staticRequest, machineRequest, mediaRequest, healthRequest })) {
         sendJson(response, 401, { error: 'shell_token_required', check: 'browser_boundary' })
+        return
+      }
+      // No key, no answer (issue 1083, owner-gate.mjs): every route is closed to an anonymous caller unless it is public.
+      if (principal.kind === 'anonymous' && !machineCredential && !publicRoute(request.method, url.pathname, { staticFile: shellFile })) {
+        // The tool gateway has its own key whatever the sign-in mode; its clients know this answer (AGENT_SERVICE_API.md).
+        if (url.pathname === '/wizard/mcp') { logRefusal(request, url.pathname); sendJson(response, 401, { error: 'unauthorized' }); return }
+        // Behind Tailscale or Cloudflare the outer sign-in is what is missing, and clients know its answer.
+        if (requireAccess && !await accessVerified(request, accessVerifier)) { sendJson(response, 403, { error: 'access_required' }); return }
+        logRefusal(request, url.pathname)
+        sendJson(response, 401, { error: 'owner_required', check: 'principal.anonymous' })
+        return
+      }
+      // An app token on a chat route reaches that app's own chats only, on a box where every local caller counts as the
+      // owner too. The owner's own proof wins: the shell never sends an app token.
+      const threadApp = appThread && !tailnetIngress && principal.kind !== 'agent' && principal.via !== 'proxy_proof' ? inboxAppOf(request) : ''
+      if (threadApp) {
+        if (skinOriginRefused(request)) { sendJson(response, 403, { error: 'cross_origin_request' }); return }
+        let input = null
+        if (request.method !== 'GET') {
+          if (!/^application\/json(?:;|$)/iu.test(String(request.headers['content-type'] || ''))) { sendJson(response, 415, { error: 'json_required' }); return }
+          input = parseJsonBody(await readBoundedBody(request))
+        }
+        const { status, body } = await appThreads.handle(threadApp, appThread, { query: url.searchParams, input, idempotencyKey: String(request.headers['idempotency-key'] || '') })
+        sendJson(response, status, body)
         return
       }
       if (isAgentIngress(request) && !agentIngressPathAllowed(request.method, url.pathname)) { sendJson(response, 403, { error: 'agent_scope', check: 'principal.agent_scope' }); return }

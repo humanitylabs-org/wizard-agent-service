@@ -48,8 +48,8 @@ it('HTTP seed is owner-only, JSON-only, same-site, bounded and concurrent-seed s
   const u = await start(), post = (url = u, headers = {}) => fetch(url+'/seed', { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(seed) })
   expect((await post(await start(true))).status).toBe(403)
   const protectedUrl = await start(false, 'test-owner-proof-for-launcher-isolation')
-  expect((await post(protectedUrl)).status).toBe(403)
-  expect((await post(protectedUrl, { 'X-Wizard-Owner-Proof': 'wrong-proof' })).status).toBe(403)
+  expect((await post(protectedUrl)).status).toBe(401)
+  expect((await post(protectedUrl, { 'X-Wizard-Owner-Proof': 'wrong-proof' })).status).toBe(401)
   // Correct proof admits the route (malformed seed is 400 instead of owner-only 403).
   expect((await fetch(protectedUrl+'/seed', { method: 'POST', headers: { 'content-type': 'application/json', 'X-Wizard-Owner-Proof': 'test-owner-proof-for-launcher-isolation' }, body: '{}' })).status).toBe(400)
   expect((await post(u, { 'sec-fetch-site': 'cross-site' })).status).toBe(403)

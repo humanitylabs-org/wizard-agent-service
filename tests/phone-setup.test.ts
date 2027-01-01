@@ -751,8 +751,8 @@ describe('tailnet listener with settings-driven Tailscale access', () => {
   it('keeps owner-proof local ingress separate from the enrolled Serve owner', async () => {
     const s = await stack({ ownerProof: 'synthetic-owner-proof-for-phone-regression' })
     s.enroll()
-    expect((await call(s.local, '/wizard/v1/setup')).status).toBe(403)
-    expect((await call(s.local, '/wizard/v1/setup', { headers: owner })).status).toBe(403)
+    expect((await call(s.local, '/wizard/v1/setup')).status).toBe(401)
+    expect((await call(s.local, '/wizard/v1/setup', { headers: owner })).status).toBe(401)
     expect((await call(s.local, '/wizard/v1/setup', { headers: { 'x-wizard-owner-proof': 'synthetic-owner-proof-for-phone-regression' } })).status).toBe(200)
     expect((await call(s.tailnet, '/wizard/v1/setup', { headers: owner })).status).toBe(200)
     expect((await call(s.tailnet, '/wizard/v1/agents', { headers: owner })).status).toBe(200)

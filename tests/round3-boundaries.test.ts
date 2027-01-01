@@ -82,6 +82,10 @@ import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { migrateJson, qualifyRawThreadRecords } from '../server/thread-reference.mjs'
 import { withStoreLock, atomicStoreWrite, restoreStoreSet, INVENTORY_NAME, BACKUP_SUFFIX, migrationEntry, validateBackup } from '../server/store-migration.mjs'
+
+// These cover the layer behind the front gate (owner-gate.mjs, issue 1083): what each route itself tells a caller who is
+// not the owner. The gate would answer 401 first, so it is open here; tests/owner-gate.test.ts covers the gate.
+vi.mock('../server/owner-gate.mjs', async original => ({ ...await original<typeof import('../server/owner-gate.mjs')>(), publicRoute: () => true }))
 const restart = async (s:any) => {
   await new Promise<void>(resolve => { s.service.close(()=>resolve()); s.service.closeAllConnections() })
   const server=createWizardServer(s.serverOptions)
