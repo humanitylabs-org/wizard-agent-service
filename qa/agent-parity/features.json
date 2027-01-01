@@ -4478,6 +4478,25 @@
       "policy_exemptions": []
     },
     {
+      "id": "box-status",
+      "description": "What this box runs, read-only, for every agent (issue 1063, owner switch wizard/box-status, off by default, reason personal-data): box_status (installed release, channel, latest, update state, uptime, load, memory, disk), box_apps (version, health, restart count) and box_logs (the end of an app or update log from a fixed list, secrets removed on the host), served by the host's agent-runtime helper. An agent reads only the logs of apps it may use; the logs of the apps that carry chats are the main agent's, an agent's own container log is nobody's, and private apps and other agents are counted, not named.",
+      "layer": "runtime",
+      "how_to_test": "Through each kind's own gateway credential and transport: no tools and no helper call while the switch is off; all three while it is on; a log outside the agent's list, a path or an extra argument is refused before the helper is reached. tests/box-status.test.ts runs the real Service, gateway and host helper (Unix socket) with a stand-in docker. ops/agent-runtime/test_box_status.py covers the helper: update states, health, the fixed list, that only docker ps, inspect and logs ever run, and redaction. Synthetic fixture evidence.",
+      "source_refs": [
+        "server/box-status.mjs",
+        "server/service.mjs",
+        "ops/agent-runtime/box_status.py",
+        "ops/agent-runtime/log_redact.py"
+      ],
+      "reference_tests": [
+        "qa/agent-parity/server-checks.mjs",
+        "tests/box-status.test.ts",
+        "ops/agent-runtime/test_box_status.py"
+      ],
+      "fixture": "box-status",
+      "policy_exemptions": []
+    },
+    {
       "id": "usb-phone",
       "description": "The Android phone on the box's USB port (wizard-os issue 1916, owner switch wizard/usb-phone, off by default, reason personal-data): the main agent gets usb_phone_state, usb_phone_screen, usb_phone_input, usb_phone_open and usb_phone_job on the wizard gateway, served by the host's agent-runtime helper through the box's own adb. Main agent only, because the owner's phone jobs are the main agent's; host-profile, container, restricted and private agents are never offered the tools and a call from them never reaches the helper.",
       "layer": "runtime",
