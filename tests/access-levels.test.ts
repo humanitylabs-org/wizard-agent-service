@@ -21,8 +21,8 @@ const CLAUDE = 'claude-subscription-directsdk-experimental'
 async function json(server: Server) { servers.push(server); return (await listen(server) as import('node:net').AddressInfo).port }
 const reply = (answer: (path: string) => unknown) => createServer((req, res) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(answer(new URL(req.url ?? '/', 'http://x').pathname))) })
 
-async function box({ on = true, status = PLAIN as any, tinfoil = false, retry = 30_000, dir = mkdtempSync(join(tmpdir(), 'levels-')) }: { retry?: number, on?: boolean | null, status?: any, tinfoil?: boolean, dir?: string } = {}) {
-  const main = { provider: CLAUDE, model: 'claude-opus-5.5' }, calls: [string, unknown][] = [], broken = { on: false }
+async function box({ on = true, status = PLAIN as any, tinfoil = false, failing = false, retry = 30_000, dir = mkdtempSync(join(tmpdir(), 'levels-')) }: { retry?: number, failing?: boolean, on?: boolean | null, status?: any, tinfoil?: boolean, dir?: string } = {}) {
+  const main = { provider: CLAUDE, model: 'claude-opus-5.5' }, calls: [string, unknown][] = [], broken = { on: failing, wait: null as Promise<void> | null }
   const hermes = await json(reply((path) => path === '/api/model/options' ? { ...main, providers: [
     { slug: 'openai-codex', name: 'ChatGPT', authenticated: true, models: ['gpt-6-mini', 'gpt-6-sol'] },
     { slug: CLAUDE, name: 'Claude', authenticated: true, models: ['claude-haiku-5', 'claude-opus-5.5'] },
@@ -32,7 +32,7 @@ async function box({ on = true, status = PLAIN as any, tinfoil = false, retry = 
   mkdirSync(join(dir, 'agents'), { recursive: true })
   writeFileSync(join(dir, 'apps.json'), JSON.stringify({ schema: 1, apps: [MAIL, ...(tinfoil ? [{ id: 'wizard-tinfoil', name: 'Tinfoil', status: 'running', provides: ['ai-connection', 'tinfoil-api-key', 'private-inference'], view: { local: `http://127.0.0.1:${proxy}/` } }] : [])] }))
   const runtime = {
-    apply: async (id: string) => { calls.push(['apply', id]); if (broken.on) throw Object.assign(new Error('x'), { code: 'runtime_failed' }); return { ok: true } }, start: async () => ({ ok: true }), stop: async () => ({ ok: true }),
+    apply: async (id: string) => { calls.push(['apply', id]); if (broken.wait) { await broken.wait; return { ok: true } } if (broken.on) throw Object.assign(new Error('x'), { code: 'runtime_failed' }); return { ok: true } }, start: async () => ({ ok: true }), stop: async () => ({ ok: true }),
     repair: async (payload: unknown) => { calls.push(['repair', payload]); return { ok: true, output: 'fine' } },
     access: async (action: string, payload: any) => { calls.push([action, payload]); if (action === 'main-model') Object.assign(main, payload); return action === 'status' ? (typeof status === 'function' ? status() : status) : { ok: true } },
   }
@@ -129,6 +129,46 @@ describe('access levels (issue 1089)', () => {
     await expect.poll(() => again.calls.filter(([name]) => name === 'apply')).toEqual([['apply', 'no-app-access']])
     await again.pick('no-app-access', 'chatgpt')
     expect(again.calls.filter(([name]) => name === 'apply')).toHaveLength(1)
+  })
+
+  it('a first start or a move that failed is tried again by itself', async () => {
+    const b = await box({ retry: 20 }), applies = () => b.calls.filter(([name]) => name === 'apply').length
+    b.broken.on = true
+    await b.pick('no-app-access', 'claude')
+    await expect.poll(applies).toBeGreaterThan(2)
+    b.broken.on = false
+    const pending = (dir: string, id: string) => existsSync(join(dir, 'agents', id, '.harness-apply-pending'))
+    await expect.poll(() => pending(b.dir, 'no-app-access')).toBe(false)
+
+    const before = await box({ on: null })
+    await before.call('POST', '/wizard/v1/agents', { label: 'Old', model: { provider: 'openai-codex', model: 'gpt-6-sol' } })
+    await new Promise((r) => servers.pop()!.close(() => r(undefined)))
+    const moved = await box({ dir: before.dir, status: ACCOUNTS, retry: 20, failing: true })
+    expect([moved.record('old').access, pending(moved.dir, 'old')]).toEqual(['app-access', true])
+    moved.broken.on = false
+    await expect.poll(() => pending(moved.dir, 'old')).toBe(false)
+  })
+
+  it('two quick picks: the first start that works does not hide that the second failed', async () => {
+    const b = await box()
+    await b.pick('no-app-access', 'claude')
+    await expect.poll(() => existsSync(join(b.dir, 'agents', 'no-app-access', '.harness-apply-pending'))).toBe(false)
+    let first: () => void = () => {}
+    b.broken.wait = new Promise<void>((r) => { first = r })
+    await b.pick('no-app-access', 'chatgpt')
+    await expect.poll(() => b.calls.filter(([name]) => name === 'apply').length).toBe(2)
+    b.broken.wait = null; b.broken.on = true
+    await b.pick('no-app-access', 'claude')
+    first()
+    await new Promise((r) => setTimeout(r, 100))
+    expect(existsSync(join(b.dir, 'agents', 'no-app-access', '.harness-apply-pending'))).toBe(true)
+  })
+
+  it('a helper from before the levels is not asked to make one', async () => {
+    const b = await box({ status: () => { throw Object.assign(new Error('x'), { code: 'not_found' }) } })
+    expect((await b.state())['no-app-access']).toMatchObject({ unavailable: 'runtime_unavailable' })
+    expect(await b.pick('no-app-access', 'claude')).toMatchObject({ status: 503, json: { error: 'runtime_unavailable' } })
+    expect(existsSync(join(b.dir, 'agents', 'no-app-access'))).toBe(false)
   })
 
   it('no way around a level without apps', async () => {

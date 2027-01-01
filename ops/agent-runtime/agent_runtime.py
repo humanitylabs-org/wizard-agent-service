@@ -58,7 +58,7 @@ import socket
 import socketserver
 from pathlib import Path
 import hermes_lock
-from agent_access import Access, LevelDriver, Repairs, needs_level, separate_accounts
+from agent_access import Access, LevelDriver, Repairs, keep_image, needs_level
 from box_status import BoxError, BoxStatus
 from incognito_runtime import IncognitoManager
 from usb_phone import PhoneError, UsbPhone
@@ -1307,6 +1307,7 @@ class RuntipiDriver:
             return False
         if ((rt.app(self.urn(agent)) or {}).get("app") or {}).get("status") != "stopped":
             self._stopped(agent)   # first: an app that can't be removed must not keep running either
+        keep_image(self.agents, agent["id"], str((self._recipe_service(agent, service_names(agent)[0]) or {}).get("image") or ""))
         try:
             self.cli.uninstall(c, agent["runtime"]["app_id"], force=True)
         except SystemExit as error:
@@ -1434,7 +1435,7 @@ class RuntipiDriver:
             while True:
                 try:
                     self.reconcile_claude_logins(runs)
-                    runs.follow_sign_ins()
+                    runs.refresh_levels()
                 except Exception as error:  # noqa: BLE001  (keep watching)
                     sys.stderr.write(f"[agent-runtime] claude login check failed: {str(error)[:200]}\n")
                 time.sleep(every_s)
@@ -1555,19 +1556,23 @@ def offline_census(driver, agent: dict) -> dict:
     return {**after, "ids": index['ids']}
 
 
-def same_hermes_images() -> set[str]:
-    """Local image IDs of the approved lock's replaced engine images that carry the locked Hermes itself.
+def same_hermes_refs() -> list[str]:
+    """The approved lock's replaced engine images that carry the locked Hermes itself.
 
     Such a lock move changed only the image's add-ons (wizard-app-store#115: the Claude plugin), so an agent on
     one keeps its start and config changes. Any other Hermes stays behind the promotion gate.
     """
     lock = hermes_lock.load()
     if lock['state'] != 'approved':
-        return set()
+        return []
     rows = lock.get('previous') or []
-    refs = [row['runtime_image'] for row in (rows if isinstance(rows, list) else [rows])
+    return [row['runtime_image'] for row in (rows if isinstance(rows, list) else [rows])
             if all(row['hermes'].get(k) == lock['hermes'][k] for k in ('tag', 'commit', 'image'))]
-    ids = (docker(['image', 'inspect', '--format', '{{.Id}}', ref], timeout=60, check=False).stdout.strip() for ref in refs)
+
+
+def same_hermes_images() -> set[str]:
+    """Their local image IDs."""
+    ids = (docker(['image', 'inspect', '--format', '{{.Id}}', ref], timeout=60, check=False).stdout.strip() for ref in same_hermes_refs())
     return {i for i in ids if re.fullmatch(r'sha256:[0-9a-f]{64}', i)}
 
 
@@ -1609,7 +1614,7 @@ def lifecycle_action(driver, agent: dict, action: str) -> dict:
         return inspect_runtime(driver, agent)[0]
     if action == 'census':
         return offline_census(driver, agent)
-    if action in ('apply', 'start') and not agent.get('imported') and isinstance(driver, (ComposeDriver, RuntipiDriver, RestrictedDriver, LevelDriver)):
+    if action in ('apply', 'start') and not agent.get('imported') and isinstance(driver, (ComposeDriver, RuntipiDriver, RestrictedDriver)):   # a LevelDriver keeps an agent's image itself
         guard_image_change(driver, agent)
     result = getattr(driver, action)(agent)
     if action == 'stop' and result.get('ok') is not False:
@@ -2504,23 +2509,24 @@ class Runs:
             sys.stderr.write(f"[agent-runtime] old apps of agents with an access level: {json.dumps(done, sort_keys=True)}\n")
         return done
 
-    def follow_sign_ins(self) -> dict:
-        """RuntipiDriver.reconcile_claude_logins for the level agents: one whose sign-in moved is applied again, once."""
+    def refresh_levels(self) -> dict:
+        """RuntipiDriver's two reconciles for the level agents: a running one whose compose file would differ now (a
+        sign-in that moved, a newer sidecar or proxy, the system skills) is applied again, once."""
         done: dict = {}
         for agent_id in self.run_by(self.level_driver) if self.level_driver else []:
             try:
                 with self.held(agent_id, "start") as (agent, chosen):
-                    if chosen is self.level_driver and chosen.sign_in_moved(agent):
+                    if chosen is self.level_driver and chosen.outdated(agent):
                         lifecycle_action(chosen, agent, "apply")
                         done[agent_id] = "restarted"
             except RuntimeFailure as failure:
                 if failure.code != "agent_not_running":
                     done[agent_id] = f"failed:{failure.code}"
             except Exception as error:  # noqa: BLE001  (one odd agent never stops the others; asked again in a few minutes)
-                sys.stderr.write(f"[agent-runtime] sign-in of {agent_id}: {str(error)[:200]}\n")
+                sys.stderr.write(f"[agent-runtime] level agent {agent_id}: {str(error)[:200]}\n")
                 done[agent_id] = "retry"
         if done:
-            sys.stderr.write(f"[agent-runtime] sign-in moved: {json.dumps(done, sort_keys=True)}\n")
+            sys.stderr.write(f"[agent-runtime] level agents brought up to date: {json.dumps(done, sort_keys=True)}\n")
         return done
 
 

@@ -65,6 +65,14 @@ class Box(unittest.TestCase):
         (folder / "agent.json").write_text(json.dumps(agent))
         return agent
 
+    def listen(self):
+        """The socket the Agent Service makes before it starts an agent."""
+        gateway = self.root / "agents" / "phil" / "gateway"
+        gateway.mkdir(parents=True, exist_ok=True)
+        server = socket.socket(socket.AF_UNIX)
+        self.addCleanup(server.close)
+        server.bind(str(gateway / "gateway.sock"))
+
     def service(self, level, provider, **more):
         doc = self.driver.document(self.agent(level, provider, **more))
         return doc["services"]["agent-phil"], doc
@@ -117,6 +125,7 @@ class Levels(Box):
 
     def test_a_missing_shared_or_root_account_starts_nothing(self):
         bad = [{**UIDS, "wizard-no-app-access": uid} for uid in (0, 1000, 1001)] + [{k: v for k, v in UIDS.items() if k != "wizard-no-app-access"}]
+        self.listen()
         for uids in bad:
             self.uids = uids
             with mock.patch.object(ar, "docker") as docker, self.assertRaisesRegex(ar.RuntimeFailure, "access_account"):
@@ -151,9 +160,10 @@ class Levels(Box):
             with mock.patch.object(ar, "docker", lambda *args, answer=answer, **kwargs: answer):
                 self.assertIsNone(ar.hermes_uid("abc"))
 
-    def test_the_offline_index_is_read_as_the_level_account(self):
+    def test_the_offline_index_is_read_as_the_homes_owner(self):
         agent, seen = self.agent("no-app-access", "anthropic"), []
-        (self.root / "agents" / "phil" / "home").mkdir()
+        home = self.root / "agents" / "phil" / "home"
+        home.mkdir()
         files = dict.fromkeys(("state.db", "state.db-wal", "state.db-shm", "state.db-journal"), "absent")
 
         def docker(args, **kwargs):
@@ -161,7 +171,8 @@ class Levels(Box):
             return subprocess.CompletedProcess(args, 0, json.dumps({"files": files, "ids": []}), "")
         with mock.patch.object(ar, "docker", docker):
             self.assertEqual(ar.read_index(self.driver, agent, ids=True)["ids"], [])
-        self.assertEqual((seen[0][seen[0].index("--user") + 1], "hermes" in seen[0], "--read-only" in seen[0]), ("1002:1002", True, True))
+        owner = home.stat().st_uid   # the level's account, or the old one until the agent's first start there
+        self.assertEqual((seen[0][seen[0].index("--user") + 1], "hermes" in seen[0], "--read-only" in seen[0]), (f"{owner}:{owner}", True, True))
 
     def test_the_chatgpt_relay_is_on_the_agents_network_and_says_when_there_is_no_sign_in(self):
         doc = self.service("no-app-access", "openai-codex")[1]["services"]
@@ -269,11 +280,7 @@ class OneWayToStart(Box):
 
     def test_its_old_app_is_gone_before_it_starts(self):
         agent = self.agent("no-app-access", "local")
-        gateway = self.root / "agents" / "phil" / "gateway"
-        gateway.mkdir()
-        server = socket.socket(socket.AF_UNIX)
-        self.addCleanup(server.close)
-        server.bind(str(gateway / "gateway.sock"))
+        self.listen()
         up = []
 
         def docker(args, **kwargs):
@@ -307,38 +314,56 @@ class OneWayToStart(Box):
         self.assertEqual((self.runs.retire_apps(), self.tipi.apps), ({"phil": "removed"}, {"wizard-mail"}))
         self.assertEqual(self.runs.retire_apps(), {})
 
-    def test_a_sign_in_that_moved_is_followed_once(self):
-        mounts, applied, running = {}, [], {"agent-phil", "claude-login", "chatgpt-login"}
+    def test_a_running_agent_is_brought_up_to_date_once(self):
+        applied, running = [], True
 
         def docker(args, **kwargs):
-            out = ""
-            if args[0] == "ps":
-                service = args[-1].rsplit("=", 1)[1]
-                out = service if service in running else ""
-            elif args[0] == "inspect":
-                out = json.dumps(mounts.get(args[-1], []))
-            return subprocess.CompletedProcess(args, 0, out, "")
+            return subprocess.CompletedProcess(args, 0, "abc" if running and args[0] == "ps" else "", "")
 
-        def apply(driver, agent, action):   # what Docker then shows
+        def apply(driver, agent, action):
             applied.append(action)
-            running.update(name for name in driver.document(agent)["services"])
-            mounts["claude-login"] = [{"Type": "volume", "Name": CLAUDE_APP["source"], "Source": "/var/x", "Destination": "/claude-app"}]
-            mounts["chatgpt-login"] = [{"Type": "bind", "Source": "/srv/new", "Destination": "/main-hermes"}]
-        self.runs.level_driver.main = types.SimpleNamespace(data_folder=lambda: "/srv/new")
-        with mock.patch.object(ar, "docker", docker), mock.patch.object(ar, "lifecycle_action", apply):
-            for provider, before in (("anthropic", {"claude-login": [{"Type": "bind", "Source": "/srv/old", "Destination": "/claude-app"}]}),
-                                     ("openai-codex", {"chatgpt-login": [{"Type": "bind", "Source": "/srv/old", "Destination": "/main-hermes"}]})):
-                self.agent("no-app-access", provider)
-                mounts.clear()
-                mounts.update(before)
-                self.assertEqual((self.runs.follow_sign_ins(), self.runs.follow_sign_ins()), ({"phil": "restarted"}, {}))
-            self.agent("no-app-access", "anthropic")
-            running.discard("claude-login")   # the Claude app was stopped when the agent started
-            self.assertEqual((self.runs.follow_sign_ins(), self.runs.follow_sign_ins()), ({"phil": "restarted"}, {}))
-            self.assertEqual(applied, ["apply"] * 3)
-            mounts.clear()
-            running.clear()   # a stopped agent stays stopped
-            self.assertEqual(self.runs.follow_sign_ins(), {})
+            with mock.patch.object(ar, "docker"):
+                driver._compose(agent, "up", timeout=1)
+        level = self.runs.level_driver
+        level.main = types.SimpleNamespace(data_folder=lambda: "/srv/old")
+        twice = lambda: (self.runs.refresh_levels(), self.runs.refresh_levels())   # noqa: E731
+        with mock.patch.object(ar, "docker", docker), mock.patch.object(ar, "lifecycle_action", apply), mock.patch.object(access, "own_addresses", lambda failure: []) as _:
+            self.agent("app-access", "anthropic")
+            self.assertEqual(twice(), ({"phil": "restarted"}, {}))   # nothing is known of how it was started
+            moved = {"type": "bind", "source": "/srv/claude-login/.claude"}
+            with mock.patch.object(ar, "engine_claude_source", lambda module: moved):
+                self.assertEqual(twice(), ({"phil": "restarted"}, {}))   # `wam alongside`, issue 969
+                with mock.patch.object(ar, "engine_claude_source", lambda module: None), mock.patch.object(level, "builder_dir", None), \
+                        mock.patch.object(access, "own_addresses", lambda failure: ["2001:db8::1"]):
+                    self.assertEqual(self.runs.refresh_levels(), {})   # only away for now, or a new address: no restart
+                self.agent("app-access", "openai-codex")
+                apply(level, ar.Agents(self.root / "agents", None).read("phil"), "apply")
+                level.main = types.SimpleNamespace(data_folder=lambda: "/srv/new")
+                self.assertEqual(twice(), ({"phil": "restarted"}, {}))
+                self.agent("app-access", "tinfoil", privacy="private")
+                apply(level, ar.Agents(self.root / "agents", None).read("phil"), "apply")
+                level.proxy_image = "ghcr.io/tinfoilsh/tinfoil-proxy:newer"   # issue 1019
+                self.assertEqual(twice(), ({"phil": "restarted"}, {}))
+                running = False   # a stopped agent stays stopped
+                level.proxy_image = "ghcr.io/tinfoilsh/tinfoil-proxy:newest"
+                self.assertEqual(self.runs.refresh_levels(), {})
+        self.assertEqual(len(applied), 6)
+
+    def test_an_agent_keeps_the_hermes_it_ran_on_until_a_promotion(self):
+        agent = self.agent("no-app-access", "local")
+        image = lambda: self.runs.level_driver.document(agent)["services"]["agent-phil"]["image"]   # noqa: E731
+        self.assertEqual(image(), "hermes")
+        recipe = self.root / "apps" / ar.STORE / "agent-phil"
+        recipe.mkdir(parents=True)
+        (recipe / "docker-compose.yml").write_text(json.dumps({"services": {"agent-phil": {"image": "hermes-old"}}}))
+        self.tipi.runtipi_root = self.root
+        with self.runs.held("phil", "stop"):
+            self.assertTrue(self.runs.retire(agent))   # the app says what it ran on, and is gone after
+        self.assertEqual(image(), "hermes-old")
+        with mock.patch.object(ar, "same_hermes_refs", lambda: ["hermes-old"]):
+            self.assertEqual(image(), "hermes")
+        with mock.patch.object(ar.hermes_lock, "authorize", lambda: "promotion"):
+            self.assertEqual(image(), "hermes")
 
     def test_a_box_without_agents_yet_still_names_its_accounts(self):
         (self.root / "agents").rmdir()

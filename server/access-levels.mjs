@@ -28,7 +28,12 @@ const refusal = (status, error) => Object.assign(new Error(error), { status, cod
  * lists, its best first, [] while the owner has not signed in there.
  */
 export function createAccessLevels({ on, registry, runtime = () => null, mainOptions, attach = () => null, suggested = async () => [], log = () => {} }) {
-  const building = new Map()   // level -> true while its agent starts on the AI just picked
+  const building = new Map()   // level -> how many starts of its agent, each on the AI just picked, are not over
+  const starting = (level, done) => {
+    building.set(level, (building.get(level) ?? 0) + 1)
+    void done.then((end) => { if (!end.ok) log(`${level}: ${end.error}`) }, (error) => log(`${level}: ${error?.code || 'failed'}`))
+      .finally(() => building.set(level, building.get(level) - 1))
+  }
   let chain = Promise.resolve()
   const serial = (fn) => { const next = chain.then(fn, fn); chain = next.catch(() => undefined); return next }
 
@@ -93,7 +98,7 @@ export function createAccessLevels({ on, registry, runtime = () => null, mainOpt
         choices: choices.map(shown), kept_by: keptBy(level, agent, accounts),
         ...(agent && agent.id !== MAIN_AGENT_ID ? await registry.status(agent) : {}),
         ...(building.get(level) ? { status: 'starting' } : {}),
-        ...(level !== 'app-access' && !runtime() ? { unavailable: 'runtime_unavailable' } : {}),
+        ...(level !== 'app-access' && !accounts ? { unavailable: 'runtime_unavailable' } : {}),
       })
     }
     const sealed = registry.list().filter((agent) => agent.privacy === 'private').map(({ id, label }) => ({ id, label }))
@@ -109,19 +114,13 @@ export function createAccessLevels({ on, registry, runtime = () => null, mainOpt
     return row.models.find((id) => !/\[|haiku|mini|nano|flash|fast|spark/iu.test(id)) ?? row.models[0]
   }
 
-  function start(level, id) {
-    building.set(level, true)
-    void registry.reapply(id, { keep: true }).then((done) => { if (!done.ok) log(`${level}: ${done.error}`) }, (error) => log(`${level}: ${error?.code || 'failed'}`))
-      .finally(() => building.delete(level))
-  }
-
   /** The owner's pick: { level, ai, model? }. Answers once it is written; the agent then starts on it. */
   const choose = (body) => serial(async () => {
     if (!on()) throw refusal(409, 'access_levels_off')
     const level = body?.level, ai = body?.ai
     if (level !== 'app-access' && !Object.hasOwn(OWN_AGENT, String(level))) throw refusal(400, 'invalid_level')
     if (Object.keys(body).some((key) => !['level', 'ai', 'model'].includes(key))) throw refusal(400, 'invalid_request')
-    const { ais, current, choicesFor } = await view()
+    const { ais, accounts, current, choicesFor } = await view()
     const agent = agentOf(level), row = (agent ? choicesFor(agent) : ais.extra).find((item) => item.id === ai)
     if (!row) throw refusal(409, 'ai_not_connected')
     const now = agent ? current(agent) : null
@@ -129,7 +128,7 @@ export function createAccessLevels({ on, registry, runtime = () => null, mainOpt
     if (!row.models.includes(model)) throw refusal(400, 'unknown_model')
     if (now?.provider === row.provider && now.model === model) {
       // Picked before, but it never started on it: the same tap tries again.
-      if (agent.id !== MAIN_AGENT_ID && !building.get(level) && registry.applyPending(agent.id) && registry.wantsRunning(agent.id)) start(level, agent.id)
+      if (agent.id !== MAIN_AGENT_ID && !building.get(level) && registry.applyPending(agent.id) && registry.wantsRunning(agent.id)) starting(level, registry.reapply(agent.id))
       return state()
     }
     if (agent?.id === MAIN_AGENT_ID) {
@@ -140,18 +139,17 @@ export function createAccessLevels({ on, registry, runtime = () => null, mainOpt
       await attach()?.attach(row.provider)
       return state()
     }
-    if (!runtime()) throw refusal(503, 'runtime_unavailable')
+    if (!accounts) throw refusal(503, 'runtime_unavailable')   // no helper, or one from before the levels
     const pick = { provider: row.provider, model, allowed_models: row.models, fallback: false }
     if (agent) {
       await registry.update(agent.id, { model: pick }, { restart: false })
-      if (registry.wantsRunning(agent.id)) start(level, agent.id)
+      if (registry.wantsRunning(agent.id)) starting(level, registry.reapply(agent.id))
     } else {
       const { label, appearance, tools } = OWN_AGENT[level]
       const made = await registry.create({ label, appearance, model: pick, permissions: {
         preset: 'standard', outside_tools: tools, files: 'own', wizard_apps: [], agent_apps: [], other_agents: 'none',
       } }, { access: level, background: true })
-      building.set(level, true)
-      void made.applied.then((done) => { if (!done.ok) log(`${level}: ${done.error}`) }).finally(() => building.delete(level))
+      starting(level, made.applied)
     }
     return state()
   })

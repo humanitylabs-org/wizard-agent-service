@@ -9,7 +9,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 import { request as httpRequest } from 'node:http'
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, randomUUID, randomBytes, timingSafeEqual } from 'node:crypto'
 import { readSettings } from './wizard-os-settings.mjs'
 import { fetchAgentIngress } from './agent-ingress.mjs'
 import { demoteStatusResponse, neverNeedsYou, statusNever } from './status-never.mjs'
@@ -591,19 +591,27 @@ export function createAgentRegistry(options = {}) {
   // Issue 1089: on a box with separate Linux accounts every extra agent runs on a level, so none runs as the account
   // that owns the apps. An older helper, or none, has no such accounts to use. One that fails to answer
   // is asked again until it does, and then the agents written meanwhile move.
-  let accountsRetry = null
+  let accountsRetry = null, retries = 0
+  // 30 s, then twice as long each time, up to 16 minutes. The same timer tries a level agent again whose apply failed.
+  const retryLater = () => {
+    if (accountsRetry) return
+    accountsRetry = setTimeout(async () => {
+      accountsRetry = null
+      await harnessMigration
+      await migrateManagedHarnesses()
+    }, (options.accountsRetryMs ?? 30_000) * 2 ** Math.min(retries++, 5))
+    accountsRetry.unref?.()
+  }
   const boxAccounts = async () => {
     try { return await runtime?.access?.('status', {}) ?? {} } catch (error) {
-      if (error?.code !== 'not_found' && !accountsRetry) {
-        accountsRetry = setTimeout(async () => {
-          accountsRetry = null
-          if ((await boxAccounts()).accounts === true) { await harnessMigration; harnessMigration = null; await migrateManagedHarnesses() }
-        }, options.accountsRetryMs ?? 30_000)
-        accountsRetry.unref?.()
-      }
+      if (error?.code !== 'not_found') retryLater()
       return {}
     }
   }
+  // An apply that failed or was cut short is not forgotten: its mark stays until that very apply worked.
+  const pendingApply = (id) => join(folder(id), '.harness-apply-pending')
+  const markApply = (id) => { const mark = randomUUID(); writeTextAtomic(pendingApply(id), mark); return mark }
+  const applied = (id, mark) => { try { if (readFileSync(pendingApply(id), 'utf8') === mark) rmSync(pendingApply(id), { force: true }) } catch { /* gone already */ } }
   const standardUrlFor = agent => standardChatsEndpoint(gatewayUrlFor(agent),restricted(agent) ? '' : options.standardChatsUrl || '')
   const assertStandardTransport = agent => { if (agent.permissions.read_standard_chats && !standardUrlFor(agent)) fail(409,'standard_chats_unconfigured','agent.permissions.read_standard_chats') }
   const appsChanged = () => { try { options.onAppsChanged?.() } catch { /* the gateway re-reads on its next call */ } }
@@ -1167,7 +1175,7 @@ export function createAgentRegistry(options = {}) {
           writeJsonAtomic(join(folder(id), 'agent.json'), agent, 0o600)
         }
         const home = join(folder(id), restricted(agent) ? 'managed' : 'home')
-        const pending = pendingApply(id)
+        let mark = ''
         try {
           let missingToken = false
           if (wantsGateway(agent, gatewayUrlFor(agent))) {
@@ -1175,8 +1183,8 @@ export function createAgentRegistry(options = {}) {
             try { missingToken = !token || !readFileSync(join(home, '.env'), 'utf8').split(/\r?\n/u).includes(`WIZARD_MCP_TOKEN=${token}`) }
             catch { missingToken = true }
           }
-          if (!moving && !harnessStale(agent) && !missingToken && !existsSync(pending)) continue
-          writeTextAtomic(pending, 'managed harness upgrade\n')
+          if (!moving && !harnessStale(agent) && !missingToken && !existsSync(pendingApply(id))) continue
+          mark = markApply(id)
           writeHarnessFiles(agent) // same ownership/stamp rules as an owner update
           if (serviceState(id).desired !== 'stopped') {
             invalidateCatalog(id)
@@ -1185,8 +1193,11 @@ export function createAgentRegistry(options = {}) {
             if (result?.ok === false) throw new Error('runtime_failed')
             writeServiceState(id, { started_at: now(), last_error: result?.last_error === 'claude_login_missing' ? 'claude_login_missing' : '' })
           }
-          rmSync(pending, { force: true })
-        } catch (error) { writeServiceState(id, { last_error: runtimeError(error) }) }
+          applied(id, mark)
+        } catch (error) {
+          writeServiceState(id, { last_error: runtimeError(error) })
+          if (agent.runtime.isolation === 'level') retryLater()
+        }
       }
     })().finally(() => { harnessMigration = null })
     return harnessMigration
@@ -1197,6 +1208,7 @@ export function createAgentRegistry(options = {}) {
   // Issue 809: run an agent's first runtime apply, recording its outcome like create always did. { ok, error }.
   async function applyNew(id) {
     let outcome = { ok: true, error: '' }
+    const mark = read(id)?.runtime?.isolation === 'level' ? markApply(id) : ''
     try {
       if (restricted(read(id))) await options.beforeRestrictedStart?.(id)
       const result = await runtime.apply(id)
@@ -1207,6 +1219,7 @@ export function createAgentRegistry(options = {}) {
       writeServiceState(id, { last_error: code })
       outcome = { ok: false, error: code }
     }
+    if (mark && outcome.ok) { retries = 0; applied(id, mark) } else if (mark) retryLater()
     await refreshCatalog(id).catch(() => undefined)
     return outcome
   }
@@ -1298,30 +1311,20 @@ export function createAgentRegistry(options = {}) {
     }
     writeServiceState(id, { desired: deferStart ? 'stopped' : 'running', started_at: deferStart ? 0 : now(), last_error: '' })
     if (deferStart) return { agent: read(id), replayed: false }
-    if (background) return { agent: read(id), replayed: false, applied: applyNew(id) }
-    try {
-      if (restricted(agent)) await options.beforeRestrictedStart?.(id)
-      const result = await runtime.apply(id)
-      writeServiceState(id, { last_error: result?.last_error === 'claude_login_missing' ? 'claude_login_missing' : '' })
-    } catch (error) { writeServiceState(id, { last_error: runtimeError(error) }) }
-    await refreshCatalog(id).catch(() => undefined)
+    const started = applyNew(id)
+    if (background) return { agent: read(id), replayed: false, applied: started }
+    await started
     return { agent: read(id), replayed: false }
   }
 
-  const pendingApply = (id) => join(folder(id), '.harness-apply-pending')
-  /** Issue 809: apply an existing container agent again (a background first apply cut short by a restart). `keep` (issue
-   *  1089): until it worked, the next start of this Service applies it too, like a pending harness upgrade. */
-  async function reapply(id, { keep = false } = {}) {
+  /** Issue 809: apply an existing container agent again (a background first apply cut short by a restart). */
+  async function reapply(id) {
     const agent = read(id)
     if (!agent || agent.runtime?.kind !== 'container' || id === MAIN_AGENT_ID) return { ok: false, error: 'agent_not_found' }
     if (!runtime) return { ok: false, error: 'runtime_unavailable' }
     // Issue 979: an agent the owner stopped is never started again by a retry.
     if (serviceState(id).desired === 'stopped') return { ok: false, error: 'agent_stopped' }
-    if (!keep) return applyNew(id)
-    writeTextAtomic(pendingApply(id), 'model change\n')
-    const outcome = await applyNew(id)
-    if (outcome.ok) rmSync(pendingApply(id), { force: true })
-    return outcome
+    return applyNew(id)
   }
   /** False when the owner stopped this agent (a retried build must leave it stopped). */
   const wantsRunning = (id) => serviceState(id).desired !== 'stopped'
@@ -1436,12 +1439,7 @@ export function createAgentRegistry(options = {}) {
     if (harnessChanged && restart && runtime && serviceState(id).desired !== 'stopped') {
       invalidateCatalog(id)
       writeServiceState(id, { started_at: now(), last_error: '' })
-      try {
-        if (restricted(next)) await options.beforeRestrictedStart?.(id)
-        const result = await runtime.apply(id)
-        writeServiceState(id, { last_error: result?.last_error === 'claude_login_missing' ? 'claude_login_missing' : '' })
-      } catch (error) { writeServiceState(id, { last_error: runtimeError(error) }) }
-      await refreshCatalog(id).catch(() => undefined)
+      await applyNew(id)
     }
     return read(id)
   }

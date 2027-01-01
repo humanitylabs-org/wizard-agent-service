@@ -137,6 +137,14 @@ def inline(script: str, *args: str) -> list[str]:
     return [part.replace("$", "$$") for part in ("-c", script, *args)]
 
 
+def keep_image(agents, agent_id: str, image: str) -> None:
+    """The Hermes image an agent runs on, beside its home where only the helper writes."""
+    path = agents.root / agent_id / "runtime" / "image"
+    if image:
+        path.parent.mkdir(mode=0o700, exist_ok=True)
+        path.write_text(image)
+
+
 class LevelDriver:
     """One compose project per agent on its own network. The Agent Service talks to it over a Unix socket in the
     agent's folder, through the restricted runtime's reviewed edge (restricted-agent/sidecars/edge.py), so neither
@@ -150,8 +158,24 @@ class LevelDriver:
         return f"agent-{agent_id}"
 
     def reader(self, agent: dict) -> tuple[int, str]:
-        """Who may read this agent's home, and the image that can (agent_runtime.read_index)."""
-        return self.access.ids(level_of(agent))[0], self.image
+        """Who may read this agent's home, and the image that can (agent_runtime.read_index). One that was stopped when
+        it moved to its level still has the home of its old account."""
+        return self.agents.home(agent["id"]).stat().st_uid, self.image
+
+    def hermes_image(self, agent: dict) -> str:
+        """The image it ran on, here or as an app before, until a reviewed promotion (agent_runtime.guard_image_change
+        refuses there): another Hermes never opens its home by itself, and it still starts."""
+        try:
+            kept = (self.agents.root / agent["id"] / "runtime" / "image").read_text()
+        except OSError:
+            return self.image
+        if kept in (self.image, *self.rt.same_hermes_refs()):
+            return self.image
+        try:
+            self.rt.hermes_lock.authorize()
+            return self.image
+        except (ValueError, OSError):
+            return kept
 
     # ------------------------------------------------ the compose file
 
@@ -175,7 +199,7 @@ class LevelDriver:
             key = f"closed:{key}"
         builder = rt.builder_source(self._builder()) if level == "app-access" else None
         service = {
-            "image": self.image, "command": ["gateway", "run"], "stop_grace_period": "1m", "restart": "unless-stopped",
+            "image": self.hermes_image(agent), "command": ["gateway", "run"], "stop_grace_period": "1m", "restart": "unless-stopped",
             "environment": {"HERMES_UID": str(uid), "HERMES_GID": str(gid), "HERMES_CODEX_BASE_URL": "http://chatgpt:3310/codex",
                             **{name: "http://egress:3128" for name in ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy")},
                             **{name: f"edge,chatgpt,{tinfoil},localhost,127.0.0.1" for name in ("NO_PROXY", "no_proxy")},
@@ -275,6 +299,8 @@ class LevelDriver:
                         "-c", (HERE / "agent_signin.py").read_text(), "sync"], timeout=600)
 
     def apply(self, agent: dict) -> dict:
+        if not (self.agents.root / agent["id"] / "gateway" / "gateway.sock").is_socket():
+            raise self.rt.RuntimeFailure("agent_socket_not_ready", 409)   # the Agent Service makes it first
         if self.before:
             self.before(agent)   # no app of the App Manager is left that could run this agent as another account
         try:
@@ -282,8 +308,6 @@ class LevelDriver:
         except self.rt.RuntimeFailure:
             self.stop(agent)   # no account, no start, and nothing of it keeps running as another one
             raise
-        if not (self.agents.root / agent["id"] / "gateway" / "gateway.sock").is_socket():
-            raise self.rt.RuntimeFailure("agent_socket_not_ready", 409)   # the Agent Service makes it first
         managed = self.agents.managed(agent["id"])
         managed.mkdir(mode=0o700, exist_ok=True)
         if (managed / ".env").is_file():
@@ -297,6 +321,7 @@ class LevelDriver:
             (managed / "auth.json").unlink(missing_ok=True)
         self.stop(agent)
         self._sync(agent)
+        keep_image(self.agents, agent["id"], self.hermes_image(agent))
         self._compose(agent, "up", "-d", "--force-recreate", "--remove-orphans", timeout=1800)
         missing = self.sign_in_missing(agent)
         return {"ok": True, "driver": "level", "project": self.project(agent["id"]), **({"last_error": missing} if missing else {})}
@@ -320,22 +345,21 @@ class LevelDriver:
                 continue
         return found
 
-    def sign_in_moved(self, agent: dict) -> bool:
-        """This running agent copies its sign-in from a place where the Claude app or the main Hermes no longer keeps it
-        (`wam alongside` moves both, issue 969), or from none because that was stopped when the agent started."""
-        project = self.project(agent["id"])
-        self.rt.container_for(project, self.rt.service_names(agent)[0])   # agent_not_running
-        doc = self.document(agent)
-        for name in {"claude-login", "chatgpt-login"} & set(doc["services"]):
-            want = doc["services"][name]["volumes"][0]
-            source = doc["volumes"][want["source"]]["name"] if want["type"] == "volume" else want["source"]
-            try:
-                mounts = json.loads(self.rt.docker(["inspect", "--format", "{{json .Mounts}}", self.rt.container_for(project, name)], timeout=30).stdout)
-            except self.rt.RuntimeFailure:
-                return True
-            if not any(m.get("Destination") == want["target"] and m.get("Name" if want["type"] == "volume" else "Source") == source for m in mounts):
-                return True
-        return False
+    def outdated(self, agent: dict) -> bool:
+        """Its containers were made from another compose file than it would get now. Not when something is only away for
+        the moment (the Claude app or the main Hermes stopped, the skills folder being replaced), nor for a new address
+        of this box, which IPv6 changes daily."""
+        main = self.rt.service_names(agent)[0]
+        self.rt.container_for(self.project(agent["id"]), main)   # agent_not_running
+        try:
+            was = json.loads((self.agents.root / agent["id"] / "runtime" / "level.json").read_text())
+        except (OSError, ValueError):
+            return True
+        now = json.loads(json.dumps(self.document(agent)))
+        for doc in (was, now):
+            doc["services"]["egress"]["environment"].pop("EGRESS_DENY", None)
+        skills = lambda doc: any(f":{self.rt.BUILDER_MOUNT}:" in volume for volume in doc["services"][main]["volumes"])   # noqa: E731
+        return was != now and set(was["services"]) <= set(now["services"]) and skills(was) <= skills(now)
 
     def sign_in_missing(self, agent: dict) -> str:
         if self.rt.uses_claude_login(agent):
