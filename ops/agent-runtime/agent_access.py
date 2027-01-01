@@ -7,7 +7,8 @@
 
 The Agent Service writes the level in agent.json (`access`). `LevelDriver` turns it into an account, a home, mounts and
 a network; the model only decides which sign-in sits beside them. Nothing here mounts the Docker socket, an app's data
-or the apps' networks.
+or the apps' networks. The agent's network is internal and the host has no address on it, so no port of this box (an
+app, sshd, a Docker API) can be opened through the bridge; `egress` (agent_egress.py) is its way to the public web.
 
 Accounts: a box with the separate Linux accounts has the root-written /etc/wizard-users/layout (App Manager,
 scripts/four-users). There each level runs as its own account, and EVERY extra agent runs through this driver, also
@@ -19,6 +20,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import ipaddress
 import json
 import os
 import pwd
@@ -52,6 +54,16 @@ def layout() -> dict:
     return {m[1]: m[2] for m in found if m} or {"unreadable": "1"}
 
 
+def own_addresses() -> list[str]:
+    """This box's own public addresses: public, and still the box."""
+    try:
+        run = subprocess.run(["ip", "-j", "addr"], capture_output=True, text=True, timeout=10, check=True)
+        found = {row["local"] for link in json.loads(run.stdout) for row in link.get("addr_info", []) if row.get("local")}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
+    return sorted(item for item in found if ipaddress.ip_address(item).is_global)
+
+
 def separate_accounts() -> bool:
     return bool(layout())
 
@@ -65,8 +77,8 @@ def level_of(agent: dict) -> str:
 class Access:
     """The account behind each level. `failure` is agent_runtime.RuntimeFailure."""
 
-    def __init__(self, failure):
-        self.failure = failure
+    def __init__(self, failure, rootless=lambda: False):
+        self.failure, self.rootless = failure, rootless
 
     def account(self, level: str) -> tuple[str, int, int] | None:
         """(name, uid, gid) of the level's Linux account; None on a box without separate accounts."""
@@ -107,8 +119,9 @@ class Access:
             return name if name and uid == pwd.getpwnam(name).pw_uid else None
 
         on = separate_accounts()
-        return {"accounts": on, "levels": levels, "main": {"account": real("app-access", main_uid()) if on else None},
-                "agents": {agent["id"]: real(level_of(agent), uid) for agent, uid in (running() if on else [])}}
+        seen = on and not self.rootless()   # rootless Docker: a container's uid is another one here, never the account
+        return {"accounts": on, "levels": levels, "main": {"account": real("app-access", main_uid()) if seen else None},
+                "agents": {agent["id"]: real(level_of(agent), uid) for agent, uid in (running() if seen else [])}}
 
 
 def inline(script: str, *args: str) -> list[str]:
@@ -160,24 +173,39 @@ class LevelDriver:
         builder = rt.builder_source(self._builder()) if level == "app-access" else None
         service = {
             "image": self.image, "command": ["gateway", "run"], "stop_grace_period": "1m", "restart": "unless-stopped",
-            "environment": {"HERMES_UID": str(uid), "HERMES_GID": str(gid), "HERMES_CODEX_BASE_URL": "http://chatgpt:3310/codex"},
+            "environment": {"HERMES_UID": str(uid), "HERMES_GID": str(gid), "HERMES_CODEX_BASE_URL": "http://chatgpt:3310/codex",
+                            **{name: "http://egress:3128" for name in ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy")},
+                            **{name: f"edge,chatgpt,{tinfoil},localhost,127.0.0.1" for name in ("NO_PROXY", "no_proxy")},
+                            "NODE_USE_ENV_PROXY": "1"},
             "volumes": [f"{self.agents.home(agent['id'])}:/opt/data"] + ([f"{builder}:{rt.BUILDER_MOUNT}:ro"] if builder else []),
             "security_opt": ["no-new-privileges:true"], "networks": {"own": {"aliases": ["agent"]}},
         }
         services = {main: service, "edge": self._sidecar(
             relay_user, inline((rt.RESTRICTED_DIR / "sidecars" / "edge.py").read_text()), networks=["own"],
             environment={"EDGE_TOKEN_SHA256": hashlib.sha256(key.encode()).hexdigest()},
-            volumes=[f"{gateway}:/run/agent-gateway"])}
+            volumes=[f"{gateway}:/run/agent-gateway"]), "egress": self._egress()}
         volumes: dict = {}
         if rt.uses_claude_login(agent):
             self._claude(services, service, volumes, uid, gid)
         elif provider == "openai-codex" and agent.get("privacy") == "standard":
             self._chatgpt(services, volumes)
         elif provider == "tinfoil":
-            services[tinfoil] = {**rt.tinfoil_proxy_service(self.proxy_image, tinfoil), "networks": ["own"]}
+            services[tinfoil] = {**rt.tinfoil_proxy_service(self.proxy_image, tinfoil), "networks": ["own", "uplink"]}
             if rt.wants_private_search(agent):
                 services[f"{main}-search"] = rt.private_search_service(agent, self.proxy_image)
-        return {"services": services, "networks": {"own": {"name": f"wizard-agent-{agent['id']}"}}, **({"volumes": volumes} if volumes else {})}
+        networks = {"own": {"name": f"wizard-agent-{agent['id']}", "internal": True, "enable_ipv6": False,
+                            "driver_opts": {"com.docker.network.bridge.inhibit_ipv4": "true"}},   # as restricted-agent/compose.yml
+                    "uplink": {"name": f"wizard-agent-{agent['id']}-uplink"}}
+        return {"services": services, "networks": networks, **({"volumes": volumes} if volumes else {})}
+
+    def _egress(self) -> dict:
+        sidecars = self.rt.RESTRICTED_DIR / "sidecars"
+        sources = [(sidecars / f"{name}.py").read_text() for name in ("hostname_policy", "upstream_dns", "egress")]
+        # Hermes calls Claude past any proxy, so those two names lead to the same sidecar, as in the restricted runtime.
+        direct = ["api.anthropic.com", "platform.claude.com"]
+        return self._sidecar(f"{NOBODY}:{NOBODY}", inline((HERE / "agent_egress.py").read_text(), *sources),
+                             networks={"own": {"aliases": direct}, "uplink": {}}, sysctls={"net.ipv4.ip_unprivileged_port_start": "0"},
+                             environment={"EGRESS_ALLOWLIST_HOSTS": " ".join(direct), "EGRESS_DENY": " ".join(own_addresses())})
 
     @staticmethod
     def _login_volume(uid: int, gid: int) -> dict:
@@ -214,7 +242,7 @@ class LevelDriver:
         source = {"type": "bind", "source": home, "target": "/main-hermes", "read_only": True, "bind": {"create_host_path": False}}
         services["chatgpt-login"] = self._seeder("chatgpt-login", [], "chatgpt-login", NOBODY, NOBODY, source)
         services["chatgpt"] = self._sidecar(f"{NOBODY}:{NOBODY}", inline((HERE / "agent_signin.py").read_text(), "chatgpt"),
-                                            networks=["own"], volumes=["chatgpt-login:/run/login:ro"], depends_on=["chatgpt-login"])
+                                            networks=["own", "uplink"], volumes=["chatgpt-login:/run/login:ro"], depends_on=["chatgpt-login"])
 
     def _builder(self):
         return self.builder_dir() if callable(self.builder_dir) else self.builder_dir
@@ -258,7 +286,7 @@ class LevelDriver:
                 "openai-codex": {"auth_mode": "chatgpt", "tokens": {"access_token": STAND_IN, "refresh_token": "wizard-relay"}}}}))
         else:
             (managed / "auth.json").unlink(missing_ok=True)
-        self._compose(agent, "stop", timeout=300)
+        self.stop(agent)
         self._sync(agent)
         self._compose(agent, "up", "-d", "--force-recreate", "--remove-orphans", timeout=1800)
         missing = self.sign_in_missing(agent)
@@ -267,7 +295,8 @@ class LevelDriver:
     start = apply
 
     def stop(self, agent: dict) -> dict:
-        self._compose(agent, "stop", timeout=300)
+        """By project alone: an agent whose account is gone must still stop."""
+        self.rt.docker(["compose", "-p", self.project(agent["id"]), "stop"], timeout=300)
         return {"ok": True}
 
     def running(self) -> list:
@@ -299,6 +328,7 @@ REPAIRS = {
     "update": [["app", "update", "{app}"]], "start-all": [["app", "start-all"]], "runtipi-restart": [["restart"]],
 }
 OUTPUT_CHARS = 6000
+REPAIR_SECONDS = 560   # all steps together: the Agent Service's client waits 600 (server/agents.mjs)
 
 
 class Repairs:
@@ -328,7 +358,7 @@ class Repairs:
             output, code = "", 0
             for step in steps:
                 run = subprocess.run([sys.executable, "-m", "wam", *(app if part == "{app}" else part for part in step)],
-                                     cwd=self.wam_path, capture_output=True, text=True, timeout=570, stdin=subprocess.DEVNULL)
+                                     cwd=self.wam_path, capture_output=True, text=True, timeout=REPAIR_SECONDS / len(steps), stdin=subprocess.DEVNULL)
                 output, code = output + run.stdout + run.stderr, run.returncode
                 if code:
                     break

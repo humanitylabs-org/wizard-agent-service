@@ -466,7 +466,7 @@ export function hermesConfigYaml(agent, { tinfoilUrl = '', contextLength = 0, ga
   }
   // Stock Hermes redacts sk-ant-oat... tool results before session/trajectory
   // persistence. Pin its supported secure setting for the restricted grant.
-  const redactSecrets = agent.runtime?.isolation === 'restricted' && agent.privacy === 'standard' && agent.model.provider === 'anthropic'
+  const redactSecrets = ['restricted', 'level'].includes(agent.runtime?.isolation) && agent.privacy === 'standard' && agent.model.provider === 'anthropic'
   // Issue 597: in approve and deny nobody is prompted; a would-be prompt is refused at once.
   const noPrompt = approvalWindowSeconds(agent) > 0 && unattendedApprovals(agent) !== 'ask'
   if (redactSecrets || noPrompt) {
@@ -589,8 +589,21 @@ export function createAgentRegistry(options = {}) {
     return { ...agent, access, runtime: { ...rest, isolation: 'level', ingress_socket: join(folder(agent.id), 'gateway', 'ingress.sock') } }
   }
   // Issue 1089: on a box with separate Linux accounts every extra agent runs on a level, so none runs as the account
-  // that owns the apps. An older helper, or none, answers nothing: then this box has no such accounts to use.
-  const boxAccounts = async () => { try { return await runtime?.access?.('status', {}) ?? {} } catch { return {} } }
+  // that owns the apps. An older helper, or none, has no such accounts to use. One that fails to answer
+  // is asked again until it does, and then the agents written meanwhile move.
+  let accountsRetry = null
+  const boxAccounts = async () => {
+    try { return await runtime?.access?.('status', {}) ?? {} } catch (error) {
+      if (error?.code !== 'not_found' && !accountsRetry) {
+        accountsRetry = setTimeout(async () => {
+          accountsRetry = null
+          if ((await boxAccounts()).accounts === true) { await harnessMigration; harnessMigration = null; await migrateManagedHarnesses() }
+        }, options.accountsRetryMs ?? 30_000)
+        accountsRetry.unref?.()
+      }
+      return {}
+    }
+  }
   const standardUrlFor = agent => standardChatsEndpoint(gatewayUrlFor(agent),restricted(agent) ? '' : options.standardChatsUrl || '')
   const assertStandardTransport = agent => { if (agent.permissions.read_standard_chats && !standardUrlFor(agent)) fail(409,'standard_chats_unconfigured','agent.permissions.read_standard_chats') }
   const appsChanged = () => { try { options.onAppsChanged?.() } catch { /* the gateway re-reads on its next call */ } }

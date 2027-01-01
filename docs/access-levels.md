@@ -18,7 +18,9 @@ still takes confidential AI only.
 ## Running
 
 Level agents run through `LevelDriver` (`ops/agent-runtime/agent_access.py`): one Compose project on its own network
-`wizard-agent-<id>`. The Service reaches it over `agents/<id>/gateway/ingress.sock`, through the restricted runtime's edge.
+`wizard-agent-<id>`. That network is internal and this box has no address on it, so the agent can open no port of the box
+(an app, sshd, a Docker API). Its way out is the `egress` sidecar (`agent_egress.py`, the restricted runtime's proxy without
+its list of sites): HTTPS to public names only, never a private, tailnet or own address. The Service reaches it over `agents/<id>/gateway/ingress.sock`, through the restricted runtime's edge.
 The Service can't write into the agent's home, so its files go to `managed/` and are copied in before every start.
 
 Its home is another account's, so the Service reads the pages a grant or the owner opens (memory, skills, notes) through

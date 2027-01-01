@@ -3671,6 +3671,7 @@ function buildWizardServer(options, lifetime) {
     gatewayUrl: options.agentGatewayUrl || '',
     standardChatsUrl: options.standardChatsUrl || '',
     isolation: options.agentIsolation === 'restricted' ? 'restricted' : '',
+    accountsRetryMs: options.accountsRetryMs,
     onAppsChanged: () => bridge?.appsChanged(),
     beforeRestrictedStart: id => agentSockets.ensure(id),
     importCapabilities: () => ({ socket_prepare: true, heavy_enabled: options.agentHeavy === 'on',

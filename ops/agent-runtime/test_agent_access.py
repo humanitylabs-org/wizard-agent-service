@@ -17,6 +17,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agent_access as access  # noqa: E402
+import agent_egress  # noqa: E402
 import agent_runtime as ar  # noqa: E402
 import agent_signin as signin  # noqa: E402
 
@@ -81,7 +82,9 @@ class Levels(Box):
                 seen.append((own, doc["networks"], doc["services"]["edge"]))
             self.assertEqual(seen, [seen[0]] * len(AIS), level)
             self.assertEqual(seen[0][0]["volumes"], [f"{self.root}/agents/phil/home:/opt/data"])
-            self.assertEqual(seen[0][1], {"own": {"name": "wizard-agent-phil"}})
+            self.assertEqual(seen[0][1]["own"], {"name": "wizard-agent-phil", "internal": True, "enable_ipv6": False,
+                                                 "driver_opts": {"com.docker.network.bridge.inhibit_ipv4": "true"}})
+            self.assertEqual(list(seen[0][0]["networks"]), ["own"])   # the host has no address there, and `uplink` is the sidecars'
 
     def test_no_service_gets_docker_or_the_apps(self):
         for level in access.ACCOUNT_KEYS:
@@ -114,7 +117,7 @@ class Levels(Box):
     def test_a_sealed_private_agent_gets_no_public_sign_in(self):
         for provider in ("anthropic", "openai-codex"):
             own, doc = self.service("app-access", provider, privacy="private")
-            self.assertEqual(sorted(doc["services"]), ["agent-phil", "edge"])
+            self.assertEqual(sorted(doc["services"]), ["agent-phil", "edge", "egress"])
             self.assertNotIn("claude", json.dumps(own["volumes"]))
 
     def test_status_names_an_account_only_when_it_is_really_used(self):
@@ -122,6 +125,47 @@ class Levels(Box):
         status = lambda main, uid: self.driver.access.status(lambda: main, lambda: [(agent, uid)])   # noqa: E731
         self.assertEqual((status(1001, 1002)["main"]["account"], status(1001, 1002)["agents"]), ("wizard-app-access", {"phil": "wizard-no-app-access"}))
         self.assertEqual((status(1000, 10000)["main"]["account"], status(1000, 10000)["agents"]), (None, {"phil": None}))
+
+
+    def test_rootless_docker_names_no_account(self):
+        said = access.Access(ar.RuntimeFailure, lambda: True).status(lambda: 1001, lambda: [(self.agent("no-app-access", "anthropic"), 1002)])
+        self.assertEqual((said["accounts"], said["main"], said["agents"]), (True, {"account": None}, {}))
+
+    def test_an_agent_whose_account_is_gone_still_stops(self):
+        agent, self.uids = self.agent("no-app-access", "anthropic"), {}
+        with mock.patch.object(ar, "docker") as docker:
+            self.driver.stop(agent)
+        self.assertEqual(docker.call_args[0][0], ["compose", "-p", "agent-phil", "stop"])
+
+
+class Egress(unittest.TestCase):
+    def setUp(self):
+        sidecars = ar.RESTRICTED_DIR / "sidecars"
+        environment = {"EGRESS_ALLOWLIST_HOSTS": "api.anthropic.com platform.claude.com"}
+        names = ("hostname_policy", "upstream_dns", "egress")
+        kept = {name: sys.modules.pop(name, None) for name in names}
+        self.addCleanup(lambda: [sys.modules.pop(name, None) or (module and sys.modules.update({name: module})) for name, module in kept.items()])
+        with mock.patch.dict(os.environ, environment):
+            self.egress = agent_egress.load([(sidecars / f"{name}.py").read_text() for name in names])
+
+    def leads_to(self, *found, deny=""):
+        out = agent_egress.open_to_public(self.egress, deny)
+        with mock.patch.object(self.egress.socket, "getaddrinfo", lambda *a, **k: [(0, 0, 0, "", (item, 443)) for item in found]):
+            return out.public_addresses("example.org")
+
+    def test_any_public_name_and_nothing_of_this_box(self):
+        self.assertEqual(self.leads_to("93.184.215.14"), ["93.184.215.14"])
+        for address in ("127.0.0.1", "172.17.0.1", "192.168.1.5", "10.0.0.2", "100.64.0.9", "169.254.169.254", "::1", "fd7a::1"):
+            with self.assertRaises(PermissionError):
+                self.leads_to("93.184.215.14", address)
+        with self.assertRaises(PermissionError):
+            self.leads_to("93.184.215.14", deny="93.184.215.14 2606:2800::1")
+
+    def test_only_dns_names(self):
+        allowed = agent_egress.open_to_public(self.egress, "").host_allowed
+        self.assertTrue(allowed("en.wikipedia.org"))
+        for name in ("localhost", "edge", "box.local", "host.docker.internal", "10.0.0.1"):
+            self.assertFalse(allowed(name), name)
 
 
 class PlainBox(Box):

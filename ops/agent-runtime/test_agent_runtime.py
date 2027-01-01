@@ -1414,9 +1414,11 @@ class ClaudeLoginFollowsEngineTest(unittest.TestCase):
         self.assertEqual([c[0] for c in calls], ["ps", "inspect"])
 
 
-def load_tests(loader, tests, pattern):   # issue 1089: the access levels, in the one file CI runs here
+def load_tests(loader, tests, pattern):   # issue 1089: the access levels and the main agent, in the one file CI runs here
     import test_agent_access
+    import test_main_delivery
     tests.addTests(loader.loadTestsFromModule(test_agent_access))
+    tests.addTests(loader.loadTestsFromTestCase(test_main_delivery.MainDeliveryTest))
     return tests
 
 

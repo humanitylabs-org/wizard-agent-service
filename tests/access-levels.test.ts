@@ -21,7 +21,7 @@ const CLAUDE = 'claude-subscription-directsdk-experimental'
 async function json(server: Server) { servers.push(server); return (await listen(server) as import('node:net').AddressInfo).port }
 const reply = (answer: (path: string) => unknown) => createServer((req, res) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(answer(new URL(req.url ?? '/', 'http://x').pathname))) })
 
-async function box({ on = true, status = PLAIN as any, tinfoil = false, dir = mkdtempSync(join(tmpdir(), 'levels-')) }: { on?: boolean | null, status?: any, tinfoil?: boolean, dir?: string } = {}) {
+async function box({ on = true, status = PLAIN as any, tinfoil = false, retry = 30_000, dir = mkdtempSync(join(tmpdir(), 'levels-')) }: { retry?: number, on?: boolean | null, status?: any, tinfoil?: boolean, dir?: string } = {}) {
   const main = { provider: CLAUDE, model: 'claude-opus-5.5' }, calls: [string, unknown][] = []
   const hermes = await json(reply((path) => path === '/api/model/options' ? { ...main, providers: [
     { slug: 'openai-codex', name: 'ChatGPT', authenticated: true, models: ['gpt-6-mini', 'gpt-6-sol'] },
@@ -33,12 +33,12 @@ async function box({ on = true, status = PLAIN as any, tinfoil = false, dir = mk
   writeFileSync(join(dir, 'apps.json'), JSON.stringify({ schema: 1, apps: [MAIL, ...(tinfoil ? [{ id: 'wizard-tinfoil', name: 'Tinfoil', status: 'running', provides: ['ai-connection', 'tinfoil-api-key', 'private-inference'], view: { local: `http://127.0.0.1:${proxy}/` } }] : [])] }))
   const runtime = {
     apply: async (id: string) => { calls.push(['apply', id]); return { ok: true } }, start: async () => ({ ok: true }), stop: async () => ({ ok: true }),
-    access: async (action: string, payload: any) => { calls.push([action, payload]); if (action === 'main-model') Object.assign(main, payload); return action === 'status' ? status : { ok: true } },
+    access: async (action: string, payload: any) => { calls.push([action, payload]); if (action === 'main-model') Object.assign(main, payload); return action === 'status' ? (typeof status === 'function' ? status() : status) : { ok: true } },
   }
   const svc = createWizardServer({
     upstreamOrigin: `http://127.0.0.1:${hermes}`, hermesKey: 'fixture-key', requireAccess: false, agentBridge: false, runQueue: false, followThrough: false,
     appsJsonPath: join(dir, 'apps.json'), settingsPath: join(dir, 'settings.json'), wizardOsHome: dir, agentRuntime: runtime, agentBasePort: 47890,
-    agentGatewayUrl: 'http://gateway/wizard/mcp', pagesRoot: join(dir, 'Pages'), pagesGitDir: join(dir, 'pages.git'), pagesWatch: false, accessLevels: on ?? undefined,
+    agentGatewayUrl: 'http://gateway/wizard/mcp', pagesRoot: join(dir, 'Pages'), pagesGitDir: join(dir, 'pages.git'), pagesWatch: false, accessLevels: on ?? undefined, accountsRetryMs: retry,
   })
   const base = `http://127.0.0.1:${await json(svc)}`
   await (svc as any).agentHarnessesReady
@@ -147,6 +147,16 @@ describe('access levels (issue 1089)', () => {
     await b.pick('no-app-access', 'claude')
     expect((await b.state())['no-app-access'].kept_by).toBe('container')   // the helper has not seen it run as the account
     expect((await b.state())['app-access'].kept_by).toBe('account')
+  })
+
+  it('a helper that does not answer yet is asked again, and agents made meanwhile then move', async () => {
+    let up = false
+    const b = await box({ status: () => { if (!up) throw Object.assign(new Error('x'), { code: 'runtime_unreachable' }); return ACCOUNTS }, retry: 20 })
+    expect((await b.call('POST', '/wizard/v1/agents', { label: 'Early', model: { provider: 'openai-codex', model: 'gpt-6-sol' } })).status).toBe(201)
+    expect(b.record('early')).not.toHaveProperty('access')
+    up = true
+    await expect.poll(() => b.record('early').access).toBe('app-access')
+    await expect.poll(() => b.calls.filter(([name]) => name === 'apply').length).toBeGreaterThan(1)
   })
 
   it("only the owner's own page", async () => {

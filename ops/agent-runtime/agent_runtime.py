@@ -2417,7 +2417,7 @@ def make_handler(token: str, agents: Agents, driver, main_container: str = "", r
         box = BoxStatus(docker_cmd, home=wam.home, disk=wam.runtipi_root, port=wam.port)
     except (Exception, SystemExit):  # noqa: BLE001  (no App Manager, or its settings can't be read: the usual places)
         box = BoxStatus(docker_cmd)
-    access = Access(RuntimeFailure)
+    access = Access(RuntimeFailure, rootless_docker)
     repairs = Repairs(getattr(driver, "wam_path", None), lambda: driver.cli.installed_ids(driver.cli.Config().runtipi()), RuntimeFailure)
 
     def access_action(action, payload):   # issue 1089, agent_access.py
@@ -2625,7 +2625,7 @@ def level_driver_for(driver, main_agent: MainAgent) -> LevelDriver:
             driver._stopped(agent)
 
     runtipi = isinstance(driver, RuntipiDriver)
-    return LevelDriver(sys.modules[__name__], driver.agents, driver.image, driver.proxy_image, Access(RuntimeFailure), main_agent,
+    return LevelDriver(sys.modules[__name__], driver.agents, driver.image, driver.proxy_image, Access(RuntimeFailure, rootless_docker), main_agent,
                        builder_dir=driver._builder_source if runtipi else driver.builder_dir, before=stop_app if runtipi else None)
 
 
