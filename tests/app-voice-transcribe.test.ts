@@ -80,6 +80,23 @@ describe('an app transcribes its own audio (wizard-messenger issue 977)', () => 
     expect(sent(cloud)).toBe(0)
   })
 
+  it('asks who can read the audio each time, so a transcriber changed a moment ago is refused at once', async () => {
+    let health: any = ATTESTED
+    const stt = vi.fn(async (url: string) => {
+      if (String(url).endsWith('/health')) { if (health instanceof Error) throw health; return json(health, health.code || 200) }
+      return String(url).endsWith('/v1/models') ? json({ data: [{ id: 'whisper-1' }] }) : json({ text: 'see you at five' })
+    })
+    const base = await box(stt)
+    expect((await post(base, bearer())).status).toBe(200)
+    health = { status: 'ok', provider: 'openai-compatible', model: 'whisper-1', attested: false, privacy: 'provider' }
+    expect((await post(base, bearer())).status).toBe(409)
+    health = { code: 502 } // failing, while its models list still answers
+    expect((await post(base, bearer())).status).toBe(503)
+    health = Object.assign(new Error('slow'), { name: 'TimeoutError' }) // no answer: the last good one doesn't count
+    expect((await post(base, bearer())).status).toBe(503)
+    expect(sent(stt)).toBe(1)
+  })
+
   it('a model on the owner\'s own machine is private too', async () => {
     const own = transcriber({ status: 'ok', provider: 'parakeet', model: 'p', attested: false, privacy: 'local-host' })
     expect((await post(await box(own), bearer())).status).toBe(200)

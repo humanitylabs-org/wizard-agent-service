@@ -4421,7 +4421,7 @@ function buildWizardServer(options, lifetime) {
     try {
       const r = await fetchImpl(`${sttOrigin}${path}`, { signal: controller.signal, redirect: 'error' })
       const raw = Buffer.from(await r.arrayBuffer())
-      if (!r.ok || raw.length > 64 * 1024) return { reachable: true, ok: false, value: null }
+      if (!r.ok || raw.length > 64 * 1024) return { reachable: true, ok: false, status: r.status, value: null }
       try { return { reachable: true, ok: true, value: JSON.parse(raw.toString('utf8')) } } catch { return { reachable: true, ok: true, value: null } }
     } catch (error) {
       return { reachable: false, ok: false, value: null, unknown: controller.signal.aborted || error?.name === 'AbortError' || error?.name === 'TimeoutError' }
@@ -4436,11 +4436,13 @@ function buildWizardServer(options, lifetime) {
     sttProbing = probing.finally(() => { sttProbing = null })
     return sttProbing
   }
-  const sttReadinessProbe = async (timeoutMs) => {
+  // `lease: false`: only what the transcriber says now. No answer in time is no answer, never the last ready one.
+  const sttReadinessProbe = async (timeoutMs, { lease = true } = {}) => {
     // WIZARD_STT_ENABLED=0 (sttConfigured: false) turns voice off outright; nothing is probed.
     if (options.sttConfigured === false) return { reachable: true, ready: false, provider: '', name: 'Voice off', model: '', attested: false }
     let value = { reachable: false, ready: false, provider: '', name: 'Voice unavailable', model: '', attested: false }
     const health = await sttProbeGet('/health', timeoutMs)
+    if (!lease && health.unknown) return value
     let unknown = health.unknown === true
     if (health.ok && health.value && typeof health.value === 'object' && typeof health.value.provider === 'string' && health.value.provider) {
       const provider = health.value.provider.slice(0, 80)
@@ -4455,6 +4457,7 @@ function buildWizardServer(options, lifetime) {
       }
     } else if (health.reachable) {
       const models = await sttProbeGet('/v1/models', timeoutMs)
+      if (!lease && models.unknown) return value
       unknown = models.unknown === true
       const first = models.ok ? speechModelOf(models.value) : null
       if (!unknown) {
@@ -4462,7 +4465,8 @@ function buildWizardServer(options, lifetime) {
         if (first) sttModelConfirmed = { ...sttModelCache }
       }
       if (first) {
-        value = { reachable: true, ready: true, provider: 'local', name: VOICE_NAMES.local, model: first.id.slice(0, 200), attested: false, private: true }
+        value = { reachable: true, ready: true, provider: 'local', name: VOICE_NAMES.local, model: first.id.slice(0, 200), attested: false,
+          private: health.status >= 500 ? null : true } // a Voice Service whose /health is failing says nothing about who can read the audio
       } else {
         value = { reachable: true, ready: false, provider: models.ok ? 'local' : '', name: models.ok ? 'No voice model installed' : 'Voice unavailable', model: '', attested: false }
       }
@@ -10408,8 +10412,9 @@ function buildWizardServer(options, lifetime) {
           // No owner tapped anything here, so the audio only goes to a transcriber nobody else can read (DECISIONS 118):
           // an attested enclave or a model on the owner's own machines. Anything else is refused, never rerouted.
           if (skinOriginRefused(request)) { sendJson(response, 403, { error: 'cross_origin_request' }); return }
-          const stt = await sttReadiness()
-          if (!stt.ready) { sendJson(response, 503, { error: 'transcriber_unavailable' }, { 'Retry-After': '30' }); return }
+          // Asked now, not from the cache: the owner may just have picked another speech-to-text.
+          const stt = await sttReadinessProbe(10_000, { lease: false })
+          if (!stt.ready || stt.private === null) { sendJson(response, 503, { error: 'transcriber_unavailable' }, { 'Retry-After': '30' }); return }
           if (!stt.private) { sendJson(response, 409, { error: 'transcriber_not_private', check: 'voice.private_only' }); return }
         }
         const contentType = String(request.headers['content-type'] ?? '').toLowerCase()
