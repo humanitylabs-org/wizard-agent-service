@@ -4866,7 +4866,8 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     const { logs } = await read('box_logs')
     assert.ok(logs.includes('wizardos-update') && !logs.includes('parity-vault'), logs.join(', '))
     assert.equal(logs.includes('app-manager'), s.kind === 'main', 'the App Manager log is the main agent\'s only')
-    assert.deepEqual((await read('box_logs', { log: 'wizardos-update', lines: 1 })).lines, ['synthetic line'])
+    assert.deepEqual(await read('box_logs', { log: 'wizardos-update', lines: 1 }), { log: 'wizardos-update', lines: ['synthetic line'] })
+    assert.deepEqual(await read('box_logs', { log: 'wizardos-update', lines: 2 }), { log: 'wizardos-update', lines: ['synthetic line'], containers_not_read: ['db'] }, 'a partial log says so')
     const before = s.boxCalls.filter(c => c.payload.log).length
     for (const args of [{ log: 'parity-vault' }, { log: '../../etc/passwd' }, { log: 'wizardos-update', command: 'id' }]) assert.equal((await call('box_logs', args)).isError, true)
     assert.equal(s.boxCalls.filter(c => c.payload.log).length, before, 'a refused log never reaches the helper')

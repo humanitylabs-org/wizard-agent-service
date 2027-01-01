@@ -148,12 +148,13 @@ class BoxStatus:
     def _docker(self, args: list[str], timeout: int = 30, partly: bool = False) -> tuple[str, str]:
         """stdout and stderr. `partly`: what docker did print counts, though one of the containers asked for is gone."""
         try:
-            run = subprocess.run(self.docker_cmd(args), capture_output=True, text=True, errors="replace", timeout=timeout)
+            run = subprocess.run(self.docker_cmd(args), capture_output=True, timeout=timeout)
         except (OSError, subprocess.TimeoutExpired):
             raise BoxError("docker_unavailable", 503) from None
-        if run.returncode and not (partly and run.stdout.lstrip().startswith("[")):
+        if run.returncode and not (partly and run.stdout.lstrip().startswith(b"[")):
             raise BoxError("docker_unavailable", 503)
-        return run.stdout, run.stderr
+        # Decoded here: text=True would turn a progress bar's bare \r into a new line.
+        return run.stdout.decode("utf-8", "replace"), run.stderr.decode("utf-8", "replace")
 
     def _containers(self) -> dict[str, list[dict]]:
         """Every container by its compose project, with what docker inspect says (the environment stays in here)."""
@@ -236,22 +237,29 @@ class BoxStatus:
         rows = text.splitlines()[1 if start else 0:]
         return redact("\n".join(clean(row) for row in rows), self._known_secrets()).split("\n")[-lines:] if rows else []
 
-    def _container_lines(self, containers: list[dict], lines: int) -> list[str]:
-        """The last lines of an app's containers together, oldest first."""
-        known, merged = self._known_secrets(), []
+    def _container_lines(self, containers: list[dict], lines: int) -> tuple[list[str], list[str]]:
+        """The last lines of an app's containers together, oldest first, and the containers docker gave no log of."""
+        known, merged, unread = self._known_secrets(), [], []
         for c in containers:
-            stamps, texts = [], []
-            for stream in self._docker(["logs", "--timestamps", "--tail", str(lines), c["id"]], timeout=60):
+            name, stamps, texts = c["show"]["service"] or c["name"], [], []
+            try:
+                streams = self._docker(["logs", "--timestamps", "--tail", str(lines), c["id"]], timeout=60)
+            except BoxError:   # replaced while it looked, or its log driver can't be read: the others still count
+                unread.append(name)
+                continue
+            for stream in streams:
                 for raw in stream.split("\n"):
                     stamp, _, text = raw.partition(" ")
                     if re.match(r"\d{4}-\d\d-\d\dT", stamp):
                         stamps.append(stamp)
-                        texts.append(clean(text))
+                        texts.append(clean(text.rstrip("\r").replace("\r", " ")))
             secrets = known + secret_values(dict(e.split("=", 1) for e in c["env"] if "=" in e))
-            tag = f"{c['show']['service'] or c['name']}: " if len(containers) > 1 else ""
+            tag = f"{name}: " if len(containers) > 1 else ""
             # Redacted as one text, so a key printed over several lines goes as a whole; the line count stays the same.
             merged += [(stamp, f"{stamp[:19]}Z {tag}{text}") for stamp, text in zip(stamps, redact("\n".join(texts), secrets).split("\n"))]
-        return [text for _, text in sorted(merged, key=lambda row: row[0])][-lines:]
+        if len(unread) == len(containers):
+            raise BoxError("docker_unavailable", 503)
+        return [text for _, text in sorted(merged, key=lambda row: row[0])][-lines:], unread
 
     def logs(self, payload: dict) -> dict:
         allowed = self._allowed()
@@ -262,7 +270,7 @@ class BoxStatus:
         name, lines = payload["log"], payload.get("lines", DEFAULT_LINES)
         if not isinstance(name, str) or type(lines) is not int or not 1 <= lines <= MAX_LINES:
             raise BoxError("invalid_payload", 400)
-        found = allowed.get(name)
+        found, unread = allowed.get(name), []
         if not found:
             raise BoxError("log_not_found", 404)
         if name in UPDATE_LOGS:
@@ -273,11 +281,11 @@ class BoxStatus:
                 [c for c in containers.get("runtipi", []) if c["name"] == APP_MANAGER_CONTAINER]
             if not own:
                 raise BoxError("log_empty", 404)
-            rows = self._container_lines(own, lines)
+            rows, unread = self._container_lines(own, lines)
         kept, size = [], 0
         for row in reversed([r if len(r) <= MAX_LINE else r[:MAX_LINE] + " [cut]" for r in rows]):   # the newest lines win
             size += len(row) + 1
             if size > MAX_TEXT:
                 break
             kept.append(row)
-        return {"log": name, "kind": found["kind"], "lines": kept[::-1], "left_out": len(rows) - len(kept)}
+        return {"log": name, "kind": found["kind"], "lines": kept[::-1], "left_out": len(rows) - len(kept), **({"not_read": unread} if unread else {})}
