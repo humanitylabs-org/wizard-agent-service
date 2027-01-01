@@ -247,6 +247,27 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(self.run_pass([grant()], Provider(payload, 300))[0]['outcome'], 'released')
 
 
+class GrantStateTests(unittest.TestCase):
+    """claude-connection#45: what each pool grant can do, without ids or tokens."""
+
+    def test_states(self):
+        now = 2_000_000_000
+        row = lambda **k: {'access_token': 't', 'source': 'manual:hermes_pkce', **k}
+        benched = dict(last_status='exhausted', last_status_at=now - 30)
+        for given, want in (
+            (row(), {'state': 'ready'}), (row(last_status='ok'), {'state': 'ready'}),
+            (row(last_status='dead'), {'state': 'signed_out'}), (row(access_token=''), {'state': 'signed_out'}),
+            (row(**benched), {'state': 'paused', 'why': 'connection', 'until': now + 3570}),
+            (row(**benched, last_error_code=401), {'state': 'paused', 'why': 'connection', 'until': now + 270}),
+            (row(**benched, last_error_code=429, last_error_reset_at=now + 90), {'state': 'paused', 'why': 'limit', 'until': now + 90}),
+            (row(last_status='exhausted', last_status_at=now - 4000), {'state': 'ready'}),
+            (row(last_status='exhausted', last_status_at=now - 4000, expires_at_ms=(now - 9) * 1000),
+             {'state': 'paused', 'why': 'connection', 'until': now - 400}),
+        ):
+            self.assertEqual(r.grant_state(given, now=now), want)
+        self.assertEqual(r.grant_state(row(last_status='exhausted', last_status_at=now - 61), sole=True, now=now), {'state': 'ready'})
+
+
 class StockHermesRehearsal(unittest.TestCase):
     """Real stock pool: the released grant resolves again for the same model; the negative control stays blocked."""
 

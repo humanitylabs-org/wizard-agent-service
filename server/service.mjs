@@ -55,7 +55,7 @@ import { createRoutedQueues } from './routed-run-queue.mjs'
 import { Supervisor } from './supervisor.mjs'
 import { SubjectCatalog } from './thread-subjects.mjs'
 import { appApiOrigin, connectedProviderModels, connectionProviderOf, createAiUsageReader, fastModelRoutes } from './ai-usage.mjs'
-import { confirmedClaudePoolExhaustion, CLAUDE_POOL_SAFE_ERROR } from './claude-cooldown-bridge.mjs'
+import { confirmedClaudePoolExhaustion, createClaudePoolCheck, CLAUDE_POOL_SAFE_ERROR } from './claude-cooldown-bridge.mjs'
 import { decorateReconnect } from './provider-reconnect.mjs'
 import { projectProviderSignInHistory, providerSignInEvents } from './run-provider-failure.mjs'
 import { createLostReplyFinder, projectLostReplyHistory, LOST_REPLY_ERROR, lostReplyFlag } from './lost-reply.mjs'
@@ -6516,6 +6516,22 @@ function buildWizardServer(options, lifetime) {
     const runHasNoAgent = options.runHasNoAgent ?? (async (runId) => !(await hermesRunHasAgent(fetchImpl, upstreamOrigin, hermesKey, runId)))
     runQueue = new DurableRunQueue({
       ...providerRecoveryOptions,
+      // Main agent only: the evidence is this Hermes' own sign-ins, never another agent's.
+      claudePoolCheck: options.claudePoolCheck ?? createClaudePoolCheck({ appsJsonPath, fetchImpl,
+        address: options.aiConnectionAddress || (options.appsMcpAddress === 'internal' ? 'internal' : 'local'),
+        route: async record => {
+          const body = parseJsonBody(record.body)
+          if (body.model && body.provider) return body
+          const locked = lockedBridge.sessionRoute(record.sessionId)
+          if (locked) return locked
+          // A send that named no route (a reminder) ran on the thread's own model; a thread that never got an answer
+          // has none yet, so it ran on the agent's.
+          const row = await hermesJson(`/api/sessions/${encodeURIComponent(record.sessionId)}`).catch(() => null)
+          const own = body.model || (row?.session || row)?.model
+          if (own) return { model: own, provider: body.provider || (/^claude-/i.test(own) ? 'anthropic' : '') }
+          const main = await hermesJson('/api/model/options').catch(() => null)
+          return { model: main?.model || '', provider: main?.provider || '' }
+        } }),
       keepOwnerTurns: ownerTurnLedger,
       statePath: runQueueStatePath,
       maxActive,

@@ -86,3 +86,87 @@ for (const agentId of ['hermes', 'host-profile', 'container', 'restricted']) tes
   assert.equal(hydrated.filter(id => id.startsWith('expired-') && id !== 'expired-0').length, 0)
   assert.deepEqual(probes, ['claude', 'claude'])
 })
+
+// claude-connection issue 45: the first Claude sign-in is signed out while another subscription works or only waits.
+const noCredentials = { status: 'failed', output: "⚠️ I couldn't connect to the AI model service, so this message wasn't processed. Use /login to sign in again, or /model to pick a different model. If it keeps failing, run `hermes doctor` on the host.", usage: {} }
+const revoked = { status: 'failed', output: "Anthropic refused this request because of a policy on your account, so the model didn't answer. Check the account with the provider, or switch models with /model.\n\nProvider said: HTTP 403: OAuth token has been revoked. Please obtain a new token.", usage: { input_tokens: 0, output_tokens: 0, total_tokens: 0 } }
+const claudeRoute = { provider: 'anthropic', model: 'claude-opus-4-8', require_model_lock: true }
+async function pooled(t, { payload, route = claudeRoute, pool, failAgain = false }) {
+  const root = mkdtempSync(join(tmpdir(), 'pool-')); t.after(() => rmSync(root, { recursive: true, force: true }))
+  const sent = [], state = { pool, dismissed: false }
+  const q = new DurableRunQueue({ statePath: join(root, 'q.db'), pollIntervalMs: 0, providerSignInReady: async () => false,
+    providerFailureDismissed: () => state.dismissed, claudePoolCheck: () => state.pool,
+    launch: async r => { sent.push(r); return { upstreamRunId: r.publicRunId, payload: r.retrySourceId && !failAgain ? { status: 'completed', output: 'from the other subscription' } : payload } },
+    lookup: async () => { throw Error('unexpected lookup') } })
+  t.after(() => q.close())
+  const body = JSON.stringify({ session_id: 'remind', input: 'saved reminder words', ...route })
+  const { record } = await q.admit({ runtime: 'direct', sessionId: 'remind', idempotencyKey: 'first', requestHash: queueRequestHash('direct', body), body })
+  const tick = async (n = 3) => { for (let i = 0; i < n; i++) await q.tick(true) }
+  return { q, sent, state, tick, body, id: record.publicRunId, row: () => q.latestProjections(['remind'])[0] }
+}
+for (const [name, payload] of Object.entries({ 'no credentials': noCredentials, 'revoked 403': revoked }))
+  for (const route of [claudeRoute, {}]) test(`another working subscription gets the saved message once (${name}, route named=${Boolean(route.model)})`, async t => {
+    const s = await pooled(t, { payload, route, pool: undefined })
+    await s.tick(); assert.equal(s.sent.length, 1, 'nothing is sent while the sign-ins are being read')
+    assert.equal(s.row().runError.code, 'provider_auth')
+    s.state.pool = { state: 'ready' }; await s.tick(5)
+    assert.equal(s.sent.length, 2); assert.equal(s.sent[1].body, s.body)
+    assert.equal(s.q.latestForSession('remind').status, 'completed')
+  })
+test('a second refusal is not sent a third time', async t => {
+  const s = await pooled(t, { payload: noCredentials, pool: { state: 'ready' }, failAgain: true })
+  await s.tick(5); assert.equal(s.sent.length, 2); assert.equal(s.q.latestForSession('remind').status, 'failed')
+})
+test('no usable subscription keeps the sign-in banner; an unknown pool changes nothing', async t => {
+  for (const pool of [{ state: 'signed_out' }, null]) {
+    const s = await pooled(t, { payload: noCredentials, pool }); await s.tick()
+    assert.equal(s.sent.length, 1); assert.equal(s.row().reconnect.provider, 'claude'); assert.equal(s.row().runError.code, 'provider_auth')
+  }
+})
+for (const [why, code] of [['limit', 'provider_quota'], ['connection', 'network']]) test(`a subscription that only waits is never called signed out (${why})`, async t => {
+  const s = await pooled(t, { payload: noCredentials, pool: { state: 'paused', why } }); await s.tick()
+  assert.equal(s.sent.length, 1); assert.equal(s.row().reconnect, undefined); assert.equal(s.row().runError.code, code)
+  assert.match(s.row().safeError, /message is saved/)
+  const read = s.q.publicPayload(s.q.get(s.id))
+  assert.equal(read.wizard_reconnect, undefined); assert.equal(read.error.type, 'wizard_claude_paused'); assert.equal(read.output, '')
+  s.state.pool = null; await s.tick(); assert.equal(s.row().runError.code, code, 'a missed read keeps the last answer')
+  s.state.pool = { state: 'signed_out' }; await s.tick(); assert.equal(s.row().reconnect.provider, 'claude', 'it did sign out after all')
+  s.state.pool = { state: 'paused', why }; await s.tick(); s.state.pool = { state: 'ready' }; await s.tick()
+  assert.equal(s.sent.length, 2); assert.equal(s.q.latestForSession('remind').status, 'completed')
+})
+test('a turn the model already worked on, and a dismissed failure, are never sent again', async t => {
+  const worked = await pooled(t, { payload: { ...revoked, usage: { input_tokens: 900, output_tokens: 40, total_tokens: 940 } }, pool: { state: 'ready' } })
+  await worked.tick(); assert.equal(worked.sent.length, 1)
+  const gone = await pooled(t, { payload: noCredentials, pool: undefined })
+  gone.state.dismissed = true; gone.state.pool = { state: 'ready' }; await gone.tick(); assert.equal(gone.sent.length, 1)
+})
+
+test('the thread is not failed while the other sign-ins are being read, and never shows the banner when one works', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'pool-held-')); t.after(() => rmSync(root, { recursive: true, force: true }))
+  let pool, sends = 0
+  const q = new DurableRunQueue({ statePath: join(root, 'q.db'), pollIntervalMs: 0, claudePoolCheck: () => pool,
+    launch: async r => { sends++; return { upstreamRunId: r.publicRunId, payload: { status: 'running' } } },
+    lookup: async r => ({ payload: r.retrySourceId ? { status: 'completed', output: 'from the other subscription' } : revoked }) })
+  t.after(() => q.close())
+  const body = JSON.stringify({ session_id: 'held', input: 'saved reminder words' })
+  await q.admit({ runtime: 'direct', sessionId: 'held', idempotencyKey: 'first', requestHash: queueRequestHash('direct', body), body })
+  const row = () => q.latestProjections(['held'])[0]
+  for (let i = 0; i < 3; i++) { await q.tick(true); assert.equal(row().status, 'running'); assert.equal(row().runError, undefined) }
+  pool = { state: 'ready' }
+  for (let i = 0; i < 4; i++) { await q.tick(true); assert.equal(row().runError, undefined) }
+  assert.equal(sends, 2); assert.equal(row().status, 'completed')
+})
+
+test('when the one automatic send meets a waiting sign-in too, the thread says so instead of asking for a sign-in', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'pool-again-')); t.after(() => rmSync(root, { recursive: true, force: true }))
+  const sent = []
+  const q = new DurableRunQueue({ statePath: join(root, 'q.db'), pollIntervalMs: 0,
+    claudePoolCheck: r => r.retrySourceId ? { state: 'paused', why: 'connection' } : { state: 'ready' },
+    launch: async r => { sent.push(r); return { upstreamRunId: r.publicRunId, payload: { status: 'running' } } }, lookup: async () => ({ payload: noCredentials }) })
+  t.after(() => q.close())
+  const body = JSON.stringify({ session_id: 'again', input: 'saved reminder words', ...claudeRoute })
+  await q.admit({ runtime: 'direct', sessionId: 'again', idempotencyKey: 'first', requestHash: queueRequestHash('direct', body), body })
+  for (let i = 0; i < 6; i++) await q.tick(true)
+  const row = q.latestProjections(['again'])[0]
+  assert.equal(sent.length, 2); assert.equal(row.reconnect, undefined); assert.equal(row.runError.code, 'network'); assert.match(row.safeError, /tap Retry in a few minutes/)
+})

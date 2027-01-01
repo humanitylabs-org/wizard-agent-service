@@ -27,6 +27,15 @@
       "rule": "The chat onboarding's Meet chat is the main agent's: wizard-setup and the Welcome's Say hello make it there (a private brain gets a first run instead), so only main's Chats list keeps it before it holds a message (wizard-ux#3165). A routed agent's list stays its own listing."
     },
     {
+      "id": "main-claude-sign-ins-only",
+      "kinds": [
+        "host-profile",
+        "container",
+        "restricted"
+      ],
+      "rule": "The Claude app's evidence (claude-connection#45) is the main Hermes' own sign-ins; a routed agent may hold others, so its failed send is never judged or resent on them and keeps its ordinary sign-in diagnosis."
+    },
+    {
       "id": "usb-phone-main-only",
       "kinds": [
         "host-profile",
@@ -671,6 +680,31 @@
         "qa/agent-parity/server-checks.mjs"
       ],
       "policy_exemptions": []
+    },
+    {
+      "id": "claude-pool-fallback",
+      "description": "A main-agent send that fails because the first Claude sign-in is signed out is judged on the agent's own sign-ins (claude-connection#45): one that works gets the saved message once; one that only waits is named as a limit or a connection problem; only when none is usable does the thread ask for a sign-in.",
+      "layer": "server",
+      "fixture": "claude-pool-fallback",
+      "how_to_test": "Fail a real HTTP admission on the anthropic route with the Hermes no_credentials shape per kind; on main report a waiting sign-in and require no reconnect and the limit words, then a ready one and require exactly one same-route resend; on routed kinds require no resend and the unchanged provider_auth.",
+      "source_refs": [
+        "server/claude-cooldown-bridge.mjs",
+        "server/run-queue.mjs",
+        "server/service.mjs",
+        "hermes-plugin/wizard-os/dashboard/provider_accounts.py",
+        "hermes-plugin/wizard-os/dashboard/claude_cooldown_recovery.py"
+      ],
+      "reference_tests": [
+        "tests/diagnosed-signin.node.mjs",
+        "tests/claude-cooldown-bridge.node.mjs",
+        "tests/test_provider_account_status.py",
+        "qa/agent-parity/server-checks.mjs"
+      ],
+      "policy_exemptions": [
+        {"kind": "host-profile", "policy": "main-claude-sign-ins-only", "assertion": "claude-pool-fallback"},
+        {"kind": "container", "policy": "main-claude-sign-ins-only", "assertion": "claude-pool-fallback"},
+        {"kind": "restricted", "policy": "main-claude-sign-ins-only", "assertion": "claude-pool-fallback"}
+      ]
     },
     {
       "id": "provider-no-credentials-copy",

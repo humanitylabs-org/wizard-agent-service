@@ -31,7 +31,7 @@ import os
 os.environ['WIZARD_CLAUDE_COOLDOWN_RECOVERY'] = '0'   # no background pass against a real pool in tests
 import plugin_api as api
 # Issue 505 cases live in their own file; CI runs only this one.
-from test_claude_cooldown_recovery import RecoveryTests, StockHermesRehearsal  # noqa: F401,E402
+from test_claude_cooldown_recovery import GrantStateTests, RecoveryTests, StockHermesRehearsal  # noqa: F401,E402
 # Issue 545 (private first relay) cases live in their own file too.
 from test_private_first_api import GatewayCredentialTests, PrivateFirstRelayTests  # noqa: F401,E402
 # wizard-app-store#104 (POST /infer/claude) cases live in their own file too.
