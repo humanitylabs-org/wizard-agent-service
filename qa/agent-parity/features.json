@@ -4508,6 +4508,23 @@
       "policy_exemptions": []
     },
     {
+      "id": "chat-secret-request",
+      "description": "An agent asks the owner for an API key or password with a secure card in WizardOS chat (secret-drop issue 3, owner switch wizard/chat-secret-requests, off by default). The gateway tool wizard_secret_request makes a Secret Drop request under the calling agent's own name; the one-time submit capability stays in the Service and the pickup secret reaches the agent only encrypted to its own key. The shell draws the card from GET /wizard/v1/secret-requests/<id> and posts ciphertext once. Any agent that may use the Secret Drop app has the tool.",
+      "layer": "runtime",
+      "how_to_test": "Through each kind's own gateway credential and transport: no tool and no request at Secret Drop while the switch is off; while it is on, the card names the agent that asked, the tool's answer holds no readable private part, the owner's ciphertext is accepted once. tests/secret-requests.test.ts covers expiry, replacement, collection, a stopped app, a restart and what is kept on disk. wizard-ux/tests/secret-request-card.test.mjs covers the card on main and routed threads. Synthetic fixture evidence, dummy values only.",
+      "source_refs": [
+        "server/secret-requests.mjs",
+        "server/hpke-seal.mjs",
+        "server/service.mjs"
+      ],
+      "reference_tests": [
+        "qa/agent-parity/server-checks.mjs",
+        "tests/secret-requests.test.ts"
+      ],
+      "fixture": "chat-secret-request",
+      "policy_exemptions": []
+    },
+    {
       "id": "box-status",
       "description": "What this box runs, read-only, for every agent (issue 1063, owner switch wizard/box-status, off by default, reason personal-data): box_status (installed release, channel, latest, update state, uptime, load, memory, disk), box_apps (version, health, restart count) and box_logs (the end of an app or update log from a fixed list, secrets removed on the host), served by the host's agent-runtime helper. An agent reads only the logs of apps it may use; the logs of the apps that carry chats are the main agent's, an agent's own container log is nobody's, and private apps and other agents are counted, not named.",
       "layer": "runtime",

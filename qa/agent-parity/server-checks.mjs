@@ -1,3 +1,5 @@
+import { fakeSecretDrop, hpkeOpen, keyPair } from './fake-secret-drop.mjs'
+import { hpkeSeal } from '../../server/hpke-seal.mjs'
 import { AgentInboxStore } from '../../server/agent-inbox.mjs'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
@@ -4934,6 +4936,39 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     const before = s.boxCalls.filter(c => c.payload.log).length
     for (const args of [{ log: 'parity-vault' }, { log: '../../etc/passwd' }, { log: 'wizardos-update', command: 'id' }]) assert.equal((await call('box_logs', args)).isError, true)
     assert.equal(s.boxCalls.filter(c => c.payload.log).length, before, 'a refused log never reaches the helper')
+  },
+  'chat-secret-request': async s => {
+    // secret-drop issue 3: every kind asks through its own gateway credential and transport; the card names that agent,
+    // the agent gets no private part it could read, and the owner's ciphertext opens with the agent's key only.
+    const relay = await fakeSecretDrop(), agent = keyPair()
+    try {
+      const look = on => { const dir = join(s.root, 'Pages', 'wizard-look'); mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'look.json'), JSON.stringify({ version: 1, skin: null, tweaks: { 'wizard/chat-secret-requests': { on, at: Date.now() } } })) }
+      const rpc = async (method, params) => { const r = await s.agentMcp(method, params); assert.equal(r.status, 200, 'own gateway credential and transport'); return (await r.json()).result }
+      const listed = async () => (await rpc('tools/list', {})).tools.some(t => t.name === 'wizard_secret_request')
+      const ask = () => rpc('tools/call', { name: 'wizard_secret_request', arguments: { key: 'DUMMY_API_KEY', label: 'Dummy key', public_key: agent.publicRaw.toString('base64url') } })
+      const card = (id, init = {}) => fetch(`${s.origin()}/wizard/v1/secret-requests/${id}`, { ...init, headers: { ...s.ownerHeaders, 'content-type': 'application/json' } })
+      writeFileSync(join(s.root, 'apps.json'), JSON.stringify({ schema: 1, apps: [{ id: 'parity-qa', name: 'Synthetic Parity App', view: '/parity/', agent_binding: true }, relay.app] }))
+      look(false)
+      assert.equal(await listed(), false); assert.equal((await ask()).isError, true); assert.equal(relay.requests.size, 0, 'off: nothing reaches Secret Drop')
+      look(true)
+      if (s.kind !== 'main') {
+        assert.equal(await listed(), false, 'an agent without Secret Drop in Connections has no tool'); assert.equal((await ask()).isError, true); assert.equal(relay.requests.size, 0)
+        const file = join(s.root, 'os', 'agents', s.id, 'agent.json'), saved = JSON.parse(readFileSync(file, 'utf8'))
+        saved.permissions.agent_apps = [...(saved.permissions.agent_apps || []), 'secret-drop']; writeFileSync(file, JSON.stringify(saved))
+      }
+      assert.equal(await listed(), true)
+      const answer = (await ask()).content[0].text, made = JSON.parse(answer)
+      for (const secret of relay.secrets) assert.ok(!answer.includes(secret), 'no private part in the agent\'s context')
+      assert.equal(hpkeOpen(agent, `wizard-secret-drop/v1/pickup|${made.request_id}`, / --sealed=(\S+)/u.exec(made.accept_command)[1]), relay.secrets[1])
+      const shown = await (await card(made.request_id)).json()
+      assert.equal(shown.status, 'pending'); assert.equal(shown.requester, relay.requests.get(made.request_id).requester)
+      const label = s.kind === 'main' ? '' : JSON.parse(readFileSync(join(s.root, 'os', 'agents', s.id, 'agent.json'), 'utf8')).label
+      if (label) assert.equal(shown.requester, label, 'the card names the agent that asked')
+      const blob = hpkeSeal(agent.publicRaw, shown.info, 'dummy-value')
+      const body = JSON.stringify({ version: 1, suite: shown.suite, enc: blob.subarray(0, 32).toString('base64url'), ct: blob.subarray(32).toString('base64url') })
+      assert.equal((await (await card(made.request_id, { method: 'POST', body })).json()).status, 'submitted')
+      assert.equal((await card(made.request_id, { method: 'POST', body })).status, 409, 'once')
+    } finally { await relay.close() }
   },
   'capability-registry': async s => {
     // Issue 463: agents find what the box already does (built-ins, host voice service, app jobs) before installing
