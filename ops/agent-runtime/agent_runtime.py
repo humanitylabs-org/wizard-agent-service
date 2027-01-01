@@ -2279,6 +2279,88 @@ def fetch(driver, agent: dict, payload: dict) -> dict:
     return json.loads(result.stdout.strip().splitlines()[-1])
 
 
+# Issue 1089: a level agent's home is another account's, so the Agent Service reads the pages its owner or a grant opens
+# (memory, skills, notes) through here, as the agent. Names come back as they are; the Service applies its own path
+# rules to them (server/agent-bridge.mjs safeStateParts) before it asks and before it answers.
+STATE_SCRIPT = r'''
+import json, os, stat, sys
+CAP, FILES, TOTAL = 64 * 1024, 200, 4 * 1024 * 1024
+p = json.load(sys.stdin)
+home = os.open("/opt/data", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+def opened(parts, flags):
+    fd = os.dup(home)
+    for n, part in enumerate(parts):
+        nxt = os.open(part, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | (flags if n == len(parts) - 1 else os.O_DIRECTORY), dir_fd=fd)
+        os.close(fd)
+        fd = nxt
+    return fd
+def text(parts):
+    with os.fdopen(opened(parts, 0), "rb") as f:
+        info = os.fstat(f.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise SystemExit("path_refused")
+        data = f.read(CAP + 1)
+    if len(data) > CAP:
+        raise SystemExit("too_large")
+    if b"\0" in data:
+        raise SystemExit("path_refused")
+    return data.decode("utf-8", "replace")
+parts = p["path"].split("/")
+if not p.get("list"):
+    try:
+        print(json.dumps({"text": text(parts)}))
+    except OSError as error:
+        raise SystemExit("missing" if isinstance(error, FileNotFoundError) else "path_refused")
+    raise SystemExit
+entries, texts, seen, total, cut = [], {}, 0, 0, False
+def walk(at, depth):
+    global seen, total, cut
+    if depth > 10 or seen >= FILES:
+        cut = True
+        return
+    try:
+        fd = opened(at, os.O_DIRECTORY)
+    except OSError:
+        return
+    with os.scandir(fd) as rows:
+        rows = sorted(((r.name, r.is_dir(follow_symlinks=False), r.is_file(follow_symlinks=False)) for _, r in zip(range(FILES + 1), rows)))
+    os.close(fd)
+    for name, folder, file in rows:
+        seen += 1
+        if seen > FILES:
+            cut = True
+            return
+        if folder:
+            walk(at + [name], depth + 1)
+        elif file:
+            entries.append("/".join(at + [name]))
+            if p.get("texts") and total < TOTAL and name.lower().endswith((".md", ".txt")):
+                try:
+                    texts[entries[-1]] = text(at + [name])
+                    total += len(texts[entries[-1]])
+                except (OSError, SystemExit):
+                    pass
+walk(parts, 0)
+print(json.dumps({"entries": entries, "truncated": cut, "texts": texts}))
+'''
+STATE_PATH = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.-]{0,199}(?:/[A-Za-z0-9][A-Za-z0-9 _.-]{0,199}){0,12}")
+
+
+def read_state(driver, agent: dict, payload: dict) -> dict:
+    path = payload.get("path")
+    if not isinstance(path, str) or len(path) > 300 or not STATE_PATH.fullmatch(path):
+        raise RuntimeFailure("invalid_path", 400)
+    if not isinstance(driver, LevelDriver):   # every other home is read where it is, or not at all
+        raise RuntimeFailure("state_unavailable", 409)
+    cid = container_for(driver.project(agent["id"]), service_names(agent)[0])
+    result = docker(["exec", "-i", "-u", "hermes", cid, "/opt/hermes/.venv/bin/python", "-c", STATE_SCRIPT],
+                    input_text=json.dumps({"path": path, "list": payload.get("list") is True, "texts": payload.get("texts") is True}), timeout=30, check=False)
+    if result.returncode:
+        reason = (result.stderr.strip().splitlines() or [""])[-1]
+        raise RuntimeFailure(reason if reason in ("missing", "too_large", "path_refused") else "state_unavailable", 404 if reason == "missing" else 409)
+    return json.loads(result.stdout.strip().splitlines()[-1])
+
+
 # ---------------------------------------------------------------- HTTP
 
 class ImportDriver:
@@ -2455,7 +2537,7 @@ def make_handler(token: str, agents: Agents, driver, main_container: str = "", r
             if self.path.startswith("/repair/"):   # issue 1089: one fixed repair command the owner approved
                 self._action("repair", repairs.handle, RuntimeFailure, self.path.removeprefix("/repair/"))
                 return
-            m = re.fullmatch(r"/agents/([a-z][a-z0-9-]{0,30})/(apply|start|stop|deliver|place|place-stream|fetch|inspect|census|incognito/start|incognito/stop|incognito/lease)", self.path)
+            m = re.fullmatch(r"/agents/([a-z][a-z0-9-]{0,30})/(apply|start|stop|deliver|place|place-stream|fetch|state|inspect|census|incognito/start|incognito/stop|incognito/lease)", self.path)
             if not m:
                 self._json(404, {"error": "not_found"})
                 return
@@ -2513,6 +2595,11 @@ def make_handler(token: str, agents: Agents, driver, main_container: str = "", r
                     if not isinstance(payload, dict):
                         raise RuntimeFailure("invalid_payload", 400)
                     self._json(200, fetch(chosen, agent, payload))
+                    return
+                if action == "state":
+                    if not isinstance(payload, dict):
+                        raise RuntimeFailure("invalid_payload", 400)
+                    self._json(200, read_state(chosen, agent, payload))
                     return
                 if action == "deliver":
                     self._json(200, deliver(chosen, agent, payload))

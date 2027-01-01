@@ -175,6 +175,40 @@ def token(**facts):
     return f"{part({})}.{part(facts)}.sig"
 
 
+class State(unittest.TestCase):
+    def read(self, home, **payload):
+        script = ar.STATE_SCRIPT.replace('"/opt/data"', repr(str(home)))
+        run = subprocess.run([sys.executable, "-c", script], input=json.dumps(payload), capture_output=True, text=True)
+        return json.loads(run.stdout) if run.returncode == 0 else run.stderr.strip()
+
+    def test_reads_pages_and_follows_no_link(self):
+        with tempfile.TemporaryDirectory() as d:
+            home, outside = Path(d) / "home", Path(d) / "outside"
+            (home / "wiki" / "deep").mkdir(parents=True)
+            outside.mkdir()
+            (outside / "other.md").write_text("not yours")
+            (home / "wiki" / "a.md").write_text("one")
+            (home / "wiki" / "deep" / "b.md").write_text("two")
+            (home / "wiki" / "big.md").write_text("x" * (64 * 1024 + 1))
+            (home / "wiki" / "link.md").symlink_to(outside / "other.md")
+            (home / "wiki" / "dir").symlink_to(outside)
+            os.link(outside / "other.md", home / "wiki" / "hard.md")
+            listed = self.read(home, path="wiki", list=True, texts=True)
+            self.assertEqual(sorted(listed["entries"]), ["wiki/a.md", "wiki/big.md", "wiki/deep/b.md", "wiki/hard.md"])
+            self.assertEqual(listed["texts"], {"wiki/a.md": "one", "wiki/deep/b.md": "two"})
+            self.assertEqual(self.read(home, path="wiki/a.md"), {"text": "one"})
+            self.assertEqual([self.read(home, path=f"wiki/{name}") for name in ("link.md", "dir/other.md", "hard.md", "big.md", "none.md")],
+                             ["path_refused", "path_refused", "path_refused", "too_large", "missing"])
+            self.assertEqual(self.read(home, path="none", list=True)["entries"], [])
+
+    def test_only_a_level_agent_and_only_plain_paths(self):
+        for path in ("../x", "/etc/passwd", "a/../b", ".env", "", None, "a//b"):
+            with self.assertRaisesRegex(ar.RuntimeFailure, "invalid_path"):
+                ar.read_state(object(), {"id": "phil"}, {"path": path})
+        with self.assertRaisesRegex(ar.RuntimeFailure, "state_unavailable"):
+            ar.read_state(object(), {"id": "phil"}, {"path": "wiki/a.md"})
+
+
 class SignIns(unittest.TestCase):
     def test_the_newest_usable_chatgpt_sign_in(self):
         good = token(exp=2000, **{"https://api.openai.com/auth": {"chatgpt_account_id": "acct"}})

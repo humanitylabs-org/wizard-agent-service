@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createWizardServer, listen } from '../server/service.mjs'
 import { createRepairs } from '../server/repairs.mjs'
+import { openStateStore } from '../server/agent-bridge.mjs'
 
 const servers: Server[] = []
 afterEach(async () => { for (const s of servers.splice(0)) await new Promise((r) => s.close(() => r(undefined))) })
@@ -197,5 +198,29 @@ describe('repairs (issue 1089)', () => {
     const id = idOf(await first.ask({ command: 'start-all' }))
     first.repairs.answer(id, true)
     expect(make({ path }).repairs.view(id)).toMatchObject({ status: 'failed' })
+  })
+})
+
+describe("a level agent's pages come through the runtime helper (issue 1089)", () => {
+  const pages: Record<string, string> = { 'wiki/a.md': 'one', 'wiki/api-keys.md': 'never', 'wiki/deep/b.md': 'two', 'skills/x/SKILL.md': 'skill' }
+  const asked: any[] = []
+  const registry = { stateHome: () => { throw new Error('not read here') }, stateReader: () => async (payload: any) => {
+    asked.push(payload)
+    if (payload.list) return { entries: Object.keys(pages).filter((p) => p.startsWith(`${payload.path}/`)), truncated: false, texts: payload.texts ? pages : {} }
+    if (!(payload.path in pages)) throw Object.assign(new Error('missing'), { code: payload.path.includes('big') ? 'too_large' : 'missing' })
+    return { text: pages[payload.path] }
+  } }
+
+  it('lists and reads with the same names, rules and errors as a home it can open', async () => {
+    const notes = await openStateStore(registry, 'x', { folder: 'wiki', all: true })
+    expect(notes.list('wiki')).toEqual({ entries: ['a.md', 'deep/b.md'], truncated: false })
+    expect(notes.text('wiki/deep/b.md')).toBe('two')
+    expect((await openStateStore(registry, 'x', { folder: 'skills' })).list('skills', true).entries).toEqual(['x'])
+    const store = await openStateStore(registry, 'x', { texts: ['wiki/none.md', 'wiki/big.md'] })
+    expect(() => store.text('wiki/none.md')).toThrow(expect.objectContaining({ code: 'ENOENT' }))
+    expect(() => store.text('wiki/big.md')).toThrow('agent.too_large')
+    asked.length = 0
+    await expect(openStateStore(registry, 'x', { texts: ['../state.db'] })).rejects.toThrow('agent.path_refused')
+    expect(asked).toEqual([])
   })
 })

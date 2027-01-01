@@ -102,7 +102,7 @@ import { createFollowThroughFinder, requireHttpContinuation, hermesRunHasAgent, 
 import { createMediaFiles } from './media-files.mjs'
 import { PAGES_FOLDER, PagesError, createPages, servePage } from './pages.mjs'
 import { serveOldReport } from './reports-redirect.mjs'
-import { ThreadAppSnapshots, appsDelta, createAgentBridge, createGatewayGrants, GATEWAY_MAIN_AGENT, gatewayToken, renderDelta, renderKernel, SHARED_AGENT_TOOLS } from './agent-bridge.mjs'
+import { ThreadAppSnapshots, appsDelta, createAgentBridge, createGatewayGrants, GATEWAY_MAIN_AGENT, gatewayToken, renderDelta, renderKernel, SHARED_AGENT_TOOLS, openStateStore } from './agent-bridge.mjs'
 import { LockedRunBridge } from './locked-run-bridge.mjs'
 import { RunEventLog } from './run-event-log.mjs'
 import { MessagingReplies, FILES_ERROR, isMessagingRunId, readMessagingSession } from './messaging-replies.mjs'
@@ -8547,7 +8547,8 @@ function buildWizardServer(options, lifetime) {
     const stores = ownStores(agents, agent, { mainId: MAIN_AGENT_ID, notebooks: () => (agents ? noteSources(agents) : []) })
     if (!stores) return { notes: [], threads: [] }
     await new Promise((resolve) => setImmediate(resolve))
-    const notes = noteSnippets(stores.home, stores.folder, key)
+    const notebook = stores.home && agents.stateReader(stores.agent) ? await openStateStore(agents, stores.agent, { folder: stores.folder, all: true }).catch(() => null) : stores.home
+    const notes = noteSnippets(notebook, stores.folder, key)
     const exclude = [session, String(session || '').split(':').slice(1).join(':'), String(session || '').split('/').pop()]
     return { agent: stores.agent, notes, threads: threadSnippets(stores.db, key, { exclude, skip }) }
   }

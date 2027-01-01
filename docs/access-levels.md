@@ -21,6 +21,11 @@ Level agents run through `LevelDriver` (`ops/agent-runtime/agent_access.py`): on
 `wizard-agent-<id>`. The Service reaches it over `agents/<id>/gateway/ingress.sock`, through the restricted runtime's edge.
 The Service can't write into the agent's home, so its files go to `managed/` and are copied in before every start.
 
+Its home is another account's, so the Service reads the pages a grant or the owner opens (memory, skills, notes) through
+the helper's `state` action, which reads them inside the container as the agent (`openStateStore`, agent-bridge.mjs).
+Files for and from a chat use `place` and `fetch` as before. Two things need a home the Service can open and say so or
+stay empty: sharing a file straight to such an agent, and its own past chats in Look up.
+
 A sign-in is handed over as a copy of the current access token, never the refresh token, and leaves with the model:
 Claude's is mounted read-only; ChatGPT's stays in a relay container beside the agent, which adds it to each request;
 Tinfoil uses its own key and attestation proxy as before.

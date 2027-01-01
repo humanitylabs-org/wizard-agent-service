@@ -1731,6 +1731,8 @@ export function createAgentRegistry(options = {}) {
       }
       return current ?? null
     },
+    /** Reads a level agent's pages through the runtime helper: its home is another account's (issue 1089). Null: read stateHome. */
+    stateReader: id => (read(id)?.runtime?.isolation === 'level' ? async payload => runtime.state(id, payload) : null),
     stateHome: id => {
       const agent = read(id)
       if (!agent) return ''
@@ -1869,5 +1871,6 @@ export function createRuntimeClient({ url, token, fetchImpl = fetch, timeoutMs =
     deliver: (id, payload) => call('POST', `/agents/${encodeURIComponent(id)}/deliver`, payload),
     place: (id, payload) => call('POST', `/agents/${encodeURIComponent(id)}/place`, payload),
     fetch: (id, payload) => call('POST', `/agents/${encodeURIComponent(id)}/fetch`, payload),
+    state: (id, payload) => call('POST', `/agents/${encodeURIComponent(id)}/state`, payload),
   }
 }

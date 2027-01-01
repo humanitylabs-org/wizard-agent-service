@@ -1,7 +1,7 @@
 // Owner-session-only, read-only view of every registered agent's notebook (`notes_dir`, else `wiki`).
 //
 // The Notes app shows these as extra sources beside the owner's own vault. It reuses the exact path gates of the
-// wizard_agents__notes_list / notes_read tools (stateList/stateText in agent-bridge.mjs): no traversal, dotfiles,
+// wizard_agents__notes_list / notes_read tools (openStateStore in agent-bridge.mjs): no traversal, dotfiles,
 // secret-looking names, symlinks, hardlinks or oversized files. What differs is who reads:
 //   GET /wizard/v1/agent-notes                        → {sources:[{id,label,privacy,appearance}]}
 //   GET /wizard/v1/agent-notes/<agent>                → {source, entries:[path], truncated}
@@ -13,7 +13,7 @@
 // while its home is the host Hermes profile; an eventual registered container appears like any other agent.
 import { principalOf } from './principals.mjs'
 import { MAIN_AGENT_ID } from './agents.mjs'
-import { stateList, stateText } from './agent-bridge.mjs'
+import { openStateStore } from './agent-bridge.mjs'
 
 const ROUTE = /^\/wizard\/v1\/agent-notes(?:\/([a-z][a-z0-9-]{0,30})(?:\/(read|search))?)?$/u
 const SEARCH_RESULTS = 50
@@ -61,24 +61,25 @@ export async function handleAgentNotesApi(ctx, url, request, response) {
   const agent = sources.find((item) => item.id === id)
   // Missing ids answer 404; missing notebook folders answer an empty list through stateList.
   if (!agent) { sendJson(response, 404, { error: 'agent_not_found', check: 'agent.id' }); return true }
-  const home = registry.stateHome(agent.id)
+  const open = (wanted) => openStateStore(registry, agent.id, wanted)
   const folder = notebookDir(agent)
   const source = { id: agent.id, label: agent.label }
   try {
     if (!action) {
-      sendJson(response, 200, { source, ...stateList(home, folder) }, noStore)
+      sendJson(response, 200, { source, ...(await open({ folder })).list(folder) }, noStore)
     } else if (action === 'read') {
       const path = url.searchParams.get('path') ?? ''
       if (!/\.(?:md|txt)$/iu.test(path)) throw new Error('agent.path_refused')
-      sendJson(response, 200, { source, path, text: stateText(home, `${folder}/${path}`) }, noStore)
+      sendJson(response, 200, { source, path, text: (await open({ texts: [`${folder}/${path}`] })).text(`${folder}/${path}`) }, noStore)
     } else {
       const query = (url.searchParams.get('q') ?? '').trim().toLowerCase().slice(0, 200)
-      const { entries, truncated } = stateList(home, folder)
+      const store = await open({ folder, all: true })
+      const { entries, truncated } = store.list(folder)
       const notes = []
       for (const path of entries) {
         if (notes.length >= SEARCH_RESULTS) break
         let text = ''
-        try { text = stateText(home, `${folder}/${path}`) } catch { continue }
+        try { text = store.text(`${folder}/${path}`) } catch { continue }
         const title = titleOf(path)
         if (query && !title.toLowerCase().includes(query) && !text.toLowerCase().includes(query)) continue
         notes.push({ path, title, snippet: snippet(text, query) })
