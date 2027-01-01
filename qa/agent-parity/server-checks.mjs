@@ -4839,6 +4839,33 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
       assert.deepEqual(s.phoneCalls, [], 'a routed agent never reaches the helper')
     }
   },
+  'box-status': async s => {
+    // Issue 1063: every kind reads the box through its own gateway credential and transport, only while the owner's
+    // switch is on; no private app, other agent or core log is shown to an agent that may not use it.
+    const look = on => { const dir = join(s.root, 'Pages', 'wizard-look'); mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'look.json'), JSON.stringify({ version: 1, skin: null, tweaks: { 'wizard/box-status': { on, at: Date.now() } } })) }
+    const rpc = async (method, params) => { const r = await s.agentMcp(method, params); assert.equal(r.status, 200, 'own gateway credential and transport'); return (await r.json()).result }
+    const names = async () => (await rpc('tools/list', {})).tools.map(t => t.name).filter(n => n.startsWith('box_'))
+    const call = (name, args = {}) => rpc('tools/call', { name, arguments: args })
+    const read = async (name, args) => JSON.parse((await call(name, args)).content[0].text)
+    const entry = (id, more = {}) => ({ id, name: id, status: 'running', provides: [], mcp: { url: 'http://127.0.0.1:9/mcp' }, ...more })
+    writeFileSync(join(s.root, 'apps.json'), JSON.stringify({ schema: 1, apps: [{ id: 'parity-qa', name: 'Synthetic Parity App', view: '/parity/', agent_binding: true }, entry('parity-notes'), entry('parity-vault', { privacy: 'private' })] }))
+    look(false)
+    assert.deepEqual(await names(), []); assert.equal((await call('box_status')).isError, true)
+    assert.deepEqual(s.boxCalls, [], 'off: nothing reaches the helper')
+    look(true)
+    assert.deepEqual(await names(), ['box_status', 'box_apps', 'box_logs'])
+    assert.equal((await read('box_status')).wizardos.installed, '0.1.900')
+    const apps = await read('box_apps')
+    assert.deepEqual(apps.apps.map(a => a.id), s.kind === 'main' ? ['parity-notes', 'agent-other'] : ['parity-notes'])
+    assert.equal(apps.not_shown, s.kind === 'main' ? 1 : 2); assert.equal(apps.apps[0].restart_count, 2)
+    const { logs } = await read('box_logs')
+    assert.ok(logs.includes('wizardos-update') && !logs.includes('parity-vault'), logs.join(', '))
+    assert.equal(logs.includes('app-manager'), s.kind === 'main', 'the App Manager log is the main agent\'s only')
+    assert.deepEqual((await read('box_logs', { log: 'wizardos-update', lines: 1 })).lines, ['synthetic line'])
+    const before = s.boxCalls.filter(c => c.payload.log).length
+    for (const args of [{ log: 'parity-vault' }, { log: '../../etc/passwd' }, { log: 'wizardos-update', command: 'id' }]) assert.equal((await call('box_logs', args)).isError, true)
+    assert.equal(s.boxCalls.filter(c => c.payload.log).length, before, 'a refused log never reaches the helper')
+  },
   'capability-registry': async s => {
     // Issue 463: agents find what the box already does (built-ins, host voice service, app jobs) before installing
     // their own. On for everyone (the wizard/capability-registry switch was removed), whatever the Look file holds.

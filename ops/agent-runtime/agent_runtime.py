@@ -56,6 +56,7 @@ import socket
 import socketserver
 from pathlib import Path
 import hermes_lock
+from box_status import BoxError, BoxStatus
 from incognito_runtime import IncognitoManager
 from usb_phone import PhoneError, UsbPhone
 
@@ -2263,6 +2264,11 @@ def make_handler(token: str, agents: Agents, driver, main_container: str = "", r
     # lightweight handler fixtures must not gain a Docker dependency or background reaper.
     manager_lock = threading.Lock()
     phone = UsbPhone()
+    try:
+        wam = driver.cli.Config()
+        box = BoxStatus(docker_cmd, home=wam.home, disk=wam.runtipi_root, port=wam.port)
+    except (Exception, SystemExit):  # noqa: BLE001  (no App Manager, or its settings can't be read: the usual places)
+        box = BoxStatus(docker_cmd)
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "wizard-agent-runtime"
@@ -2332,20 +2338,20 @@ def make_handler(token: str, agents: Agents, driver, main_container: str = "", r
                 sys.stderr.write(f"[agent-runtime] prepare {provider} failed: {type(error).__name__} at {failure_where(error)}\n")
                 self._json(502, {"error": "prepare_failed"})
 
-        def _usb_phone(self, action: str) -> None:
-            """POST /usb-phone/<action> (wizard-os#1916): the Android phone on the box's USB port, see usb_phone.py."""
+        def _action(self, name: str, handle, refused, action: str) -> None:
+            """A small JSON action of `handle(action, payload)`; `refused` is the exception with its symbolic code."""
             try:
                 length = int(self.headers.get("Content-Length") or 0)
                 payload = json.loads(self.rfile.read(length) or b"{}") if 0 <= length <= 16384 else None
             except ValueError:
                 payload = None
             try:
-                self._json(200, phone.handle(action, payload))
-            except PhoneError as error:
+                self._json(200, handle(action, payload))
+            except refused as error:
                 self._json(error.status, {"error": error.code})
             except Exception as error:  # noqa: BLE001
-                sys.stderr.write(f"[agent-runtime] usb-phone {action} failed: {type(error).__name__} at {failure_where(error)}\n")
-                self._json(502, {"error": "phone_failed"})
+                sys.stderr.write(f"[agent-runtime] {name} {action} failed: {type(error).__name__} at {failure_where(error)}\n")
+                self._json(502, {"error": f"{name}_failed"})
 
         def do_GET(self):  # noqa: N802
             if self.path == "/healthz":
@@ -2361,8 +2367,11 @@ def make_handler(token: str, agents: Agents, driver, main_container: str = "", r
             if self.path == "/prepare":
                 self._prepare()
                 return
-            if self.path.startswith("/usb-phone/"):
-                self._usb_phone(self.path.removeprefix("/usb-phone/"))
+            if self.path.startswith("/usb-phone/"):   # wizard-os#1916: the phone on the box's USB port, usb_phone.py
+                self._action("phone", phone.handle, PhoneError, self.path.removeprefix("/usb-phone/"))
+                return
+            if self.path.startswith("/box/"):   # issue 1063: what this box runs, read-only, box_status.py
+                self._action("box", box.handle, BoxError, self.path.removeprefix("/box/"))
                 return
             m = re.fullmatch(r"/agents/([a-z][a-z0-9-]{0,30})/(apply|start|stop|deliver|place|place-stream|fetch|inspect|census|incognito/start|incognito/stop|incognito/lease)", self.path)
             if not m:

@@ -142,6 +142,13 @@ const featureScenes = {
       agentRuntimeUrl: 'http://127.0.0.1:7795', // a helper installed by hand
       agentRuntime: { usbPhone: async (action, payload) => { phoneCalls.push({ action, payload }); if (phoneHelper.old) throw Object.assign(new Error('not_found'), { code: 'not_found' }); return { phones: [] } } } })).then(s => Object.assign(s, { phoneCalls, phoneHelper }))
   },
+  'box-status': kind => {
+    const boxCalls = []
+    const logs = [{ name: 'wizardos-update', kind: 'update' }, { name: 'app-manager', kind: 'core' }, { name: 'parity-notes', kind: 'app' }, { name: 'parity-vault', kind: 'app' }]
+    const apps = [{ id: 'parity-notes', version: '1.0.0', health: 'healthy', restart_count: 2, private: false }, { id: 'parity-vault', version: '1.0.0', health: 'running', restart_count: 0, private: true }, { id: 'agent-other', version: '1.0.0', health: 'running', restart_count: 0, private: false }]
+    return scene(kind, ({ root }) => ({ pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false, agentBridge: true, bridgeWriteSkills: false, mcpToken: 'parity-main-gateway', agentGatewayUrl: 'http://gateway/wizard/mcp',
+      agentRuntime: { box: async (action, payload) => { boxCalls.push({ action, payload }); return action === 'apps' ? { apps } : action === 'status' ? { wizardos: { installed: '0.1.900' } } : payload.log ? { log: payload.log, lines: ['synthetic line'], left_out: 0 } : { logs } } } })).then(s => Object.assign(s, { boxCalls }))
+  },
   'chats-channels-switch': kind => scene(kind, ({ root }) => ({ pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false, channelAutoEmojiTtlMs: 0, canonicalSessionListing: true, canonicalSessionCacheMs: 0, fixtureSearchIndex: true, agentBridge: true, bridgeWriteSkills: false, mcpToken: 'parity-main-gateway', agentGatewayUrl: 'http://gateway/wizard/mcp' })),
   'chats-agent-filing': kind => scene(kind, ({ root }) => ({ channelStore: true, channelDaily: false, channelFirstPosts: true, routedOwnerTurns: true, canonicalSessionListing: true, canonicalSessionCacheMs: 0, fixtureSearchIndex: true, schedulerStatePath: join(root, 'schedules.sqlite3'), schedulerTimezone: 'UTC', schedulerEnabled: false })),
   'chats-first-posts': kind => scene(kind, { channelFirstPosts: true, routedOwnerTurns: true, canonicalSessionListing: true, canonicalSessionCacheMs: 0, fixtureSearchIndex: true }),

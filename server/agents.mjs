@@ -1822,6 +1822,8 @@ export function createRuntimeClient({ url, token, fetchImpl = fetch, timeoutMs =
     prepare: (payload) => call('POST', '/prepare', payload),
     // wizard-os issue 1916: the Android phone on the box's USB port (ops/agent-runtime/usb_phone.py).
     usbPhone: (action, payload) => call('POST', `/usb-phone/${encodeURIComponent(action)}`, payload),
+    // Issue 1063: what this box runs, read-only (ops/agent-runtime/box_status.py).
+    box: (action, payload) => call('POST', `/box/${encodeURIComponent(action)}`, payload),
     start: (id) => call('POST', `/agents/${encodeURIComponent(id)}/start`),
     stop: (id) => call('POST', `/agents/${encodeURIComponent(id)}/stop`),
     inspect: (id) => call('POST', `/agents/${encodeURIComponent(id)}/inspect`),
