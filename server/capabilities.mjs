@@ -78,6 +78,11 @@ export const BUILTIN_JOBS = [
     example: {}, limits: 'The Android phone plugged into the box. Also usb_phone_screen, usb_phone_input, usb_phone_open and usb_phone_job.',
   },
   {
+    job: 'box status', tool: 'box_status', provider: { kind: 'agent-service', id: 'wizard-agent-service', name: 'Box status' },
+    words: ['box status', 'wizardos version', 'update installed', 'app health', 'app logs', 'restart count', 'uptime', 'memory'], equivalents: [],
+    example: {}, limits: 'Read-only. Also box_apps (each app\'s version, health and restarts) and box_logs (the end of an app or update log).',
+  },
+  {
     job: 'tips', tool: 'wizard_tips', provider: { kind: 'agent-service', id: 'wizard-agent-service', name: 'Wizard tips' },
     words: ['tips', 'feature tips', 'what can wizard do'], equivalents: [],
     example: { action: 'status' }, limits: 'Only start when the owner says yes.',
