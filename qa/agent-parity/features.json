@@ -4405,6 +4405,23 @@
       "policy_exemptions": []
     },
     {
+      "id": "task-replies",
+      "description": "Reply to one linked task inside its chat (humanitylabs-org/wizard-ux#3378, switch wizard/task-replies, off by default): the tasks a reply worked on are named above it with their own status, one opens beside or in front of the chat, and the one message box goes to the chat or to that task, each with its own draft and files. The same for every agent kind: the links are asked for with the chat's own agent, and a reply to a task is a turn of its own, never a steer of the running one.",
+      "layer": "ux",
+      "how_to_test": "Run the real wizard-ux web/core/chats-tasklinks.js in vm (tests/task-replies.test.mjs): main, host-profile, container and restricted threads ask for their own links and target the same task; a gone task shows nothing and takes nothing. Browser: node tests/qa-task-replies.cjs (phone, desktop, narrow split; main agent). Synthetic fixtures only; no browser or live evidence is claimed for routed threads.",
+      "source_refs": [
+        "wizard-ux/web/core/chats-tasklinks.js",
+        "wizard-ux/web/core/chats-send.js",
+        "wizard-ux/web/outbox.js"
+      ],
+      "reference_tests": [
+        "wizard-ux/tests/task-replies.test.mjs",
+        "wizard-ux/tests/qa-task-replies.cjs"
+      ],
+      "fixture": null,
+      "policy_exemptions": []
+    },
+    {
       "id": "working-clock",
       "description": "A counting clock on a running chat's live work row (wizard-os issue 1614; on for everyone since 15 Dec 2026, the switch wizard/working-clock was removed): the row under the owner's message counts every second (Working… 1m 05s), says Writing… with the streamed answer's character count while text arrives, and turns amber with No new output for 3m 05s · may be stuck only after three minutes with no new stream event, step or transcript change; new output clears it. Stop, a helper, another chat's wait and an open question keep their own words.",
       "layer": "ux",
