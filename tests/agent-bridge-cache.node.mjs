@@ -23,7 +23,7 @@ function fixture(t, { apps = [app('hello')], appsFor = () => null, recheckMs, wa
   t.mock.method(Date, 'now', () => now)
   const failures = new Set(), empty = new Set(), malformed = new Set(), paginated = new Set(), invalidNames = new Set(), calls = []
   let beforeList = null
-  const bridge = createAgentBridge({ appsJsonPath: path, osHome: root, token: 'synthetic-main', writeSkills: false, watchIntervalMs, toolFile: join(root, 'disk-space.json'),
+  const bridge = createAgentBridge({ appsJsonPath: path, osHome: root, token: 'synthetic-main', writeSkills: false, watchIntervalMs, toolFile: [join(root, 'disk-space.json'), join(root, 'external-drive.json')],
     agentForToken: token => token === 'synthetic-secondary' ? 'secondary' : '', appsFor, ...(recheckMs ? { recheckMs } : {}),
     fetchImpl: async (url, options) => {
       const message = JSON.parse(options.body), id = new URL(url).hostname.split('.')[0]
@@ -210,4 +210,7 @@ test('a built-in tool served only while its file is there: sessions hear of it c
   writeFileSync(file + '.next', '{"a":1}'); renameSync(file + '.next', file); await settle()
   assert.equal(s.changed(), 1, 'a new reading is no news')
   rmSync(file); assert.ok(await waitFor(() => s.changed() === 2), 'told when it goes')
+  const second = join(f.root, 'external-drive.json')
+  writeFileSync(second, '{}'); assert.ok(await waitFor(() => s.changed() === 3), 'every such file counts')
+  rmSync(second); assert.ok(await waitFor(() => s.changed() === 4))
 })

@@ -31,7 +31,7 @@ it('is there only for the main agent, and only with a fresh reading', () => {
 
 it('says what this box can do before anything is offered', () => {
   write(doc())
-  expect(said()).toMatchObject({ can_set_up_drives: true, drives: [{ id: DRIVE, size_gb: 1000, can_erase: true, can_add_photos_without_erasing: false }], photos: { in_library: 1200, gb: 9 } })
+  expect(said()).toMatchObject({ can_set_up_drives: true, drives: [{ id: DRIVE, size_gb: 1000, can_erase: true, set_up_by_this_wizard: false }], photos: { in_library: 1200, gb: 9 } })
   write(doc({ able: false, why: 'No password-free account.', drives: [] }))
   expect(said()).toEqual({ can_set_up_drives: false, why: 'No password-free account.', next: expect.stringContaining('do not offer') })
   expect(call({ drive: DRIVE, action: 'erase' })).toMatchObject({ isError: true })
@@ -49,6 +49,8 @@ it('offers no drive that is gone, refused, unfit or in use', () => {
   write(doc())
   expect(call({ drive: 'other', action: 'erase' }).isError).toBe(true)
   expect(call({ drive: DRIVE, action: 'copy' }).content[0].text).toContain('erased first')
+  write(doc({ drives: [{ ...drive, can_erase: false }] }))
+  expect(call({ drive: DRIVE, action: 'erase' }).isError).toBe(true)
   write(doc({ drives: [{ ...drive, can_erase: false, refused: 'system', why: 'WizardOS runs from this drive.' }] }))
   expect(call({ drive: DRIVE, action: 'erase' })).toMatchObject({ isError: true, content: [{ text: 'WizardOS runs from this drive.' }] })
   for (const phase of ['erasing', 'copying', 'checking', 'waiting']) {
@@ -57,6 +59,15 @@ it('offers no drive that is gone, refused, unfit or in use', () => {
   }
   write(doc({ job: { phase: 'done' } }))
   expect(call({ drive: DRIVE, action: 'erase' }).isError).toBeUndefined()
+})
+
+it('offers no copy when there is nothing to copy, and a drive without photos still', () => {
+  for (const [photos, why] of [[{ installed: false }, 'not installed'], [{ installed: true, readable: false, files: 0 }, 'could not be read'], [{ installed: true, readable: true, files: 0 }, 'library is empty']] as const) {
+    write(doc({ photos, drives: [{ ...drive, can_copy: true }] }))
+    expect(said().photos).toContain(why)
+    for (const action of ['erase', 'copy']) expect(call({ drive: DRIVE, action })).toMatchObject({ isError: true, content: [{ text: expect.stringContaining(why) }] })
+    expect(call({ drive: DRIVE, action: 'erase', photos: false }).isError).toBeUndefined()
+  }
 })
 
 it('takes no other arguments', () => {

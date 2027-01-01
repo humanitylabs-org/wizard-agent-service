@@ -18,7 +18,7 @@ const TOOL = {
     type: 'object', additionalProperties: false,
     properties: {
       drive: { type: 'string', maxLength: 32, description: 'The id of a drive from the answer without arguments.' },
-      action: { type: 'string', enum: ['erase', 'copy'], description: 'erase: everything on the drive goes, it becomes one empty drive for Mac, Windows and Wizard. copy: keep what is on it and add the photos.' },
+      action: { type: 'string', enum: ['erase', 'copy'], description: 'erase: everything on the drive goes, it becomes one empty drive for Mac, Windows and Wizard. copy: add the newest photos to a drive this Wizard set up before, without erasing it.' },
       photos: { type: 'boolean', description: 'With erase: copy the photos right after. On unless false.' },
     },
   },
@@ -44,16 +44,21 @@ const jobOf = (job) => ({
   started_at: job.started ? new Date(job.started * 1000).toISOString() : undefined,
 })
 
+/** Why there is nothing to copy, '' when there is. */
+function noPhotos({ photos }) {
+  if (!photos?.installed) return 'The Photos app is not installed. The owner gets it from the App Store, then turns on Photos › Phone backup.'
+  if (photos.readable === false) return 'The photo library could not be read.'
+  return photos.files ? '' : 'The library is empty. In the Wizard phone app the owner opens Photos and turns on Phone backup; the photos on the phone come here first.'
+}
+
 function state(doc) {
   if (!doc.able) return { can_set_up_drives: false, why: doc.why, next: 'Tell the owner why, and do not offer to set up a drive.' }
   const photos = doc.photos || {}
   return {
     can_set_up_drives: true,
     drives: doc.drives.map((d) => ({ id: d.id, name: d.name, serial_ends_in: d.serial_end || undefined, size_gb: gb(d.size), format: d.formats?.join(', ') || 'empty',
-      opens_on_a_mac_now: Boolean(d.opens_on_mac), can_erase: Boolean(d.can_erase), can_add_photos_without_erasing: Boolean(d.can_copy), ...(d.refused ? { refused: d.why } : {}) })),
-    photos: !photos.installed ? 'The Photos app is not installed. The owner gets it from the App Store, then turns on Photos › Phone backup.'
-      : photos.readable === false ? 'The photo library could not be read.'
-        : photos.files ? { in_library: photos.files, gb: gb(photos.bytes) } : 'The library is empty. In the Wizard phone app the owner opens Photos and turns on Phone backup; the photos on the phone come here first.',
+      opens_on_a_mac_now: Boolean(d.opens_on_mac), can_erase: Boolean(d.can_erase), set_up_by_this_wizard: Boolean(d.can_copy), ...(d.refused ? { refused: d.why } : {}) })),
+    photos: noPhotos(doc) || { in_library: photos.files, gb: gb(photos.bytes) },
     ...(doc.job ? { last_job: jobOf(doc.job) } : {}),
     next: doc.drives.length ? 'To offer a drive, call this again with drive and action.' : 'No USB drive is plugged into the Wizard. Ask the owner to plug it into the box itself.',
     never: 'Originals are never deleted, in Photos or on the phone. Freeing space is a separate step the owner takes himself, only after a copy that is done.',
@@ -64,8 +69,10 @@ function offer(doc, { drive, action, photos = true }, now) {
   if (!doc.able) return answer(`This Wizard can't set up drives: ${doc.why}`, true)
   const found = doc.drives.find((d) => d.id === drive)
   if (!found) return answer('No such drive is plugged in now. Call wizard_external_drive without arguments to see the drives.', true)
-  if (found.refused) return answer(found.why, true)
-  if (action === 'copy' && !found.can_copy) return answer('Photos can\'t be added to this drive as it is. It would have to be erased first: offer erase, and say that everything on it goes.', true)
+  if (found.refused || !found.can_erase) return answer(found.why || 'This drive can\'t be used.', true)
+  if (action === 'copy' && !found.can_copy) return answer('Photos are only added to a drive this Wizard set up. This one would have to be erased first: offer erase, and say that everything on it goes.', true)
+  const none = action === 'copy' || photos !== false ? noPhotos(doc) : ''
+  if (none) return answer(`There are no photos to copy now. ${none}${action === 'erase' ? ' To set up the drive without photos, call this again with photos: false.' : ''}`, true)
   if (['erasing', 'copying', 'checking', 'waiting'].includes(doc.job?.phase)) return answer('This Wizard is still working on a drive. Its card shows the progress.', true)
   const id = [action, action === 'copy' || photos !== false ? 'photos' : 'only', drive, Math.floor(now / 1000)].join('.')
   return answer(`Put this line in your reply, on its own line, exactly as it is:\n[WIZARD_ACTION_V1]{"app":"external-drive","id":"${id}"}[/WIZARD_ACTION_V1]\nIt shows a card. Nothing has started. Tell the owner to tap Review on it; the card then shows the progress.`)
@@ -78,7 +85,7 @@ export function externalDriveTool({ path, mayUse, now = Date.now }) {
     call(name, args = {}, agentId) {
       if (name !== TOOL.name || !mayUse(agentId)) return undefined
       const doc = path ? reading(path, now()) : null
-      if (!doc) return answer('External drives are off on this Wizard. The owner can turn them on in Settings › Try new features › Set up an external drive.', true)
+      if (!doc) return answer('There is no fresh reading of the drives. Either the owner has not turned on Settings › Try new features › Set up an external drive, or the App Manager is just restarting: if it is on, try again in a minute.', true)
       const { drive, action, photos } = args ?? {}
       if (Object.keys(args ?? {}).some((key) => !Object.hasOwn(TOOL.inputSchema.properties, key)) || (photos !== undefined && typeof photos !== 'boolean')) return answer('Those arguments don\'t fit. Use drive, action and photos.', true)
       if (drive === undefined && action === undefined) return answer(state(doc))
