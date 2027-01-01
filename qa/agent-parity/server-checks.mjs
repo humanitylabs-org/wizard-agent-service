@@ -2567,6 +2567,34 @@ export const serverChecks = {
       assert.deepEqual(await unpinned(), [])
     }
   },
+  // Wizard-ux issue 3383 (switch wizard/background-in-lists): Send to inbox from Sent puts this kind's own chat in the
+  // visible Inbox without touching it, and (main) a chat hidden before the switch lists again.
+  'background-in-lists': async s => {
+    const look = on => { const dir = join(s.root, 'Pages', 'wizard-look'); mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'look.json'), JSON.stringify({ version: 1, skin: null, tweaks: { 'wizard/background-in-lists': { on, at: Date.now() } } })) }
+    const post = (path, body) => s.raw(`/wizard/v1/agent-inbox/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    const read = async () => (await s.raw('/wizard/v1/agent-inbox')).json()
+    const main = s.kind === 'main', agent = main ? 'hermes' : s.id
+    look(false)
+    s.sessions.get('wizard_parity').hidden = false
+    assert.equal('placed' in await read(), false, `${s.kind}: off, nothing new is served`)
+    if (main) {
+      assert.equal((await post('send', { thread_id: 'wizard_parity' })).status, 200)
+      assert.equal(s.sessions.get('wizard_parity').hidden, true, 'off: Send to inbox hides as before')
+    }
+    look(true)
+    await read()
+    for (let n = 0; n < 100 && s.sessions.get('wizard_parity')?.hidden; n++) await new Promise(r => setTimeout(r, 30))
+    assert.notEqual(s.sessions.get('wizard_parity')?.hidden, true, `${s.kind}: on, the chat is listed`)
+    const before = JSON.stringify(s.sessions.get('wizard_parity')), records = (await read()).records
+    const placed = await post('place', { thread_id: 'wizard_parity', ...(main ? {} : { agent }) })
+    assert.equal(placed.status, 200, `${s.kind}: ${await placed.clone().text()}`)
+    assert.deepEqual((await read()).placed.map(p => [p.agent, p.thread_id]), [[agent, 'wizard_parity']], `${s.kind}: placed for its own agent`)
+    assert.equal(JSON.stringify(s.sessions.get('wizard_parity')), before, `${s.kind}: the chat itself is untouched`)
+    assert.deepEqual((await read()).records, records, `${s.kind}: no record is written`)
+    assert.equal((await post('place', { thread_id: 'wizard_nowhere', ...(main ? {} : { agent }) })).status, 404, `${s.kind}: an unknown chat is refused`)
+    assert.equal((await (await post('place', { thread_id: 'wizard_parity', on: false, ...(main ? {} : { agent }) })).json()).placed, null)
+    assert.deepEqual((await read()).placed, [], `${s.kind}: Undo takes it back`)
+  },
   'agent-inbox-move': async s => {
     const json = body => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
     const examples = () => { const f = join(s.root, 'agent-inbox.json'); return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')).route_examples || [] : [] }

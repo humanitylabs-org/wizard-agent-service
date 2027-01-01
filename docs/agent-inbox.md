@@ -165,6 +165,26 @@ Each tap stores one example `{ at, utterance, chosen, wanted, privacy_class }` (
 newest first, 50 kept). The orb router (`/wizard/v1/route` with the dump route) puts the latest 8 into its prompt as
 few-shot lines, only when the router is private (`privateRouter`, by endpoint host). No retraining.
 
+## Background chats in the lists (wizard-ux issue 3383, switch `wizard/background-in-lists`, off by default)
+
+With the switch on (Look file; env `WIZARD_BACKGROUND_LISTS` `1` forces it on, `0` off) no conversation is kept out of
+the chat list because its work runs in the background:
+
+- A background task's thread is created listed (`listed_at` on its record) instead of hidden.
+- The next `GET /wizard/v1/agent-inbox` lists again, once, each thread the owner's Send to inbox hid before and each
+  hidden task still running: Hermes `hidden: false`, `listed_at` on its records, nothing else. Archive, snooze, project,
+  messages and record states stay, so the signal sweep reads them as before. Tasks that finished hidden before the
+  switch went on stay hidden (Chats search still finds them).
+- `POST /wizard/v1/agent-inbox/place` `{ thread_id, agent?, on? }` -> `{ placed: { agent, thread_id, at } }`: the
+  shell's Send to inbox from Sent. The chat is in the visible Inbox because he put it there; `on: false` takes it back
+  (`placed: null`). No Hermes write, no turn, no record, no read mark. The newest 500 are kept, and
+  `GET /wizard/v1/agent-inbox` carries them as `placed`. The shell lets his next message there, or a later
+  "Didn't need me" vote, win over it.
+- `POST .../send` (a shell from before the switch) hides nothing and places the chat the same way, and "Didn't need a
+  reply" on a Sent row only teaches the router.
+
+Turning the switch off hides nothing again; new background tasks are hidden as before.
+
 ## Signal sweep card (issue 550)
 
 Step 3 of the series, same switch. One capped card, built only from inbox records (code: `server/agent-sweep.mjs`).

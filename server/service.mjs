@@ -45,7 +45,7 @@ import { DismissedFailureStore, ThreadSeenStore } from './thread-seen.mjs'
 import { ThreadDispositionStore } from './thread-dispositions.mjs'
 import { createSnoozeWake } from './snooze-wake.mjs'
 import { sideReference, sideKey, atomicStoreWrite, withStoreLock, migrateJson, migrateJsonLines, qualifyContinuation } from './thread-reference.mjs'
-import { SUPERVISOR_SPELL, FINISH_REPORT_INSTRUCTIONS, finishReportInstructions, OWNED_OPEN_WORK_INSTRUCTIONS, STATUS_INSTRUCTIONS, STATUS_PROTOCOL_INSTRUCTIONS, OWN_STYLE_SOURCE, StatusBackfill, parseStatus, fullStatusAsk, withSmartInbox, SMART_INBOX_SWITCH, ANSWERS_INBOX_SWITCH, asksToBeTold, askMaxFor, withAskMax, createHeavyStatusGuard, replyAppId, projectStatusMarkers, stripStatus } from './thread-status.mjs'
+import { SUPERVISOR_SPELL, FINISH_REPORT_INSTRUCTIONS, finishReportInstructions, OWNED_OPEN_WORK_INSTRUCTIONS, STATUS_INSTRUCTIONS, STATUS_PROTOCOL_INSTRUCTIONS, OWN_STYLE_SOURCE, StatusBackfill, parseStatus, fullStatusAsk, withSmartInbox, SMART_INBOX_SWITCH, ANSWERS_INBOX_SWITCH, BACKGROUND_LISTS_SWITCH, asksToBeTold, askMaxFor, withAskMax, createHeavyStatusGuard, replyAppId, projectStatusMarkers, stripStatus } from './thread-status.mjs'
 import { APP_PROVENANCE_INSTRUCTIONS, appProvenanceCatalog, appProvenanceRunNote, hasAppToolCalls, projectSessionAppProvenance } from './thread-app-provenance.mjs'
 import { ThreadTitleStore, appTopicInText, clashCandidates, labelFrom, provisionalTitleFrom, readMisspelledTitles, readSentenceTitles, readSessionTitle, titleContextLine, titleKey, titleToApply, topicFor } from './thread-titles.mjs'
 import { PRODUCT_NAME, misspellsProductName, spellProductName } from './product-name.mjs'
@@ -3580,6 +3580,10 @@ function buildWizardServer(options, lifetime) {
   // '1' forces it on, '0' off. Off: the contract and the Sent log behave exactly as before.
   const answersInboxSwitchOn = createChannelsSwitch({ id: ANSWERS_INBOX_SWITCH, readLook: () => pages?.read('wizard-look', 'look.json')?.text, ttlMs: options.smartInboxTtlMs ?? 3000 })
   const answersInboxOn = () => channelPart(options.answersInbox, answersInboxSwitchOn)
+  // Background chats in the lists (wizard-ux issue 3383): the owner's `wizard/background-in-lists` switch from the Look
+  // file; WIZARD_BACKGROUND_LISTS '1' forces it on, '0' off. Off: background threads are hidden exactly as before.
+  const backgroundListsSwitchOn = createChannelsSwitch({ id: BACKGROUND_LISTS_SWITCH, readLook: () => pages?.read('wizard-look', 'look.json')?.text, ttlMs: options.smartInboxTtlMs ?? 3000 })
+  const backgroundListsOn = () => channelPart(options.backgroundLists, backgroundListsSwitchOn)
   // Chat threads (issue 1000): the owner's `wizard/chat-tab` switch from the Look file (WIZARD_CHAT_TAB '1' on, '0' off).
   const chatTabSwitchOn = createChannelsSwitch({ id: CHAT_TAB_SWITCH, readLook: () => pages?.read('wizard-look', 'look.json')?.text, ttlMs: options.smartInboxTtlMs ?? 3000 })
   const chatThreads = options.chatThreads ?? createChatThreads({
@@ -4800,12 +4804,19 @@ function buildWizardServer(options, lifetime) {
   const dumpRuns = new Map()
   const startDumpWorker = async (record, words) => {
     const agentQuery = agents ? `?agent=${encodeURIComponent(MAIN_AGENT_ID)}` : ''
+    // With background chats in the lists (wizard-ux issue 3383) it is an ordinary chat from the start.
+    const listed = backgroundListsOn()
     try {
-      const created = await deliveryCall(`${PROXY_PREFIX}/api/sessions${agentQuery}`, { id: record.thread_id, title: record.title, source: 'wizard-mobile', hidden: true })
+      const created = await deliveryCall(`${PROXY_PREFIX}/api/sessions${agentQuery}`, { id: record.thread_id, title: record.title, source: 'wizard-mobile', ...(listed ? {} : { hidden: true }) })
       if (!created.ok && created.status !== 409) throw new Error(`session ${created.status}`)
       // Stock Hermes keeps `hidden` out of a create body; the PATCH is what hides it from every list and count. Only a
       // worker thread the owner never typed in is hidden (issue 1569, AgentInboxStore.mayHide).
-      if (agentInbox.mayHide(MAIN_AGENT_ID, record.thread_id)) await hermesJson(`/api/sessions/${encodeURIComponent(record.thread_id)}`, { method: 'PATCH', body: JSON.stringify({ hidden: true }) })
+      if (listed) {
+        // (a retry finds the thread an earlier try made, maybe hidden while the switch was off)
+        if (created.status === 409) await setThreadHidden(MAIN_AGENT_ID, record.thread_id, false)
+        agentInbox.markListed(MAIN_AGENT_ID, record.thread_id)
+      }
+      else if (agentInbox.mayHide(MAIN_AGENT_ID, record.thread_id)) await hermesJson(`/api/sessions/${encodeURIComponent(record.thread_id)}`, { method: 'PATCH', body: JSON.stringify({ hidden: true }) })
       const run = await deliveryCall(`${PROXY_PREFIX}/v1/runs${agentQuery}`, { session_id: record.thread_id, input: words }, `${INBOX_RUN_PREFIX}${record.id}`)
       if (!run.ok) throw new Error(`run ${run.status}`)
       return String(run.payload?.run_id || run.payload?.id || '')
@@ -4850,18 +4861,63 @@ function buildWizardServer(options, lifetime) {
     const hidden = (agent === MAIN_AGENT_ID || routed) && agentInbox.mayHide(agent, sessionId)
     void (async () => {
       try {
-        if (hidden && routed) {
-          const shown = await deliveryCall(`${PROXY_PREFIX}/api/sessions/${encodeURIComponent(sessionId)}?agent=${encodeURIComponent(agent)}`, { hidden: false }, '', 'PATCH')
-          if (!shown.ok) throw new Error(`unhide ${shown.status}`)
-        } else if (hidden) await hermesJson(`/api/sessions/${encodeURIComponent(sessionId)}`, { method: 'PATCH', body: JSON.stringify({ hidden: false }) })
+        if (hidden) await setThreadHidden(agent, sessionId, false)
         agentInbox.ownerTurn(agent, sessionId)
-        if (refresh && hidden) {
-          canonicalSessionCache.expiresAt = 0
-          await refreshCanonicalSessionsAfterNow().catch(() => undefined)
-          listCache.touch()
-        }
+        if (refresh && hidden) await refreshChatListing()
       } catch (error) { console.warn(`[agent-inbox] owner thread not shown again: ${error?.message || error}`) }
     })()
+  }
+
+  // One thread's Hermes `hidden` flag, through its own agent (main, or the private default agent, issue 631).
+  const setThreadHidden = async (agent, thread, hidden) => {
+    const path = `/api/sessions/${encodeURIComponent(thread)}`
+    if (agent === MAIN_AGENT_ID) return hermesJson(path, { method: 'PATCH', body: JSON.stringify({ hidden }) })
+    const done = await deliveryCall(`${PROXY_PREFIX}${path}?agent=${encodeURIComponent(agent)}`, { hidden }, '', 'PATCH')
+    if (!done.ok) throw inboxError(done.status === 404 ? 404 : 503, done.status === 404 ? 'not_found' : 'agent_unavailable')
+    return done.payload
+  }
+  // Read the chat listing again now, then expire the list snapshot, so the next list read agrees with the box.
+  const refreshChatListing = async () => {
+    canonicalSessionCache.expiresAt = 0
+    await refreshCanonicalSessionsAfterNow().catch(() => undefined)
+    listCache.touch()
+  }
+  // Background chats in the lists (wizard-ux issue 3383, switch wizard/background-in-lists): the chats Send to inbox hid
+  // before, and a background task still running, list again. Only Hermes' hidden flag changes: messages, archive, snooze,
+  // project and inbox records stay. Asked by the shell's agent inbox read; a thread that could not be shown is tried
+  // again after a minute, one Hermes no longer has is not.
+  const listing = { busy: null, retryAt: 0 }
+  const listBackgroundChats = () => {
+    if (listing.busy || Date.now() < listing.retryAt || !backgroundListsOn()) return listing.busy
+    const todo = [MAIN_AGENT_ID, privateDefaultId()].filter(Boolean).flatMap(agent => agentInbox.hiddenToList(agent).map(thread => ({ agent, thread })))
+    if (!todo.length) return null
+    listing.busy = (async () => {
+      let main = false
+      for (const { agent, thread } of todo) {
+        try { await setThreadHidden(agent, thread, false); main ||= agent === MAIN_AGENT_ID } catch (error) {
+          if (error?.status !== 404) { listing.retryAt = Date.now() + 60_000; console.warn(`[agent-inbox] background chat not listed yet: ${error?.message || error}`); continue }
+        }
+        agentInbox.markListed(agent, thread)
+      }
+      if (main) await refreshChatListing()
+    })().catch(error => console.warn(`[agent-inbox] background chats not listed: ${error?.message || error}`)).finally(() => { listing.busy = null })
+    return listing.busy
+  }
+  // Send to inbox from Sent (same switch): the owner puts a chat in his Inbox (`on: false` is its Undo). It is kept here,
+  // so every device and a reload agree; the thread itself gets no write, no turn and no read mark. Any agent's thread.
+  const placeInInbox = async (input = {}) => {
+    const agent = typeof input.agent === 'string' && input.agent ? input.agent : MAIN_AGENT_ID
+    const thread = typeof input.thread_id === 'string' ? input.thread_id : ''
+    if (!INBOX_THREAD.test(thread) || (agent !== MAIN_AGENT_ID && !/^[a-z][a-z0-9-]{0,30}$/u.test(agent))) throw inboxError(400, 'invalid_thread')
+    if (input.on === false) return agentInbox.place(agent, thread, false)
+    if (agent === MAIN_AGENT_ID) {
+      try { await hermesJson(`/api/sessions/${encodeURIComponent(thread)}`, {}, true) } catch (error) { throw error?.status === 404 ? inboxError(404, 'not_found') : error }
+    } else {
+      const read = await deliverySession(`${PROXY_PREFIX}/api/sessions/${encodeURIComponent(thread)}?agent=${encodeURIComponent(agent)}`).catch(() => null)
+      if (read?.status === 404) throw inboxError(404, 'not_found')
+      if (!read?.ok) throw inboxError(503, 'agent_unavailable')
+    }
+    return agentInbox.place(agent, thread)
   }
 
   // Open / Send to inbox (wizard-ux issue 1570, same switch). Main agent only, like the orb's dump: only main threads
@@ -4882,21 +4938,11 @@ function buildWizardServer(options, lifetime) {
     if (agent !== MAIN_AGENT_ID && !routed) throw inboxError(409, 'main_only')
     const path = `/api/sessions/${encodeURIComponent(thread)}`
     const routedPath = `${PROXY_PREFIX}${path}?agent=${encodeURIComponent(agent)}`
-    const setHidden = async hidden => {
-      if (!routed) return hermesJson(path, { method: 'PATCH', body: JSON.stringify({ hidden }) })
-      const done = await deliveryCall(routedPath, { hidden }, '', 'PATCH')
-      if (!done.ok) throw inboxError(done.status === 404 ? 404 : 503, done.status === 404 ? 'not_found' : 'agent_unavailable')
-      return done.payload
-    }
+    const setHidden = hidden => setThreadHidden(agent, thread, hidden)
     // The move goes to Hermes directly, past the proxy write that refreshes the Chats list (wizard-ux issue 2816): the
     // cached listing and the list snapshot kept a sent chat listed (and an opened one out) for minutes, so the shell
     // put it back and its Undo went with it. Read the listing again before answering, then expire the snapshot.
-    const listingMoved = async () => {
-      if (routed) return
-      canonicalSessionCache.expiresAt = 0
-      await refreshCanonicalSessionsAfterNow().catch(() => undefined)
-      listCache.touch()
-    }
+    const listingMoved = async () => { if (!routed) await refreshChatListing() }
     let session
     if (routed) {
       const read = await deliverySession(routedPath).catch(() => null)
@@ -4917,6 +4963,9 @@ function buildWizardServer(options, lifetime) {
       const fixed = fixedChannelKind(resolve(bridgeOsHome || wizardOsHome(), 'channels.sqlite'), agent, thread)
       if (fixed === 'unreadable') throw inboxError(503, 'channels_unavailable')
       if (fixed) throw inboxError(409, `${fixed}_thread`)
+      // Background chats in the lists (wizard-ux issue 3383): nothing is hidden any more. A shell from before the switch
+      // still posts here; its chat goes to the visible Inbox.
+      if (backgroundListsOn()) { agentInbox.place(agent, thread); return { record: null, hidden: false, example: null } }
       const running = sessionTurnsOf(inboxQueue(agent), thread).some(record => record.terminalAt == null)
       await setHidden(true)
       await listingMoved()
@@ -5255,7 +5304,8 @@ function buildWizardServer(options, lifetime) {
       moved = await moveInboxThread('open', { thread_id: thread, utterance: row.text })
     } else if (!shouldReply && !background) {
       if (!row.thread_id) throw inboxError(409, 'no_thread')
-      moved = await moveInboxThread('send', { thread_id: row.thread_id, utterance: row.text })
+      // (background chats in the lists, wizard-ux issue 3383: the correction teaches the router, the chat stays listed)
+      moved = backgroundListsOn() ? { record: null, example: agentInbox.addRouteExample({ utterance: row.text, chosen: 'agent', wanted: 'dump' }) } : await moveInboxThread('send', { thread_id: row.thread_id, utterance: row.text })
     } else if (shouldReply && row.source === 'typed' && (row.would_route === 'dump' || row.would_route === 'reminder')) {
       moved = { record: null, example: agentInbox.addRouteExample({ utterance: row.text, chosen: 'dump', wanted: 'agent' }) }
     } else return { row: sentView(row), changed: false }
@@ -9211,7 +9261,8 @@ function buildWizardServer(options, lifetime) {
         const alertRoute = !yesToAll && ['rules', 'events', 'alert-log'].includes(one) ? one : ''
         // Wizard-ux issue 1570: /open (POST: a hidden thread moves into the chat list) and /send (POST: a visible
         // thread moves into the background). Each tap is also one route example for the orb router.
-        const moveRoute = !yesToAll && (one === 'open' || one === 'send') ? one : ''
+        // Wizard-ux issue 3383: /place (POST { thread_id, agent?, on? }) puts a chat in the visible Inbox, or takes it back.
+        const moveRoute = !yesToAll && (one === 'open' || one === 'send' || one === 'place') ? one : ''
         // Issue 569: /doors (GET the door probe, POST an app door's ping choice) and /pings (GET an app door's alerts;
         // with ?keep=1 without consuming them, then POST { ack: [ids] } once the door has stored them, issue 325).
         const doorRoute = !yesToAll && (one === 'doors' || one === 'pings') ? one : ''
@@ -9279,6 +9330,8 @@ function buildWizardServer(options, lifetime) {
           } else if (door && !one) {
             const { record, created, restarted } = captureAppNote(app, input)
             sendJson(response, created ? 201 : 200, { record: view(record), created, ...(restarted ? { restarted } : {}) }, { 'Cache-Control': 'no-store' })
+          } else if (moveRoute === 'place') {
+            sendJson(response, 200, { placed: await placeInInbox(input) }, { 'Cache-Control': 'no-store' })
           } else if (moveRoute) {
             const moved = await moveInboxThread(moveRoute, input)
             sendJson(response, 200, { record: moved.record ? view(moved.record) : null, hidden: moved.hidden, example: Boolean(moved.example) }, { 'Cache-Control': 'no-store' })
@@ -9313,7 +9366,10 @@ function buildWizardServer(options, lifetime) {
             sendJson(response, 200, { answered, card: card ? agentInbox.sweepView(card) : null }, { 'Cache-Control': 'no-store' })
           } else if (!one && request.method === 'GET') {
             const q = url.searchParams
+            void listBackgroundChats()
             sendJson(response, 200, { records: agentInbox.list({ state: q.get('state') || '', kind: q.get('kind') || '', agent: q.get('agent') || '', limit: q.get('limit') || 200 }).map(view), check: agentInbox.lastCheck(),
+              // Wizard-ux issue 3383: the chats he put in Inbox from Sent, only while the switch is on.
+              ...(backgroundListsOn() ? { placed: agentInbox.placed() } : {}),
               // Issue 630: the result reader's counts (runs filed, fallbacks, disagreements).
               reader: { on: true, private_router: Boolean(resultReader.usable()), counts: agentInbox.readerStats() },
               // Main-agent Daily and Alerts threads: Send to inbox refuses them, so the shell does not offer it (issue 1569).
