@@ -90,14 +90,14 @@ describe('an app and the chats it started', () => {
       expect(JSON.stringify(answer.body)).not.toMatch(/OWNER-CANARY|text of/u)
       return `${answer.status} ${answer.body.error}`
     }
-    expect(await refused('movies', 'GET', `/wizard/hermes/api/sessions/${OWNERS}`)).toBe('403 not_this_apps_thread')
-    expect(await refused('movies', 'GET', `/wizard/hermes/api/sessions/${OWNERS}/messages`)).toBe('403 not_this_apps_thread')
-    expect(await refused('movies', 'PATCH', `/wizard/hermes/api/sessions/${OWNERS}`, { title: 'x' })).toBe('403 not_this_apps_thread')
-    expect(await refused('movies', 'POST', '/wizard/hermes/v1/runs', { session_id: OWNERS, input: 'x' })).toBe('403 not_this_apps_thread')
+    expect(await refused('movies', 'GET', `/wizard/hermes/api/sessions/${OWNERS}`)).toBe('404 not_found')
+    expect(await refused('movies', 'GET', `/wizard/hermes/api/sessions/${OWNERS}/messages`)).toBe('404 not_found')
+    expect(await refused('movies', 'PATCH', `/wizard/hermes/api/sessions/${OWNERS}`, { title: 'x' })).toBe('404 not_found')
+    expect(await refused('movies', 'POST', '/wizard/hermes/v1/runs', { session_id: OWNERS, input: 'x' })).toBe('404 not_found')
     expect(await refused('movies', 'POST', '/wizard/hermes/api/sessions', { id: OWNERS })).toBe('409 thread_exists')
-    expect(await refused('movies', 'GET', `/wizard/hermes/api/sessions/${OWNERS}`)).toBe('403 not_this_apps_thread') // the try above claimed nothing
-    expect(await refused('wisdom', 'GET', `/wizard/hermes/api/sessions/${MINE}`)).toBe('403 not_this_apps_thread')
-    expect(await refused('wisdom', 'GET', `/wizard/hermes/v1/runs/${run.body.run_id}`)).toBe('403 not_this_apps_run')
+    expect(await refused('movies', 'GET', `/wizard/hermes/api/sessions/${OWNERS}`)).toBe('404 not_found') // the try above claimed nothing
+    expect(await refused('wisdom', 'GET', `/wizard/hermes/api/sessions/${MINE}`)).toBe('404 not_found')
+    expect(await refused('wisdom', 'GET', `/wizard/hermes/v1/runs/${run.body.run_id}`)).toBe('404 not_found')
     expect(await refused('messenger', 'POST', '/wizard/hermes/api/sessions', { id: 'wizard_1700000000002_cccccccccccc' })).toBe('403 app_not_allowed')
     expect(await refused('movies', 'POST', '/wizard/hermes/api/sessions?agent=private', { id: 'wizard_1700000000002_cccccccccccc' })).toBe('403 agent_not_granted')
     expect(await refused('movies', 'POST', '/wizard/hermes/api/sessions', { id: 'my-own-id' })).toBe('400 invalid_thread_id')
@@ -116,7 +116,7 @@ describe('an app and the chats it started', () => {
     const call = await start()
     createStatus = 400
     expect((await call('movies', 'POST', '/wizard/hermes/api/sessions', { id: MINE })).status).toBe(400)
-    expect((await call('movies', 'GET', `/wizard/hermes/api/sessions/${MINE}`)).status).toBe(403)
+    expect((await call('movies', 'GET', `/wizard/hermes/api/sessions/${MINE}`)).status).toBe(404)
     createStatus = 0
     expect((await call('movies', 'POST', '/wizard/hermes/api/sessions', { id: MINE })).status).toBe(201)
   })

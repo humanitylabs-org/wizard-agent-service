@@ -36,8 +36,8 @@ Movies, Wisdom, the Recorder (`mizel`), Goals and Day Close start chats with the
 - `GET /wizard/v1/agents`: the agents this app may use, as `{ id, label, privacy, status }`.
 
 `?agent=<id>` picks the main agent (default) or a standard agent the owner gave the app; a private agent never.
-An app reaches only the chats and runs it started (`<wizard-os home>/app-threads.sqlite3`): `403 not_this_apps_thread`,
-`403 not_this_apps_run`. Other fields are dropped. The list, attachments, steering and deleting stay the shell's.
+An app reaches only the chats and runs it started (`<wizard-os home>/app-threads.sqlite3`); any other answers
+`404 not_found`, as if it did not exist. Other fields are dropped. The list, attachments, steering and deleting stay the shell's.
 
 A turn is free text and the agent can read what the owner can, so a token alone is not enough: the app must be on the
 list in `server/app-threads.mjs`, or in the box's `WIZARD_APP_THREADS` (comma-separated app ids). Others get

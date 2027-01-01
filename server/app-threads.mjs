@@ -117,11 +117,12 @@ export function createAppThreads({ path, apps, mainAgent, agentsFor, call }) {
       if (created.status >= 400 && created.status < 500 && created.status !== 409) ledger.release(app, agent, sessionId)
       return answer(created)
     }
+    // Another's thread or run looks exactly like one that does not exist.
     if (route.kind === 'follow') {
-      if (!ledger.ownsRun(app, agent, route.id)) refuse(403, 'not_this_apps_run')
+      if (!ledger.ownsRun(app, agent, route.id)) refuse(404, 'not_found')
       return answer(await send(route.path, 'GET'))
     }
-    if (typeof sessionId !== 'string' || !ledger.owns(app, agent, sessionId)) refuse(403, 'not_this_apps_thread')
+    if (typeof sessionId !== 'string' || !ledger.owns(app, agent, sessionId)) refuse(404, 'not_found')
     if (route.kind === 'thread') return answer(await send(route.path, body ? 'PATCH' : 'GET'))
 
     if (typeof input.input !== 'string' || !input.input.trim()) refuse(400, 'text_required')
