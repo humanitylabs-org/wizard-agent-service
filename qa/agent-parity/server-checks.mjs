@@ -4930,6 +4930,26 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     } finally { rmSync(file, { force: true }) }
     assert.ok(!(await names()).includes('wizard_disk'), `${s.kind}: gone with the reading`)
   },
+  'external-drive-tool': async s => {
+    // wizard-os issue 1949: only the main agent may offer the drive in the box's USB port, and an offer starts nothing.
+    const file = join(s.root, 'os', 'external-drive.json'), id = '53911693f9c70efe'
+    const rpc = async (method, params = {}) => { const r = await s.agentMcp(method, params); assert.equal(r.status, 200, 'own gateway credential and transport'); return (await r.json()).result }
+    const listed = async () => (await rpc('tools/list')).tools.some(t => t.name === 'wizard_external_drive')
+    const call = args => rpc('tools/call', { name: 'wizard_external_drive', arguments: args })
+    assert.ok(!(await listed()), `${s.kind}: no reading, no tool`)
+    writeFileSync(file, JSON.stringify({ schema: 'wizard.external-drive/1', able: true, checked_at: new Date().toISOString(), photos: { installed: true, readable: true, files: 3, bytes: 3e6 }, job: null, drives: [{ id, name: 'Synthetic Drive', size: 1e12, formats: ['exFAT'], opens_on_mac: true, can_erase: true, can_copy: true }] }))
+    try {
+      if (s.kind === 'main') {
+        assert.ok(await listed(), 'main: tool listed')
+        assert.equal(JSON.parse((await call({})).content[0].text).drives[0].id, id)
+        assert.match((await call({ drive: id, action: 'erase' })).content[0].text, /\[WIZARD_ACTION_V1\]\{"app":"external-drive","id":"erase\.photos\.53911693f9c70efe\.\d+"\}/u)
+      } else {
+        assert.ok(!(await listed()), `${s.kind}: never offered`)
+        const refused = await call({ drive: id, action: 'erase' })
+        assert.equal(refused.isError, true); assert.doesNotMatch(JSON.stringify(refused), /Synthetic Drive|WIZARD_ACTION/u)
+      }
+    } finally { rmSync(file, { force: true }) }
+  },
   'owner-time-zone': async s => {
     // wizard-os issue 1948: every kind reads the owner's one zone; only the main (or default) agent changes it.
     const call = async args => (await (await s.agentMcp('tools/call', { name: 'wizard_time_zone', arguments: args })).json()).result

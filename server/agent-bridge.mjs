@@ -675,8 +675,8 @@ export function createAgentBridge({
   if (appsJsonPath && watchIntervalMs > 0) watchFile(appsJsonPath, { interval: watchIntervalMs, persistent: false }, onChange)
   // A built-in tool that is served only while a file is there (wizard_disk, wizard-app-manager issue 1887): open
   // sessions re-list when the file appears or goes, not when it is rewritten.
-  const onToolFile = (now, before) => { if (!now.mtimeMs !== !before.mtimeMs) notifyChanged(`${basename(toolFile)} came or went`) }
-  if (toolFile && watchIntervalMs > 0) watchFile(toolFile, { interval: watchIntervalMs, persistent: false }, onToolFile)
+  const toolFiles = [toolFile].flat().filter(Boolean).map((file) => [file, (now, before) => { if (!now.mtimeMs !== !before.mtimeMs) notifyChanged(`${basename(file)} came or went`) }])
+  if (watchIntervalMs > 0) for (const [file, onToolFile] of toolFiles) watchFile(file, { interval: watchIntervalMs, persistent: false }, onToolFile)
 
   // The gateway's grant keys (wizard-os spec/PERMISSIONS.md layer 2): <wizard-os home>/grants/agent-service.json,
   // `{"outgoing": {"<app id>": "<key>"}}`, written 0600 by the App Manager (the same key system as app-to-app grants).
@@ -1099,7 +1099,7 @@ export function createAgentBridge({
     // No argument: every installed app. With an agent id: only the apps that agent may use (#58), same as callTool.
     apps: (agentId) => { refresh(); return agentId === undefined ? apps : visible(agentId) },
     snapshot: () => { refresh(); return Object.fromEntries(apps.map((a) => [a.id, a.status])) },
-    close: () => { if (recheckTimer) { clearTimeout(recheckTimer); recheckTimer = null } if (skillRetry) { clearTimeout(skillRetry); skillRetry = null } if (appsJsonPath) unwatchFile(appsJsonPath, onChange); if (toolFile) unwatchFile(toolFile, onToolFile); for (const s of sessions.values()) for (const r of s.streams) r.end() },
+    close: () => { if (recheckTimer) { clearTimeout(recheckTimer); recheckTimer = null } if (skillRetry) { clearTimeout(skillRetry); skillRetry = null } if (appsJsonPath) unwatchFile(appsJsonPath, onChange); for (const [file, onToolFile] of toolFiles) unwatchFile(file, onToolFile); for (const s of sessions.values()) for (const r of s.streams) r.end() },
   }
 }
 
