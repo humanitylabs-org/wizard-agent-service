@@ -24,7 +24,7 @@ Changing the box stays with the Troubleshooter, with the owner's approval.
 | Log or app | Who |
 |---|---|
 | `wizardos-update`, `hermes-restart` | every agent |
-| an app's log | agents that may use that app (Connections) |
+| an app's log | agents that may use that app (Connections); for an app without a page or tools, the main agent |
 | `app-manager`, and the apps that carry chats (Hermes, Agent Service, shell) | the main agent |
 | an agent's own container (`agent-<id>`) | nobody: it can hold that agent's chats |
 

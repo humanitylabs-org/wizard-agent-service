@@ -14,7 +14,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agent_runtime as ar  # noqa: E402
 import box_status as bs  # noqa: E402
-from log_redact import redact  # noqa: E402
+from log_redact import redact, secret_values  # noqa: E402
 
 # Made from parts, so no line here looks like a real key to a scanner.
 RANDOM = "q7Zk2Lw9" + "Xv4Tn8Rb1Yc6Md3P"
@@ -25,7 +25,8 @@ with open(d / "calls", "a") as f: f.write(json.dumps(a) + "\\n")
 if (d / "docker-down").exists(): sys.exit(1)
 rows = json.loads((d / "containers").read_text())
 if a[0] == "ps": print("\\n".join(r["Id"] for r in rows))
-elif a[0] == "inspect": print(json.dumps([r for r in rows if r["Id"] in a[1:]]))
+elif a[0] == "inspect":
+    print(json.dumps([r for r in rows if r["Id"] in a[1:] and r["Id"] != "gone"])); sys.exit("gone" in a)
 elif a[0] == "logs": sys.stdout.write((d / f"{a[-1]}.out").read_text()); sys.stderr.write((d / f"{a[-1]}.err").read_text())
 else: sys.exit(9)
 """
@@ -145,12 +146,18 @@ class AppsTest(BoxCase):
         self.assertEqual({k: (a["version"], a["health"], a["restart_count"]) for k, a in apps.items()}, {
             "notes": ("1.2.3", "healthy", 3), "mail": ("1.2.3", "unhealthy", 0), "maps": ("1.2.3", "stopped", 0),
             "money": ("1.2.3", "running", 0), "gone": ("1.2.3", "not running", 0), "loop": ("1.2.3", "restarting", 40)})
-        self.assertEqual((apps["money"]["privacy"], apps["money"]["provides"], apps["notes"]["privacy"]), ("private", ["budget"], None))
+        self.assertEqual(apps["money"]["who"], {"agent": False, "privacy": "private", "provides": ["budget"], "grantable": False})
+        self.assertEqual(apps["notes"]["who"]["privacy"], None)
 
     def test_a_container_secret_never_shows(self):
         self.installed({"id": "notes"})
         self.containers([container("a", "notes_wizardapps", env=[f"API_KEY={RANDOM}"])])
         self.assertNotIn(RANDOM, json.dumps(self.box.handle("apps", {})))
+
+    def test_an_app_replaced_while_it_looks(self):
+        self.installed({"id": "notes"})
+        self.containers([container("a", "notes_wizardapps"), container("gone", "mail_wizardapps")])
+        self.assertEqual(self.box.handle("apps", {})["apps"][0]["health"], "running")
 
     def test_docker_down(self):
         (self.dir / "docker-down").touch()
@@ -160,7 +167,7 @@ class AppsTest(BoxCase):
 
 class LogsTest(BoxCase):
     def test_the_fixed_list(self):
-        self.installed({"id": "notes"}, {"id": "agent-oscar"}, {"id": "hermes-agent"}, {"id": "svc", "provides": ["agent-service"]}, {"id": "../etc"})
+        self.installed({"id": "notes"}, {"id": "agent-oscar"}, {"id": "helper", "type": "agent"}, {"id": "hermes-agent", "type": "agent"}, {"id": "svc", "provides": ["agent-service"]}, {"id": "../etc"})
         self.assertEqual({r["name"]: r["kind"] for r in self.box.handle("logs", {})["logs"]},
                          {"wizardos-update": "update", "hermes-restart": "update", "app-manager": "core", "notes": "app", "hermes-agent": "core", "svc": "core"})
 
@@ -220,20 +227,26 @@ class RedactTest(unittest.TestCase):
         secret = "hunter2hunter"
         for line in (f"password={secret}", f'{{"api_key": "{secret}"}}', f'"{{\\"token\\":\\"{secret}\\"}}"', f"DB_PASSWORD: '{secret} two words'",
                      f'"secret":"a\\"{secret}"', f"Authorization: Basic {secret}", f"cookie: a=b; sid={secret}", f"GET /cb?code={secret}&x=1", f"postgres://app:{secret}@db/x",
-                     f"run --auth-token {secret}", f"your password is {secret}", f"Password {secret}", "sk-" + secret, "ghp_" + secret, f"12345678:{secret}{secret}{secret}",
+                     f"run --auth-token {secret}", f"your password is {secret}", f"Password {secret}", f"SMTP_PASS={secret}", f"pass: {secret}", f'"pass":"{secret}"', f"DBPASS={secret}", f"SMTP_PW={secret}",
+                     f"APP_SECRET_BASE={secret}", f"ENCRYPTION_KEY_V1={secret}", f"seed phrase: {secret} apple tree", "sk-" + secret, "ghp_" + secret, f"12345678:{secret}{secret}{secret}",
                      "eyJhbGciOiJ" + f".{secret}.{secret}", f"Bearer {secret}", RANDOM.replace("q7Zk", secret)):
             with self.subTest(line=line):
                 self.assertNotIn(secret, redact(line))
         self.assertNotIn("482913", redact("Your login code: 482913"))
+        self.assertNotIn("ABCD", redact("pairing code: ABCD-EFGH"))
+        self.assertEqual(secret_values({"SMTP_PASS": secret, "APP_SECRET_BASE": secret + "2", "BYPASS": "nothing-here", "KEY_FILE": "/run/x", "TZ": "Europe/Lisbon"}), [secret, secret + "2"])
         self.assertEqual(redact(f"x {RANDOM} y"), "x [redacted] y")
 
     def test_a_private_key_over_lines_keeps_the_line_count(self):
         text = "a\n-----BEGIN " + "RSA PRIVATE KEY-----\nMIIE\nabcd\n-----END " + "RSA PRIVATE KEY-----\nb"
+        two = "first-half-of-it\nsecond-half-of-it"
+        self.assertEqual(redact(f"a\n{two}\nb", secret_values({"SIGNING_KEY": two})).count("\n"), 3)
+        self.assertEqual(redact("only second-half-of-it", secret_values({"SIGNING_KEY": two})), "only [redacted]")
         self.assertEqual(redact(text), "a\n[redacted]\n\n\n\nb")
         self.assertEqual(redact("password:\nnext\nBearer\nsomething").count("\n"), 3)
 
     def test_ordinary_lines_stay(self):
-        for line in ("2026-12-31T10:00:00Z GET /api/notes/42 200 13ms", "installed WizardOS 0.1.900 on stable", "tokens used: 5321, monkey: 3", "exit code 137, close code 1006",
+        for line in ("2026-12-31T10:00:00Z GET /api/notes/42 200 13ms", "installed WizardOS 0.1.900 on stable", "tokens used: 5321, monkey: 3, bypass: on, passed: 12", "exit code 137, close code 1006",
                      "ghcr.io/humanitylabs-org/wizard-agent-service:main pulled", "at /app/node_modules/express/lib/router/index.js:284:15",
                      "session 3f2b8c1e-1111-4222-8333-444455556666 closed", 'duplicate key value violates unique constraint "notes_pkey"'):
             self.assertEqual(redact(line), line)

@@ -32,22 +32,24 @@ const WORDS = {
 const NO_HELPER = 'This Wizard\'s host helper can\'t report on the box yet: it is missing or older than this tool. WizardOS installs and updates it in standard mode; the owner can run this on the box: wam agent-runtime. In alongside mode the main agent runs on the box itself and can use its terminal: wam updates, wam apps.'
 
 const text = (value, isError = false) => ({ content: [{ type: 'text', text: value }], ...(isError ? { isError: true } : {}) })
-const isAgentApp = (id) => id.startsWith('agent-')
 
 /** `on()` = the owner's switch; `runtime()` = the helper client (null without one); `allowed(agentId)` = the app ids the
  * agent may use, null for every app; `isPrivate(agentId)` = a private agent, which is told no names of other apps. */
 export function boxStatusTools({ on, runtime, allowed = () => new Set(), isPrivate = () => false }) {
   const has = (agentId, app) => { const apps = allowed(agentId); return !apps || apps.has(app) }
-  const mayRead = (agentId, { name, kind }) => kind === 'update' || (kind === 'core' ? agentId === MAIN_AGENT_ID : has(agentId, name))
-  const maySee = (agentId, app) => (isAgentApp(app.id) ? agentId === MAIN_AGENT_ID || app.id === `agent-${agentId}`
-    : has(agentId, app.id) || (!isPrivateApp(app) && !isPrivate(agentId)))
+  const main = (agentId) => agentId === MAIN_AGENT_ID
+  // An app without a page or tools is in nobody's Connections list, so only the main agent can read its log.
+  const mayRead = (agentId, { name, kind, who }) => kind === 'update' || (kind === 'core' ? main(agentId)
+    : has(agentId, name) || (main(agentId) && !who.grantable && !isPrivateApp(who)))
+  const maySee = (agentId, { id, who }) => (who.agent ? main(agentId) || id === `agent-${agentId}`
+    : has(agentId, id) || (!isPrivateApp(who) && !isPrivate(agentId)))
   const readable = async (helper, agentId) => (await helper.box('logs', {})).logs.filter((row) => mayRead(agentId, row)).map((row) => row.name)
 
   async function read(helper, action, args, agentId) {
     if (action === 'apps') {
       const { apps } = await helper.box('apps', {})
       const shown = apps.filter((app) => maySee(agentId, app))
-      return text(JSON.stringify({ apps: shown.map(({ privacy: _p, provides: _s, ...app }) => app), ...(shown.length < apps.length ? { not_shown: apps.length - shown.length } : {}) }))
+      return text(JSON.stringify({ apps: shown.map(({ who: _, ...app }) => app), ...(shown.length < apps.length ? { not_shown: apps.length - shown.length } : {}) }))
     }
     if (action !== 'logs') return text(JSON.stringify(await helper.box(action, {})))
     const names = await readable(helper, agentId)

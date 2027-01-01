@@ -12,16 +12,16 @@ import re
 from collections import Counter
 
 GONE = "[redacted]"
-_NAME = (r"(?:token|secret|passw(?:or)?d|passwd|pwd|passphrase|passcode|api[_-]?key|access[_-]?key|private[_-]?key|secret[_-]?key|"
+_NAME = (r"(?:token|secret|(?:(?<![a-z])|db|smtp|user|admin|mysql)pass(?:wd|word|phrase|code)?|passw(?:or)?d|pwd|pw(?![a-z])|jwt|api[_-]?key|access[_-]?key|private[_-]?key|secret[_-]?key|"
          r"signing[_-]?key|encryption[_-]?key|auth[_-]?key|credentials?|authorization|cookie|session[_-]?(?:id|key)|signature|"
-         r"\bauth|\botp|\bpin|\bkey)")
+         r"\bauth|\botp|\bpin|\bkey)(?:[_-](?:base|value|hash|plain|primary|secondary|current|previous|old|new|id|v?\d+)(?![a-z0-9]))*")
 SECRET_NAME = re.compile(rf"(?:{_NAME}|(?:^|_)key)$", re.I)
 _Q = r"\\*[\"']"   # a quote, also an escaped one inside a quoted JSON text
 
 _PEM = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|\Z)", re.S)
 _RULES = [
-    # a whole header: `Authorization: Basic ...`, `Cookie: a=b; c=d`
-    (re.compile(rf"(?i)((?:authorization|cookie){_Q}?[ \t]*[:=][ \t]*{_Q}?)[^\r\n\"']+"), rf"\1{GONE}"),
+    # the rest of the line: `Authorization: Basic ...`, `Cookie: a=b; c=d`, a phrase of words
+    (re.compile(rf"(?i)((?:authorization|cookie|mnemonic|(?:seed|recovery)[_ -]?phrase){_Q}?[ \t]*[:=][ \t]*{_Q}?)[^\r\n\"']+"), rf"\1{GONE}"),
     (re.compile(r"(?i)\b(bearer|basic|digest)[ \t]+[A-Za-z0-9._~+/=-]{6,}"), rf"\1 {GONE}"),
     (re.compile(r"(?i)\b([a-z][a-z0-9+.-]{0,20}://)[^/\s@\"']+@"), rf"\1{GONE}@"),
     (re.compile(r"(?i)([?&#](?:code|sig|ticket|invite|state|jwt|hash)=)[^&#\s\"'<>]+"), rf"\1{GONE}"),
@@ -34,6 +34,7 @@ _RULES = [
     (re.compile(r"(?i)\b((?:password|passcode|passphrase|token|otp|pin|(?:verification|login|one-time|security|confirmation) code)[ \t]+(?:is|was)[ \t]+)\S+"), rf"\1{GONE}"),
     (re.compile(r"(?i)\b((?:password|passcode|otp|pin)[ \t]*:?[ \t]+)(?=\S*\d)\S{4,}"), rf"\1{GONE}"),
     (re.compile(r"(?i)\b(code[ \t]*:?[ \t]+)(?=\S*\d)[A-Za-z0-9-]{6,}"), rf"\1{GONE}"),
+    (re.compile(r"\b([Cc]ode(?: is)?[ \t]*:?[ \t]+)[A-Z0-9]{3,}(?:-[A-Z0-9]{3,})+"), rf"\1{GONE}"),
     (re.compile(r"\b(?:sk|pk|rk|gh[pousr]|github_pat|glpat|xox[abeprs]|xapp|tskey|shpat|whsec|hf|npm|dop_v1|nsec1|AKIA|ASIA|AIza|ya29)[-_.A-Za-z0-9]{10,}"), GONE),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{6,}(?:\.[A-Za-z0-9_-]*)*"), GONE),
     (re.compile(r"\b\d{6,12}:[A-Za-z0-9_-]{30,}"), GONE),   # a Telegram bot's key
@@ -59,7 +60,8 @@ def secret_values(doc, every: bool = False) -> list[str]:
             out += secret_values(value, every)
         elif isinstance(value, str) and len(value) >= 8 and not value.startswith(("/", "http://", "https://")) \
                 and (SECRET_NAME.search(str(name)) or (every and len(value) >= 12 and re.search(r"\d", value))):
-            out.append(value)
+            # A key over several lines may also be printed a line at a time.
+            out += [value, *(line for line in value.splitlines() if "\n" in value and len(line) >= 12)]
         if isinstance(value, str) and (inside := re.match(r"[a-z][a-z0-9+.-]*://[^/\s:@]*:([^/\s@]{6,})@", value)):
             out.append(inside[1])
     return out
@@ -83,7 +85,7 @@ def _random(match: re.Match) -> str:
 
 def redact(text: str, known=()) -> str:
     for value in sorted(set(known), key=len, reverse=True):
-        text = text.replace(value, GONE)
+        text = text.replace(value, GONE + "\n" * value.count("\n"))
     text = _PEM.sub(lambda m: GONE + "\n" * m[0].count("\n"), text)
     for pattern, put in _RULES:
         text = pattern.sub(put, text)

@@ -145,12 +145,13 @@ class BoxStatus:
         }
 
     # ---- box_apps ----
-    def _docker(self, args: list[str], timeout: int = 30) -> tuple[str, str]:
+    def _docker(self, args: list[str], timeout: int = 30, partly: bool = False) -> tuple[str, str]:
+        """stdout and stderr. `partly`: what docker did print counts, though one of the containers asked for is gone."""
         try:
             run = subprocess.run(self.docker_cmd(args), capture_output=True, text=True, errors="replace", timeout=timeout)
         except (OSError, subprocess.TimeoutExpired):
             raise BoxError("docker_unavailable", 503) from None
-        if run.returncode:
+        if run.returncode and not (partly and run.stdout.lstrip().startswith("[")):
             raise BoxError("docker_unavailable", 503)
         return run.stdout, run.stderr
 
@@ -160,7 +161,7 @@ class BoxStatus:
         out: dict[str, list[dict]] = {}
         if not ids:
             return out
-        for c in json.loads(self._docker(["inspect", *ids])[0]):
+        for c in json.loads(self._docker(["inspect", *ids], partly=True)[0]):
             config, state = c.get("Config") or {}, c.get("State") or {}
             labels = config.get("Labels") or {}
             row = {"id": c["Id"], "name": str(c.get("Name") or "").lstrip("/"), "env": config.get("Env") or [],
@@ -176,6 +177,13 @@ class BoxStatus:
         return [a for a in rows if isinstance(a, dict) and APP.fullmatch(str(a.get("id") or ""))] if isinstance(rows, list) else []
 
     @staticmethod
+    def _who(app: dict) -> dict:
+        """What the Agent Service needs to decide who may see this app (server/box-status.mjs): it keeps the rules."""
+        agent = app["id"] not in CORE_APPS and (app["id"].startswith("agent-") or "agent" in (app.get("type"), app.get("category")))
+        return {"agent": agent, "privacy": app.get("privacy"), "provides": app.get("provides") or [],
+                "grantable": bool(app.get("view") or app.get("mcp"))}
+
+    @staticmethod
     def _of(app: dict, containers: dict[str, list[dict]]) -> list[dict]:
         name, _, store = str(app.get("urn") or "").partition(":")
         return containers.get(f"{name or app['id']}_{store or 'wizardapps'}", [])
@@ -186,8 +194,7 @@ class BoxStatus:
             own = [c["show"] for c in self._of(app, containers)]
             out.append({"id": app["id"], "name": str(app.get("name") or app["id"]), "version": str(app.get("version") or ""),
                         "health": app_health(own, app.get("status") == "stopped"), "restart_count": sum(c["restart_count"] for c in own),
-                        # The Agent Service decides from these two who may see the app (isPrivateApp), and keeps them.
-                        "privacy": app.get("privacy"), "provides": app.get("provides") or [], "containers": own})
+                        "containers": own, "who": self._who(app)})
         return {"apps": out}
 
     # ---- box_logs ----
@@ -196,7 +203,7 @@ class BoxStatus:
         out = {name: {"kind": "update"} for name in UPDATE_LOGS}
         out[APP_MANAGER] = {"kind": "core"}
         for app in self._installed():
-            if app["id"].startswith("agent-") or app["id"] in out:
+            if self._who(app)["agent"] or app["id"] in out:
                 continue
             core = app["id"] in CORE_APPS or CORE_SLOTS & set(app.get("provides") or [])
             out[app["id"]] = {"kind": "core" if core else "app", "app": app}
@@ -251,7 +258,7 @@ class BoxStatus:
         if set(payload) - {"log", "lines"}:
             raise BoxError("invalid_payload", 400)
         if "log" not in payload:
-            return {"logs": [{"name": name, "kind": row["kind"]} for name, row in allowed.items()]}
+            return {"logs": [{"name": name, "kind": row["kind"], **({"who": self._who(row["app"])} if "app" in row else {})} for name, row in allowed.items()]}
         name, lines = payload["log"], payload.get("lines", DEFAULT_LINES)
         if not isinstance(name, str) or type(lines) is not int or not 1 <= lines <= MAX_LINES:
             raise BoxError("invalid_payload", 400)

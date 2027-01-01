@@ -95,8 +95,11 @@ it('reads the box through the gateway only while the owner has it on', async () 
 
 it('shows an agent only what it may use, and says plainly what is wrong', async () => {
   const names = (result: any, key: string) => JSON.parse(result.content[0].text)[key]
-  const apps = [{ id: 'notes' }, { id: 'mail' }, { id: 'vault', privacy: 'private' }, { id: 'mizel', provides: ['meeting-transcripts'] }, { id: 'agent-daily' }, { id: 'agent-other' }]
-  const logs = [{ name: 'wizardos-update', kind: 'update' }, { name: 'app-manager', kind: 'core' }, { name: 'notes', kind: 'app' }, { name: 'mail', kind: 'app' }]
+  const who = { agent: false, grantable: true, provides: [] }
+  const apps = [{ id: 'notes', who }, { id: 'mail', who }, { id: 'vault', who: { ...who, privacy: 'private' } }, { id: 'mizel', who: { ...who, provides: ['meeting-transcripts'] } },
+    { id: 'agent-daily', who: { ...who, agent: true } }, { id: 'agent-other', who: { ...who, agent: true } }]
+  const logs = [{ name: 'wizardos-update', kind: 'update' }, { name: 'app-manager', kind: 'core' }, { name: 'notes', kind: 'app', who }, { name: 'mail', kind: 'app', who },
+    { name: 'relay', kind: 'app', who: { ...who, grantable: false } }, { name: 'vault', kind: 'app', who: { ...who, privacy: 'private', grantable: false } }]
   const box = async (action: string, args: any) => (action === 'apps' ? { apps } : args.log ? { log: args.log, lines: [], left_out: 3 } : { logs })
   const tools = (over = {}) => boxStatusTools({ on: () => true, runtime: () => ({ box }) as any, allowed: () => new Set(['notes']), ...over })
   const seen = async (agent: string, over = {}) => names(await tools(over).call('box_apps', {}, agent), 'apps').map((a: any) => a.id)
@@ -104,6 +107,7 @@ it('shows an agent only what it may use, and says plainly what is wrong', async 
   expect(await seen('daily', { isPrivate: () => true })).toEqual(['notes', 'agent-daily'])
   expect(await seen('hermes', { allowed: () => null })).toEqual(['notes', 'mail', 'vault', 'mizel', 'agent-daily', 'agent-other'])
   expect(names(await tools().call('box_logs', {}, 'daily'), 'logs')).toEqual(['wizardos-update', 'notes'])
+  expect(names(await tools().call('box_logs', {}, 'hermes'), 'logs')).toEqual(['wizardos-update', 'app-manager', 'notes', 'relay'])
   expect((await tools().call('box_logs', { log: 'mail' }, 'daily'))?.content[0].text).toContain('You can read: wizardos-update, notes.')
   expect(names(await tools().call('box_logs', { log: 'notes' }, 'daily'), 'older_lines_left_out')).toBe(3)
 
