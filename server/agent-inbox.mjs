@@ -35,7 +35,6 @@ export const STALE_NOTE = 'No news for 6 h.'
 export const STALLED_NOTE = 'Stalled: no news for 6 h. Open it to see what happened.'
 export const LATE_NOTE = 'Stalled: past its deadline with no news. Open it to see what happened.'
 export const START_FAILED = 'Could not start this task. Open it or say it again.'
-export const SENT_NOTE = 'Sent here from Chats. Open it to read.'
 export const ROUTE_EXAMPLES = 50
 // Issue 629: the owner's "that should have gone to <agent>" corrections kept for the private router's label.
 export const AGENT_EXAMPLES = 50
@@ -308,9 +307,9 @@ export class AgentInboxStore {
     return Object.values(this.data.records).some(r => r.agent === (agent || 'hermes') && r.thread_id === thread && (r.sent_at || r.source === 'chats:send'))
   }
 
-  /** Background chats in the lists (wizard-ux issue 3383, switch `wizard/background-in-lists`): the hidden threads to
+  /** Background chats in the lists (wizard-ux issue 3383): the hidden threads to
    *  list again, [{ agent, thread }]. Only a thread the owner hid himself (sentByOwner) or one whose task still runs: a
-   *  task that finished hidden before the switch went on stays as it was, so nothing floods Inbox. */
+   *  task that finished hidden before that change stays as it was, so nothing floods Inbox. */
   hiddenToList(agent = 'hermes') {
     const threads = new Set(Object.values(this.data.records).filter(r => r.agent === agent && r.thread_id && !r.listed_at && !r.owner_turn_at).map(r => r.thread_id))
     return [...threads].filter(thread => this.mayHide(agent, thread) && !this.isListed(agent, thread)
@@ -355,28 +354,6 @@ export class AgentInboxStore {
       if (!at.has(r.thread_id) || t > at.get(r.thread_id)) at.set(r.thread_id, t)
     }
     return [...at].filter(([thread]) => !back.has(thread) && !skip.has(thread)).sort((a, b) => b[1] - a[1]).slice(0, limit).map(([thread]) => thread)
-  }
-
-  /** Send to inbox (wizard-ux issue 1570): the owner moves a visible thread into the background. The thread's record
-   *  (or a new one) becomes a worker record the Service may hide (`worker: true`, every `owner_turn_at` cleared), so
-   *  its next result reaches the sweep. `running`: a turn is still on its way, so the record waits for it; otherwise
-   *  the thread is already done and waits in the inbox as a result. Returns the record. */
-  sendToInbox(agent = 'hermes', thread = '', { title = '', ask = '', running = false } = {}) {
-    if (!THREAD_ID.test(String(thread))) throw Object.assign(new Error('invalid thread'), { status: 400 })
-    const dedupe = hash(`${agent}\nchats:send\n${thread}`).slice(0, 32)
-    let record = this.linked(agent, thread) || Object.values(this.data.records).find(r => r.agent === agent && r.dedupe_hash === dedupe) || null
-    if (!record) {
-      record = this.data.records[this.capture({ agent, thread_id: thread, source: 'chats:send', kind: 'note', title: clip(title, 60) || clip(ask, 60) || 'Background task', ask, dedupe_hash: dedupe }, { fields: { worker: true } }).record.id]
-    }
-    const t = this.now()
-    for (const r of Object.values(this.data.records)) if (r.agent === agent && r.thread_id === thread) { delete r.owner_turn_at; delete r.listed_at }
-    record.worker = true
-    record.sent_at = t
-    if (running) Object.assign(record, { state: 'running', kind: record.kind === 'needs_you' ? 'note' : record.kind })
-    else Object.assign(record, { state: 'new', kind: 'result', last_update: SENT_NOTE })
-    record.updated_at = t
-    this.#save()
-    return { ...record }
   }
 
   /** Open (wizard-ux issue 1570): the owner moves a hidden thread into the chat list. Like his own turn there, it is

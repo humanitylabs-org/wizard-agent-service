@@ -136,54 +136,45 @@ Switch off: the contract, Sent rows, records and quiet marks are exactly as befo
 Records default to `privacy_class: private`; `textForModel(record, { privateModel })` returns nothing of a private
 record for a non-private model, for the later steps that may ask a model to fill a missing title.
 
-## Hidden worker threads (wizard-ux issue 1569)
+## Threads an earlier version hid (wizard-ux issue 1569)
 
-A worker thread the Service starts for a capture (the orb dump, `worker: true` on its record) is hidden in Hermes, so it
-stays out of the chat list, Activity, Channels, unread counts and badges. Reading it by id still works, so every link
-(sweep card, Running view, Ready, notification) opens it; reading it never unhides it. `AgentInboxStore.mayHide` is the
-one rule for any later hide: only a Service-started worker thread (or one the owner sent there, below), never one the
-owner started. When the owner sends a turn in a hidden worker thread, the Service shows it again (Hermes `hidden: false`)
-and stamps `owner_turn_at` on its records, so it is never hidden after that. The shell's Running view reads
+Nothing hides a background task's chat or a chat sent to the inbox any more (wizard-ux issue 3383, below). A thread an
+earlier version hid stays readable by id, so every link (sweep card, Running view, Ready, notification) opens it;
+reading it never unhides it. `AgentInboxStore.mayHide` still names those threads: only one the Service started itself
+or one the owner sent to the inbox. When the owner sends a turn in one, the Service shows it again (Hermes
+`hidden: false`) and stamps `owner_turn_at` on its records. The shell's Running view reads
 `GET /wizard/v1/agent-inbox?state=running,stale`.
 
 ## Open and Send to inbox (wizard-ux issue 1570)
 
-One tap fixes a wrong routing either way. Main agent only (its threads are the only hidden ones); a routed agent's
-thread answers 409 `main_only`.
+Main agent only (and the private default agent, issue 631); a routed agent's thread answers 409 `main_only`.
 
 - `POST /wizard/v1/agent-inbox/open` `{ thread_id, utterance? }` -> `{ record, hidden: false, example }`: Hermes
-  `hidden: false`, then `owner_turn_at` on the thread's records, so nothing hides it again until the owner sends it back.
-- `POST /wizard/v1/agent-inbox/send` `{ thread_id, title?, utterance? }` -> `{ record, hidden: true, example }`: refused
-  with 409 `pinned` for a thread the owner pinned (ui-preferences `pinnedChats`, or Hermes `pinned`), and with 409
-  `daily_thread` / `alerts_thread` for a Daily day thread or a thread filed in a Daily or Alerts channel (read from
-  channels.sqlite, Channels switch on or off). Hermes `hidden: true`, then the thread's record (or a new one, source
-  `chats:send`) becomes a worker record with `owner_turn_at` cleared: `running` while a turn is still on its way (its
-  status line updates it as usual), otherwise a result waiting for the next sweep. Sending is the owner's own choice, so
-  it is the one way a thread he started becomes a worker thread.
+  `hidden: false`, then `owner_turn_at` on the thread's records. For threads hidden by an earlier version.
+- `POST /wizard/v1/agent-inbox/send` `{ thread_id }` -> `{ record: null, hidden: false, example: null }` (an older
+  shell's Send to inbox): places the chat in the visible Inbox, as `place` does below. Refused with 409 `pinned` for a
+  thread the owner pinned (ui-preferences `pinnedChats`, or Hermes `pinned`), and with 409 `daily_thread` /
+  `alerts_thread` for a Daily day thread or a thread filed in a Daily or Alerts channel.
 
-Each tap stores one example `{ at, utterance, chosen, wanted, privacy_class }` (the words said, else the record's ask;
+Each Open stores one example `{ at, utterance, chosen, wanted, privacy_class }` (the words said, else the record's ask;
 newest first, 50 kept). The orb router (`/wizard/v1/route` with the dump route) puts the latest 8 into its prompt as
 few-shot lines, only when the router is private (`privateRouter`, by endpoint host). No retraining.
 
-## Background chats in the lists (wizard-ux issue 3383, switch `wizard/background-in-lists`, off by default)
+## Background chats in the lists (wizard-ux issue 3383)
 
-With the switch on (Look file; env `WIZARD_BACKGROUND_LISTS` `1` forces it on, `0` off) no conversation is kept out of
-the chat list because its work runs in the background:
+No conversation is kept out of the chat list because its work runs in the background:
 
-- A background task's thread is created listed (`listed_at` on its record) instead of hidden.
-- The next `GET /wizard/v1/agent-inbox` lists again, once, each thread the owner's Send to inbox hid before and each
-  hidden task still running: Hermes `hidden: false`, `listed_at` on its records, nothing else. Archive, snooze, project,
-  messages and record states stay, so the signal sweep reads them as before. Tasks that finished hidden before the
-  switch went on stay hidden (Chats search still finds them).
+- A background task's thread is an ordinary listed chat from the start (`listed_at` on its record).
+- `GET /wizard/v1/agent-inbox` lists again, once, each thread an earlier version's Send to inbox hid and each hidden
+  task still running: Hermes `hidden: false`, `listed_at` on its records, nothing else. Archive, snooze, project,
+  messages and record states stay, so the signal sweep reads them as before. Tasks that finished hidden before stay
+  hidden (Chats search still finds them).
 - `POST /wizard/v1/agent-inbox/place` `{ thread_id, agent?, on? }` -> `{ placed: { agent, thread_id, at } }`: the
   shell's Send to inbox from Sent. The chat is in the visible Inbox because he put it there; `on: false` takes it back
   (`placed: null`). No Hermes write, no turn, no record, no read mark. The newest 500 are kept, and
   `GET /wizard/v1/agent-inbox` carries them as `placed`. The shell lets his next message there, or a later
   "Didn't need me" vote, win over it.
-- `POST .../send` (a shell from before the switch) hides nothing and places the chat the same way, and "Didn't need a
-  reply" on a Sent row only teaches the router.
-
-Turning the switch off hides nothing again; new background tasks are hidden as before.
+- "Didn't need a reply" on a Sent row only teaches the router.
 
 ## Signal sweep card (issue 550)
 
@@ -291,7 +282,7 @@ Routes (owner only; WIZARD_AGENT_INBOX=0 -> 404):
   kept 10 s, dropped when the owner changes that thread). The shell's Sent leaves those threads out.
 - `GET /wizard/v1/sent/<id>` -> `{ row }`.
 - `POST /wizard/v1/sent/<id>/correct {should_reply: true|false}`: "Should have replied" on a background row is Open,
-  "Didn't need a reply" on a visible row is Send to inbox (same refusals: pinned, Daily, Alerts, main only). Each is
+  "Didn't need a reply" on a visible row only teaches the router (the chat stays listed). Each is
   one route example; its id is the row's `correction_id`. Already right -> `{ changed: false }`.
 
 The nightly check flags rows still without a final state (done, needs_you, failed) 6 h after they were sent
@@ -335,7 +326,7 @@ answers `{ typed_routing }` alone. This is read-only and served with the switch 
 With the switch on and the gate met, the shell asks before it opens a typed new main-agent chat:
 `POST /wizard/v1/route {text, source: "typed", accept_dump: true, idempotency_key?}` (owner same-origin JSON). The
 box decides with the same guess as the shadow one (his words, an exact earlier correction, a private router only,
-5 s). A task answers `cmd.route: dump` with `record_id` / `thread_id` after starting the orb's hidden worker (record
+5 s). A task answers `cmd.route: dump` with `record_id` / `thread_id` after starting the orb's worker (record
 `source: typed:dump`; the worker's run note says the owner typed it and is not watching); the Sent row is `source:
 typed`, `route: dump` (or reminder), with `would_route`. It waits in Sent › Working and comes back to Inbox only for a
 blocker or a failure, as an orb dump does. "Should have replied" on it opens the thread, teaches the router (one route

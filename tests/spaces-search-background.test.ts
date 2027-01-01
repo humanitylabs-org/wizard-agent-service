@@ -5,15 +5,17 @@
 import { expect, it } from 'vitest'
 import { scene, owner } from '../qa/agent-parity/fixture.mjs'
 import { AgentInboxStore } from '../server/agent-inbox.mjs'
+import { join } from 'node:path'
+import { legacySent } from './legacy-sent'
 
-for (const hideHidden of [true, false]) it(`spaces_search_threads finds a chat sent to the inbox, marked background, and still skips plain hidden threads (listing ${hideHidden ? 'without' : 'with'} hidden rows)`, async () => {
-  const s: any = await scene('main', { agentBridge: true, bridgeWriteSkills: false, mcpToken: 'parity-main-gateway', agentGatewayUrl: 'http://gateway/wizard/mcp', agentInbox: true, fixtureHideHidden: hideHidden })
+for (const hideHidden of [true, false]) it(`spaces_search_threads finds a chat an earlier version hid with Send to inbox, marked background, and still skips plain hidden threads (listing ${hideHidden ? 'without' : 'with'} hidden rows)`, async () => {
+  const s: any = await scene('main', ({ root }: any) => {
+    legacySent(new AgentInboxStore(join(root, 'agent-inbox.json')), 'wizard_meet_1', 'Meet Wiz')
+    return { agentBridge: true, bridgeWriteSkills: false, mcpToken: 'parity-main-gateway', agentGatewayUrl: 'http://gateway/wizard/mcp', agentInbox: true, fixtureHideHidden: hideHidden, agentInboxStatePath: join(root, 'agent-inbox.json') }
+  })
   try {
-    s.sessions.set('wizard_meet_1', { id: 'wizard_meet_1', title: 'Meet Wiz', source: 'wizard-mobile', created_at: 1, messages: [{ role: 'user', timestamp: 2, content: 'hello' }, { role: 'assistant', timestamp: 3, content: 'Hi, I am Wiz.' }] })
+    s.sessions.set('wizard_meet_1', { id: 'wizard_meet_1', title: 'Meet Wiz', source: 'wizard-mobile', created_at: 1, hidden: true, messages: [{ role: 'user', timestamp: 2, content: 'hello' }, { role: 'assistant', timestamp: 3, content: 'Hi, I am Wiz.' }] })
     s.sessions.set('wizard_worker_1', { id: 'wizard_worker_1', title: 'Meet the worker', source: 'wizard-mobile', created_at: 1, hidden: true, messages: [{ role: 'assistant', timestamp: 2, content: 'done' }] })
-    const sent = await fetch(`${s.origin()}/wizard/v1/agent-inbox/send`, { method: 'POST', headers: { ...owner, 'content-type': 'application/json', Connection: 'close' }, body: JSON.stringify({ thread_id: 'wizard_meet_1' }) })
-    expect(sent.status).toBe(200)
-    expect(s.sessions.get('wizard_meet_1').hidden).toBe(true)
     const search = async (query: string) => {
       const r = await s.agentMcp('tools/call', { name: 'spaces_search_threads', arguments: { query } })
       const result = (await r.json()).result
@@ -35,12 +37,12 @@ for (const hideHidden of [true, false]) it(`spaces_search_threads finds a chat s
 it('sentThreads lists only chats still in the background, skipping listed ones before the limit', () => {
   let t = Date.parse('2026-12-11T10:00:00Z')
   const store = new AgentInboxStore('', { now: () => (t += 1000) })
-  store.sendToInbox('hermes', 'wizard_old_hidden', { title: 'Old hidden' })
+  legacySent(store, 'wizard_old_hidden', 'Old hidden')
   // 250 newer chats sent and opened again: none of them is in the background, so the old one is not pushed out.
-  for (let i = 0; i < 250; i++) { store.sendToInbox('hermes', `wizard_reopened_${i}`, { title: `R${i}` }); store.openFromInbox('hermes', `wizard_reopened_${i}`) }
+  for (let i = 0; i < 250; i++) { legacySent(store, `wizard_reopened_${i}`, `R${i}`); store.openFromInbox('hermes', `wizard_reopened_${i}`) }
   expect(store.sentThreads('hermes')).toEqual(['wizard_old_hidden'])
   // Sent again after an Open: back in the background.
-  store.sendToInbox('hermes', 'wizard_reopened_3', {})
+  legacySent(store, 'wizard_reopened_3')
   expect(store.sentThreads('hermes')).toEqual(['wizard_reopened_3', 'wizard_old_hidden'])
   // Listed ids are skipped before the limit.
   expect(store.sentThreads('hermes', { skip: new Set(['wizard_reopened_3']), limit: 1 })).toEqual(['wizard_old_hidden'])

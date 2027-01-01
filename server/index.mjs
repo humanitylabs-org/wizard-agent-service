@@ -231,8 +231,6 @@ server = createWizardServer({
   chatTab: envChoice(process.env.WIZARD_CHAT_TAB),
   // Answers in Inbox (issue 962): follows the owner's `wizard/answers-in-inbox` switch; '1' forces it on, '0' off.
   answersInbox: envChoice(process.env.WIZARD_ANSWERS_INBOX),
-  // Background chats in the lists (wizard-ux issue 3383): follows the owner's `wizard/background-in-lists` switch.
-  backgroundLists: envChoice(process.env.WIZARD_BACKGROUND_LISTS),
   offersLapse: envChoice(process.env.WIZARD_OFFERS_LAPSE),
   // Attention triage (issue 771): follows the owner's `wizard/attention-triage` switch; '1' forces it on, '0' off.
   attentionTriage: envChoice(process.env.WIZARD_ATTENTION_TRIAGE),

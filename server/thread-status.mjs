@@ -77,8 +77,6 @@ const cut = (text, from, to, replacement) => {
 // once with the verdict as its ask; progress notes, handoffs and agent-started updates never do. Only while the switch
 // is on are agents told about the key, so with it off no status carries it. Added after the done / fyi ask rule, which
 // both contracts (Wizard and Own reply styles) carry.
-// Background chats in the lists (wizard-ux issue 3383, owner switch, off by default): service.mjs listBackgroundChats.
-export const BACKGROUND_LISTS_SWITCH = 'wizard/background-in-lists'
 export const ANSWERS_INBOX_SWITCH = 'wizard/answers-in-inbox'
 const ANSWER_ANCHOR = 'For done and fyi, state the outcome in plain words.'
 export const ANSWER_RULE = ' When a done or fyi reply is the answer to a question or research request the owner himself asked you (typed or by voice), add "answer":true to the status line and make ask the one-line verdict followed by "Read the answer" ("Tinfoil would likely only need account ID checks. Read the answer"); that puts it in his Inbox once. Never add answer to progress notes, handoffs, build, ship or filing confirmations, or updates you started yourself, and never use needs_you only so an answer gets seen.'
