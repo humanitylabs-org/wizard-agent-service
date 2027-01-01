@@ -20,7 +20,9 @@ still takes confidential AI only.
 Level agents run through `LevelDriver` (`ops/agent-runtime/agent_access.py`): one Compose project on its own network
 `wizard-agent-<id>`. That network is internal and this box has no address on it, so the agent can open no port of the box
 (an app, sshd, a Docker API). Its way out is the `egress` sidecar (`agent_egress.py`, the restricted runtime's proxy without
-its list of sites): HTTPS to public names only, never a private, tailnet or own address. The Service reaches it over `agents/<id>/gateway/ingress.sock`, through the restricted runtime's edge.
+its list of sites): HTTPS to public names only, never a private, tailnet or own address. Own means what `ip addr` shows here (when that
+can't be read, no agent starts). A box behind NAT does not know the address its router has: a port the owner opened to the
+whole internet there is as open to the agent as to anyone. The Service reaches it over `agents/<id>/gateway/ingress.sock`, through the restricted runtime's edge.
 The Service can't write into the agent's home, so its files go to `managed/` and are copied in before every start.
 
 Its home is another account's, so the Service reads the pages a grant or the owner opens (memory, skills, notes) through
@@ -37,7 +39,14 @@ Tinfoil uses its own key and attestation proxy as before.
 A box with separate Linux accounts has the root-written `/etc/wizard-users/layout` (wizard-app-manager#1827). There each
 level runs as its own account, and every extra agent runs through this driver, whatever the switch says, so none runs as
 the account that owns Docker and the app data. A missing, shared or root account stops the start. Agents made before the
-layout existed move over when the Service starts. Imported host-profile agents can't run there yet (`access_import_unsupported`).
+layout existed move over when the Service starts. Imported host-profile agents can't start there yet
+(`access_import_unsupported`), only stop.
+
+One place starts an agent: `Runs` in `agent_runtime.py`. The HTTP API and the helper's own restarts (system skills, Claude's
+sign-in) all go through its `held`, which reads the record under the agent's lock and picks the driver from it; the older
+drivers refuse such an agent themselves. An agent that was an app in Runtipi loses that app when it moves to a level (its
+home stays), before its first start there and again when the helper starts, so a reboot, `wam` or a repair has nothing to
+start. No repair command takes an agent's app id.
 
 Without that file a level agent runs as the image's own user, 10000. `kept_by` in the state says what is true now, read from
 the running container: `account`, `container` (no Linux account of its own) or `shared` (the main agent, as the box owner).

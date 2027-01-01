@@ -54,18 +54,25 @@ def layout() -> dict:
     return {m[1]: m[2] for m in found if m} or {"unreadable": "1"}
 
 
-def own_addresses() -> list[str]:
-    """This box's own public addresses: public, and still the box."""
+def own_addresses(failure) -> list[str]:
+    """This box's own public addresses: public, and still the box. Unknown is no answer: then no agent starts."""
     try:
         run = subprocess.run(["ip", "-j", "addr"], capture_output=True, text=True, timeout=10, check=True)
         found = {row["local"] for link in json.loads(run.stdout) for row in link.get("addr_info", []) if row.get("local")}
     except (OSError, ValueError, subprocess.SubprocessError):
-        return []
+        raise failure("box_addresses_unknown", 503) from None
     return sorted(item for item in found if ipaddress.ip_address(item).is_global)
 
 
 def separate_accounts() -> bool:
     return bool(layout())
+
+
+def needs_level(agent: dict) -> bool:
+    """Runs through `LevelDriver` or not at all: an agent with a level, and on a box with separate accounts every extra
+    agent but the restricted runtime's, which has its own rules. Never asks the model."""
+    isolation = (agent.get("runtime") or {}).get("isolation")
+    return isolation == "level" or (isolation != "restricted" and separate_accounts())
 
 
 def level_of(agent: dict) -> str:
@@ -138,11 +145,6 @@ class LevelDriver:
         self.rt, self.agents, self.image, self.proxy_image = rt, agents, image, proxy_image
         self.access, self.main, self.builder_dir, self.before = access, main, builder_dir, before
 
-    def handles(self, agent: dict) -> bool:
-        if (agent.get("runtime") or {}).get("isolation") == "level":
-            return True
-        return not self.rt.restricted(agent) and not agent.get("imported") and separate_accounts()
-
     def project(self, agent_id: str) -> str:
         return f"agent-{agent_id}"
 
@@ -205,7 +207,7 @@ class LevelDriver:
         direct = ["api.anthropic.com", "platform.claude.com"]
         return self._sidecar(f"{NOBODY}:{NOBODY}", inline((HERE / "agent_egress.py").read_text(), *sources),
                              networks={"own": {"aliases": direct}, "uplink": {}}, sysctls={"net.ipv4.ip_unprivileged_port_start": "0"},
-                             environment={"EGRESS_ALLOWLIST_HOSTS": " ".join(direct), "EGRESS_DENY": " ".join(own_addresses())})
+                             environment={"EGRESS_ALLOWLIST_HOSTS": " ".join(direct), "EGRESS_DENY": " ".join(own_addresses(self.rt.RuntimeFailure))})
 
     @staticmethod
     def _login_volume(uid: int, gid: int) -> dict:
@@ -274,7 +276,7 @@ class LevelDriver:
         if not (self.agents.root / agent["id"] / "gateway" / "gateway.sock").is_socket():
             raise self.rt.RuntimeFailure("agent_socket_not_ready", 409)   # the Agent Service makes it first
         if self.before:
-            self.before(agent)   # the same agent as an app of the App Manager: two must never share a home
+            self.before(agent)   # no app of the App Manager is left that could run this agent as another account
         managed = self.agents.managed(agent["id"])
         managed.mkdir(mode=0o700, exist_ok=True)
         if (managed / ".env").is_file():
@@ -305,7 +307,7 @@ class LevelDriver:
         for folder in sorted(self.agents.root.iterdir()):
             try:
                 agent = self.agents.read(folder.name)
-                if self.handles(agent):
+                if needs_level(agent) and not agent.get("imported"):
                     found.append((agent, self.rt.hermes_uid(self.rt.container_for(self.project(agent["id"]), self.rt.service_names(agent)[0]))))
             except self.rt.RuntimeFailure:
                 continue
@@ -332,10 +334,13 @@ REPAIR_SECONDS = 560   # all steps together: the Agent Service's client waits 60
 
 
 class Repairs:
-    """POST /repair/run {command, app}. The owner's yes is the Agent Service's part (server/repairs.mjs)."""
+    """POST /repair/run {command, app}. The owner's yes is the Agent Service's part (server/repairs.mjs). An agent is no
+    app to repair, though it may be one in Runtipi: `agents()` are their app ids, and `retire()` takes the apps of agents
+    with an access level away before everything is started ({agent: "retry"} when one could not go)."""
 
-    def __init__(self, wam_path, installed, failure):
+    def __init__(self, wam_path, installed, failure, agents=set, retire=dict):
         self.wam_path, self.installed, self.failure, self.busy = wam_path, installed, failure, threading.Lock()
+        self.agents, self.retire = agents, retire
 
     def handle(self, action: str, payload) -> dict:
         if action != "run" or not isinstance(payload, dict) or set(payload) - {"command", "app"}:
@@ -347,7 +352,7 @@ class Repairs:
             raise self.failure("repair_unavailable", 503)
         app = ""
         if any("{app}" in step for step in steps):
-            app = next((known for known in self.installed() if known == payload.get("app")), "")
+            app = next((known for known in self.installed() - self.agents() if known == payload.get("app")), "")
             if not app:
                 raise self.failure("app_not_installed", 404)
         elif payload.get("app"):
@@ -355,6 +360,8 @@ class Repairs:
         if not self.busy.acquire(blocking=False):
             raise self.failure("repair_busy", 409)
         try:
+            if payload["command"] == "start-all" and "retry" in self.retire().values():
+                raise self.failure("old_app_not_removed", 503)
             output, code = "", 0
             for step in steps:
                 run = subprocess.run([sys.executable, "-m", "wam", *(app if part == "{app}" else part for part in step)],

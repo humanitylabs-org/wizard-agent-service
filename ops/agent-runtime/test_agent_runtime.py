@@ -270,15 +270,19 @@ class RestrictedDriverTest(unittest.TestCase):
         self.assertTrue(removed[0][2].startswith("agent-daily-sync-"))
 
     def test_only_restricted_agents_lock_per_agent(self):
-        restricted, runtipi = object(), object()
-        self.assertIs(ar.lifecycle_lock(runtipi, restricted, "a"), ar.LOCK)
-        self.assertIs(ar.lifecycle_lock(runtipi, None, "a"), ar.LOCK)
-        self.assertIs(ar.lifecycle_lock(restricted, restricted, "a"), ar.agent_lock("a"))
-        # A restricted action never waits for a Runtipi one.
-        with ar.LOCK:
-            lock = ar.lifecycle_lock(restricted, restricted, "b")
-            self.assertTrue(lock.acquire(timeout=1))
-            lock.release()
+        agents = self.tmp / "agents"
+        agent_folder(agents, "daily", {"uplink": "10.250.0.16/28", "sandbox": "10.251.0.16/28"})
+        agent_folder(agents, "old", None, isolation="")
+        runtipi = object()
+        runs = ar.Runs(ar.Agents(agents, None), runtipi, self.driver)
+        with runs.held("old", "start") as (_, chosen):
+            self.assertIs(chosen, runtipi)
+            self.assertTrue(ar.LOCK.locked() and ar.agent_lock("old").locked())
+            # A restricted action never waits for a Runtipi one.
+            with runs.held("daily", "start") as (_, chosen):
+                self.assertIs(chosen, self.driver)
+                self.assertTrue(ar.agent_lock("daily").locked())
+        self.assertFalse(ar.LOCK.locked() or ar.agent_lock("old").locked())
 
     def test_lifecycle_locks_are_per_agent(self):
         self.assertIs(ar.agent_lock("a"), ar.agent_lock("a"))

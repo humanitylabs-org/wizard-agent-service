@@ -40,9 +40,10 @@ LOGIN = Path("/run/login")
 
 def sync(managed: Path, home: Path, uid: int, gid: int) -> None:
     """The agent is stopped and controlled this folder before, so nothing in it is trusted: every item is built in a
-    fresh private folder and renamed into place, which replaces a planted link instead of following it."""
+    fresh private folder, and whatever lies in its place (a link, a file where a folder goes) is moved out first."""
     first = home.lstat().st_uid != uid
     work = Path(tempfile.mkdtemp(prefix=".wizard-sync.", dir=home))
+    aside = lambda path: path.rename(work / f"old-{len(os.listdir(work))}") if os.path.lexists(path) else None   # noqa: E731
     try:
         for item in sorted(managed.rglob("*")):
             rel = item.relative_to(managed)
@@ -51,8 +52,8 @@ def sync(managed: Path, home: Path, uid: int, gid: int) -> None:
                 continue
             if len(rel.parts) == 2:
                 parent = home / rel.parts[0]
-                if parent.is_symlink():
-                    parent.unlink()
+                if parent.is_symlink() or not parent.is_dir():
+                    aside(parent)
                 parent.mkdir(mode=0o700, exist_ok=True)
                 os.chown(parent, uid, gid, follow_symlinks=False)
             fresh, target = work / f"new-{len(os.listdir(work))}", home / rel
@@ -62,9 +63,8 @@ def sync(managed: Path, home: Path, uid: int, gid: int) -> None:
                 shutil.copyfile(item, fresh)
                 fresh.chmod(0o600)
             own(fresh, uid, gid)
-            if target.is_dir() and not target.is_symlink():
-                target.rename(work / f"old-{len(os.listdir(work))}")
-            fresh.replace(target)
+            aside(target)
+            fresh.rename(target)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     if first:   # a home another account owned before (an agent from before the separate accounts)

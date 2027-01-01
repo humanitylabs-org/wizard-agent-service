@@ -6,6 +6,7 @@ import http.server
 import json
 import os
 import pwd
+import socket
 import subprocess
 import sys
 import tempfile
@@ -104,8 +105,14 @@ class Levels(Box):
             self.assertIs(ar.driver_for(agent, object(), None, self.driver), self.driver)
             self.assertEqual(self.driver.document(agent)["services"]["agent-phil"]["environment"]["HERMES_UID"], "1001")
         imported = {**self.agent(None, "anthropic", isolation=""), "imported": {"schema": 1, "format": "hermes"}}
-        with self.assertRaisesRegex(ar.RuntimeFailure, "access_import_unsupported"):
-            ar.driver_for(imported, types.SimpleNamespace(agents=None), None, self.driver)
+        for action in ("apply", "start"):
+            with self.assertRaisesRegex(ar.RuntimeFailure, "access_import_unsupported"):
+                ar.driver_for(imported, types.SimpleNamespace(agents=None), None, self.driver, action)
+        self.assertIsInstance(ar.driver_for(imported, types.SimpleNamespace(agents=None), None, self.driver, "stop"), ar.ImportDriver)
+
+    def test_unknown_box_addresses_start_nothing(self):
+        with mock.patch.object(subprocess, "run", side_effect=FileNotFoundError("ip")), self.assertRaisesRegex(ar.RuntimeFailure, "box_addresses_unknown"):
+            self.driver.document(self.agent("no-app-access", "anthropic"))
 
     def test_a_missing_shared_or_root_account_starts_nothing(self):
         bad = [{**UIDS, "wizard-no-app-access": uid} for uid in (0, 1000, 1001)] + [{k: v for k, v in UIDS.items() if k != "wizard-no-app-access"}]
@@ -136,6 +143,139 @@ class Levels(Box):
         with mock.patch.object(ar, "docker") as docker:
             self.driver.stop(agent)
         self.assertEqual(docker.call_args[0][0], ["compose", "-p", "agent-phil", "stop"])
+
+
+class Runtipi:
+    """The App Manager as RuntipiDriver sees it: `running` are the app ids that run, `apps` the installed ones."""
+    def __init__(self, *apps):
+        self.apps, self.running, self.started, self.stuck, self.config = set(apps), set(apps), [], False, {}
+
+    def Config(self):   # noqa: N802
+        return self
+
+    def runtipi(self):
+        return self
+
+    def installed_ids(self, rt):
+        return set(self.apps)
+
+    def uninstall(self, c, app_id, force=False):
+        if self.stuck:
+            raise SystemExit("could not keep its data")
+        self.apps.discard(app_id)
+        self.running.discard(app_id)
+
+    def req(self, method, path, payload=None, timeout=0):
+        app = path.split("/")[2].split(":")[0]
+        if method == "PUT":
+            self.config[app] = payload
+        elif path.endswith("/start"):
+            self.started.append(app)
+            self.running.add(app)
+        elif path.endswith("/stop"):
+            self.running.discard(app)
+        return self.config.get(app, {"dockerCompose": "", "appEnv": ""})
+
+    def app(self, urn):
+        return {"app": {"status": self.wait_status(urn)}}
+
+    def wait_status(self, urn, want=None, timeout=0):
+        return "running" if urn.split(":")[0] in self.running else "stopped"
+
+
+class OneWayToStart(Box):
+    """An agent that was an app of the App Manager before this box had accounts, or before it had a level."""
+
+    def setUp(self):
+        super().setUp()
+        (self.root / "bundle" / "current" / "system-skills").mkdir(parents=True)
+        self.tipi = Runtipi("agent-phil", "wizard-mail")
+        old = object.__new__(ar.RuntipiDriver)
+        old.agents, old.cli, old.image, old.proxy_image = self.driver.agents, self.tipi, "hermes", ar.DEFAULT_PROXY_IMAGE
+        old.home_mount, old.builder_dir, old.wam_path = "stock", self.root / "bundle", self.root
+        old._claude_engine_source = lambda: {"type": "bind", "source": "/home/owner/.claude"}
+        old._running_claude_mount = lambda agent: None
+        self.old, self.runs = old, ar.runs_for(old, None, types.SimpleNamespace(data_folder=lambda: ""))
+
+    def test_no_restart_of_the_helper_starts_it_the_old_way(self):
+        for isolation in ("", "level"):   # its record before and after the Agent Service moved it
+            self.agent(None, "anthropic", isolation=isolation)
+            self.assertEqual((self.old.reconcile_builder_mounts(self.runs), self.old.reconcile_claude_logins(self.runs)), ({}, {}))
+            self.assertEqual((self.old.reconcile_builder_mounts(), self.old.reconcile_claude_logins()), ({}, {}))
+        self.assertEqual(self.tipi.started, [])
+
+    def test_a_move_to_a_level_during_a_restart_wins(self):
+        self.file.unlink()   # a plain box
+        self.agent(None, "anthropic", isolation="")
+        real = self.runs.run_by
+
+        def moved(driver):
+            found = real(driver)
+            self.agent("no-app-access", "anthropic")
+            return found
+        for restart in (self.old.reconcile_builder_mounts, self.old.reconcile_claude_logins):
+            self.agent(None, "anthropic", isolation="")
+            with mock.patch.object(self.runs, "run_by", moved):
+                self.assertEqual(restart(self.runs), {})
+        self.assertEqual(self.tipi.started, [])
+        self.agent(None, "anthropic", isolation="")
+        home = self.root / "agents" / "phil" / "home"
+        home.mkdir()
+        (home / ".env").write_text("")
+        self.assertEqual(self.old.reconcile_builder_mounts(self.runs), {"phil": "restarted"})   # a plain box, as before
+
+    def test_the_old_drivers_refuse_it_themselves(self):
+        for driver in (self.old, ar.ComposeDriver(self.driver.agents, "hermes", "proxy")):
+            for action in (driver.apply, driver.start):
+                with mock.patch.object(ar, "docker", side_effect=AssertionError("nothing may run")), self.assertRaisesRegex(ar.RuntimeFailure, "access_level_required"):
+                    action(self.agent(None, "anthropic", isolation=""))
+        self.assertEqual(self.tipi.started, [])
+
+    def test_its_old_app_is_gone_before_it_starts(self):
+        agent = self.agent("no-app-access", "local")
+        gateway = self.root / "agents" / "phil" / "gateway"
+        gateway.mkdir()
+        server = socket.socket(socket.AF_UNIX)
+        self.addCleanup(server.close)
+        server.bind(str(gateway / "gateway.sock"))
+        up = []
+
+        def docker(args, **kwargs):
+            if "up" in args:
+                up.append(set(self.tipi.apps))
+            return subprocess.CompletedProcess(args, 0, "", "")
+        with mock.patch.object(ar, "docker", docker), mock.patch.object(access, "own_addresses", lambda failure: []):
+            self.tipi.stuck = True
+            with self.assertRaisesRegex(ar.RuntimeFailure, "old_app_not_removed"):
+                self.runs.act("phil", "apply")
+            self.assertEqual(up, [])
+            self.tipi.stuck = False
+            self.assertEqual(self.runs.act(agent["id"], "apply")["driver"], "level")
+        self.assertEqual(up, [{"wizard-mail"}])
+
+    def test_a_stopped_agents_old_app_goes_when_the_helper_starts(self):
+        self.agent("no-app-access", "anthropic")
+        self.tipi.stuck = True
+        self.assertEqual((self.runs.retire_apps(), self.tipi.apps), ({"phil": "retry"}, {"agent-phil", "wizard-mail"}))
+        self.tipi.stuck = False
+        self.assertEqual((self.runs.retire_apps(), self.tipi.apps), ({"phil": "removed"}, {"wizard-mail"}))
+        self.assertEqual(self.runs.retire_apps(), {})
+
+    def test_no_repair_starts_an_agent(self):
+        self.agent("no-app-access", "anthropic")
+        ran = []
+        repairs = access.Repairs("/wam", lambda: self.tipi.installed_ids(None), ar.RuntimeFailure, agents=self.runs.app_ids, retire=self.runs.retire_apps)
+        with mock.patch.object(subprocess, "run", lambda command, **kwargs: ran.append(command[3:]) or subprocess.CompletedProcess(command, 0, "", "")):
+            for command in ("start", "restart", "update"):
+                with self.assertRaisesRegex(ar.RuntimeFailure, "app_not_installed"):
+                    repairs.handle("run", {"command": command, "app": "agent-phil"})
+            self.tipi.stuck = True
+            with self.assertRaisesRegex(ar.RuntimeFailure, "old_app_not_removed"):
+                repairs.handle("run", {"command": "start-all"})
+            self.assertEqual(ran, [])
+            self.tipi.stuck = False
+            repairs.handle("run", {"command": "start-all"})
+        self.assertEqual((ran, self.tipi.apps), ([["app", "start-all"]], {"wizard-mail"}))
 
 
 class Egress(unittest.TestCase):
@@ -331,6 +471,26 @@ class Sync(unittest.TestCase):
             self.assertEqual((os.listdir(outside), (outside / "secret").read_text()), (["secret"], "keep"))
             self.assertEqual((home / "memories" / "MEMORY.md").read_text(), "mine")
             self.assertFalse([name for name in os.listdir(home) if name.startswith(".wizard-sync")])
+
+    def test_nothing_the_agent_leaves_in_the_way_stops_its_next_start(self):
+        plants = {"a file": lambda path: path.write_text("x"), "a link to a folder": lambda path: path.symlink_to("/tmp"),
+                  "a dead link": lambda path: path.symlink_to("nowhere"), "a pipe": os.mkfifo, "a folder": lambda path: path.mkdir()}
+        for where in ("config.yaml", "skills", "skills/supervisor", "plugins", "plugins/wizard-supervisor-tools"):
+            for name, plant in plants.items():
+                with self.subTest(where=where, plant=name), tempfile.TemporaryDirectory() as d:
+                    managed, home = Path(d) / "managed", Path(d) / "home"
+                    for folder in ("skills/supervisor", "plugins/wizard-supervisor-tools"):
+                        (managed / folder).mkdir(parents=True)
+                        (managed / folder / "file").write_text(folder)
+                    (managed / "config.yaml").write_text("new")
+                    (home / where).parent.mkdir(parents=True, exist_ok=True)
+                    plant(home / where)
+                    signin.sync(managed, home, os.getuid(), os.getgid())
+                    self.assertEqual((home / "config.yaml").read_text(), "new")
+                    for folder in ("skills/supervisor", "plugins/wizard-supervisor-tools"):
+                        self.assertFalse((home / folder).is_symlink() or (home / folder).parent.is_symlink())
+                        self.assertEqual((home / folder / "file").read_text(), folder)
+                    self.assertEqual(sorted(os.listdir(home)), ["config.yaml", "plugins", "skills"])
 
 
 if __name__ == "__main__":

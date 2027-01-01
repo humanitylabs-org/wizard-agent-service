@@ -31,7 +31,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import fcntl
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import hmac
 import io
 import ipaddress
@@ -58,7 +58,7 @@ import socket
 import socketserver
 from pathlib import Path
 import hermes_lock
-from agent_access import Access, LevelDriver, Repairs, separate_accounts
+from agent_access import Access, LevelDriver, Repairs, needs_level, separate_accounts
 from box_status import BoxError, BoxStatus
 from incognito_runtime import IncognitoManager
 from usb_phone import PhoneError, UsbPhone
@@ -113,15 +113,9 @@ def has_builder_mount(volumes) -> bool:
 
 
 def agent_lock(agent_id: str) -> threading.Lock:
-    """One lifecycle lock per restricted agent: a slow or stuck agent never holds up the others."""
+    """One lifecycle lock per agent: a slow or stuck agent never holds up the others."""
     with _AGENT_LOCKS_GUARD:
         return _AGENT_LOCKS.setdefault(agent_id, threading.Lock())
-
-
-def lifecycle_lock(chosen, restricted_driver, agent_id: str) -> threading.Lock:
-    """Restricted agents share no state between lifecycle actions, so they lock per agent; every other driver
-    keeps the global lock (RuntipiDriver._install patches process-wide wam.private functions)."""
-    return agent_lock(agent_id) if restricted_driver is not None and chosen is restricted_driver else LOCK
 
 
 class RuntimeFailure(Exception):
@@ -553,6 +547,13 @@ def wizard_md(agent: dict) -> str:
 
 # ---------------------------------------------------------------- drivers
 
+def refuse_level(agent: dict) -> None:
+    """The last line of ComposeDriver and RuntipiDriver, which start an agent as the account that owns Docker (issue
+    1089): `Runs` never sends them such an agent, and no later caller can."""
+    if needs_level(agent):
+        raise RuntimeFailure("access_level_required", 409)
+
+
 class ComposeDriver:
     def __init__(self, agents: Agents, image: str, proxy_image: str, builder_dir: Path | None = None):
         self.agents, self.image, self.proxy_image = agents, image, proxy_image
@@ -572,6 +573,7 @@ class ComposeDriver:
         return path
 
     def apply(self, agent: dict) -> dict:
+        refuse_level(agent)
         self.agents.add_provider_keys(agent)
         path = self._file(agent)
         project = self.project(agent["id"])
@@ -582,6 +584,7 @@ class ComposeDriver:
         return {"ok": True, "driver": "compose", "project": project}
 
     def start(self, agent: dict) -> dict:
+        refuse_level(agent)
         self.agents.add_provider_keys(agent)
         docker(["compose", "-p", self.project(agent["id"]), "-f", str(self._file(agent)), "up", "-d"], timeout=1800)
         return {"ok": True}
@@ -1233,6 +1236,7 @@ class RuntipiDriver:
         return agent["runtime"]["app_id"] in self.cli.installed_ids(rt)
 
     def apply(self, agent: dict) -> dict:
+        refuse_level(agent)
         self.agents.add_provider_keys(agent)
         rt = self.cli.Config().runtipi()
         if not self._installed(rt, agent):
@@ -1279,6 +1283,7 @@ class RuntipiDriver:
             raise RuntimeFailure(f"stop_{stopped.get('status') or 'unknown'}"[:60])
 
     def start(self, agent: dict) -> dict:
+        refuse_level(agent)
         self.agents.add_provider_keys(agent)
         rt = self.cli.Config().runtipi()
         rt.req("POST", f"/app-lifecycle/{self.urn(agent)}/start", {}, timeout=300)
@@ -1293,26 +1298,33 @@ class RuntipiDriver:
         status = rt.wait_status(self.urn(agent), {"stopped"}, timeout=300)
         return {"ok": status == "stopped", "status": status}
 
-    def reconcile_builder_mounts(self, lock: threading.Lock = LOCK) -> dict:
+    def remove(self, agent: dict) -> bool:
+        """Takes the agent's app out of Runtipi, so nothing (Runtipi after a reboot, `wam`, a repair) can start this
+        agent there again. The agent's home is no part of the app and stays. False when there was no app."""
+        c = self.cli.Config()
+        if not self._installed(c.runtipi(), agent):
+            return False
+        try:
+            self.cli.uninstall(c, agent["runtime"]["app_id"], force=True)
+        except SystemExit as error:
+            sys.stderr.write(f"[agent-runtime] wam uninstall refused: {str(error)[:300]}\n")
+        if self._installed(c.runtipi(), agent):
+            raise RuntimeFailure("old_app_not_removed", 503)
+        return True
+
+    def reconcile_builder_mounts(self, runs: Runs | None = None) -> dict:
         """Issue 810: agents installed before this helper had the system-skills mount get it once, when the helper
         starts (an update brings a new helper). The Agent Service may have updated first, so its config change alone
         can't be relied on to apply it. A running agent is restarted once; a stopped one only gets the override.
         Returns {agent id: outcome}; 'retry' means Runtipi did not answer yet."""
         done: dict = {}
+        runs = runs or Runs(self.agents, self)
         builder = self._builder_source()
-        try:
-            ids = sorted(p.name for p in self.agents.root.iterdir() if p.is_dir() and ID_RE.match(p.name))
-        except OSError:
-            return done
-        for agent_id in ids:
+        for agent_id in runs.run_by(self):
             try:
-                agent = self.agents.read(agent_id)
-            except RuntimeFailure:
-                continue
-            if restricted(agent) or agent.get("imported") or agent["runtime"].get("admission") == "importing":
-                continue
-            try:
-                with lock:
+                with runs.held(agent_id, "start") as (agent, chosen):
+                    if chosen is not self:   # moved to an access level meanwhile
+                        continue
                     rt = self.cli.Config().runtipi()
                     if not self._installed(rt, agent):
                         continue
@@ -1343,40 +1355,33 @@ class RuntipiDriver:
             sys.stderr.write(f"[agent-runtime] system skills mount: {json.dumps(done, sort_keys=True)}\n")
         return done
 
-    def reconcile_in_background(self, tries: int = 10, wait_s: float = 60.0) -> threading.Thread:
+    def reconcile_in_background(self, runs: Runs, tries: int = 10, wait_s: float = 60.0) -> threading.Thread:
         def run():
             for attempt in range(tries):
-                if "retry" not in self.reconcile_builder_mounts().values():
+                if "retry" not in {*runs.retire_apps().values(), *self.reconcile_builder_mounts(runs).values()}:
                     return
                 time.sleep(wait_s)
         thread = threading.Thread(target=run, name="builder-mounts", daemon=True)
         thread.start()
         return thread
 
-    def reconcile_claude_logins(self, lock: threading.Lock = LOCK) -> dict:
+    def reconcile_claude_logins(self, runs: Runs | None = None) -> dict:
         """Issue 969: every standard Claude agent uses the /claude the running Claude engine mounts. `wam alongside`
         (or `--off`) moves the engine's sign-in after agents were installed, and nothing re-applies them, so they kept
         an orphaned copy of the login that expired. Checked when the helper starts and every few minutes: an agent
         whose override disagrees gets the right one, and a running agent is restarted once to pick it up.
         Returns {agent id: outcome} for the agents it changed; 'retry' means Runtipi did not answer yet."""
         done: dict = {}
+        runs = runs or Runs(self.agents, self)
         source = self._claude_engine_source()
         if not source:
             return done   # no single running engine: nothing to follow, change nothing
-        try:
-            ids = sorted(p.name for p in self.agents.root.iterdir() if p.is_dir() and ID_RE.match(p.name))
-        except OSError:
-            return done
-        for agent_id in ids:
+        for agent_id in runs.run_by(self):
             try:
-                agent = self.agents.read(agent_id)
-            except RuntimeFailure:
-                continue
-            if restricted(agent) or agent.get("imported") or agent["runtime"].get("admission") == "importing":
-                continue
-            want = self.claude_login_mount(agent, source)
-            try:
-                with lock:
+                with runs.held(agent_id, "start") as (agent, chosen):
+                    if chosen is not self:   # moved to an access level meanwhile
+                        continue
+                    want = self.claude_login_mount(agent, source)
                     rt = self.cli.Config().runtipi()
                     if not self._installed(rt, agent):
                         continue
@@ -1421,11 +1426,11 @@ class RuntipiDriver:
             return f"{found[0].get('Source')}:{CLAUDE_TARGET}"
         return "" if found[0].get("Name") == CLAUDE_LOGIN_VOLUME else None
 
-    def watch_claude_logins(self, every_s: float = 300.0) -> threading.Thread:
+    def watch_claude_logins(self, runs: Runs, every_s: float = 300.0) -> threading.Thread:
         def run():
             while True:
                 try:
-                    self.reconcile_claude_logins()
+                    self.reconcile_claude_logins(runs)
                 except Exception as error:  # noqa: BLE001  (keep watching)
                     sys.stderr.write(f"[agent-runtime] claude login check failed: {str(error)[:200]}\n")
                 time.sleep(every_s)
@@ -1586,7 +1591,7 @@ def guard_image_change(driver, agent):
 
 
 def lifecycle_action(driver, agent: dict, action: str) -> dict:
-    """Called only under lifecycle_lock; a stop returns its seal atomically."""
+    """Called only by Runs.act, under the agent's locks; a stop returns its seal atomically."""
     if isinstance(driver, ImportDriver):
         # Imports have no compose generation. Absence in a compose label lookup
         # MUST NOT mint a false stopped seal for an actually running import.
@@ -2388,29 +2393,115 @@ class ImportDriver:
         return self._action(agent, 'apply')
 
 
-def driver_for(agent: dict, driver, restricted_driver, level_driver=None):
+def driver_for(agent: dict, driver, restricted_driver, level_driver=None, action: str = ""):
     """A restricted agent runs only in the restricted runtime; it never falls back to the default driver. Nor does an
     agent with an access level, or any extra agent of a box with separate accounts (issue 1089)."""
-    if level_driver is not None and level_driver.handles(agent):
-        return level_driver
-    if (agent.get("runtime") or {}).get("isolation") == "level":
-        raise RuntimeFailure("level_runtime_unavailable", 503)
+    if needs_level(agent):
+        if agent.get("imported"):
+            # It runs as this helper's own account, which there owns Docker and the app data: it may only stop.
+            if action in ("apply", "start"):
+                raise RuntimeFailure("access_import_unsupported", 409)
+        elif level_driver is None:
+            raise RuntimeFailure("level_runtime_unavailable", 503)
+        else:
+            return level_driver
     if restricted(agent):
         if restricted_driver is None:
             raise RuntimeFailure("restricted_runtime_unavailable", 503)
         return restricted_driver
     if agent.get('imported') == {'schema': 1, 'format': 'hermes'}:
-        if separate_accounts():   # it runs as this helper's own account, which there owns Docker and the app data
-            raise RuntimeFailure("access_import_unsupported", 409)
         return ImportDriver(driver.agents)
     return driver
 
 
+class Runs:
+    """The one place that starts, stops or re-applies an extra agent (issue 1089): the HTTP API and the helper's own
+    restarts (system skills, Claude's sign-in) all come through `held`. It reads the record under the agent's lock and
+    picks the driver from it, so an agent that moved to an access level is never started the old way, whoever asks."""
+
+    def __init__(self, agents: Agents, driver, restricted_driver=None, level_driver=None):
+        self.agents, self.driver, self.restricted_driver, self.level_driver = agents, driver, restricted_driver, level_driver
+
+    def driver_for(self, agent: dict, action: str = ""):
+        return driver_for(agent, self.driver, self.restricted_driver, self.level_driver, action)
+
+    @contextmanager
+    def held(self, agent_id: str, action: str):
+        """(record, driver) under the agent's lock. Restricted and level agents share no state between agents; every
+        other driver also takes the global lock (RuntipiDriver._install patches process-wide wam.private functions)."""
+        with agent_lock(agent_id), import_process_lock(self.agents, agent_id):
+            agent = self.agents.read(agent_id)
+            chosen = self.driver_for(agent, action)
+            own = chosen is self.level_driver or (self.restricted_driver is not None and chosen is self.restricted_driver)
+            with nullcontext() if own else LOCK:
+                yield agent, chosen
+
+    def act(self, agent_id: str, action: str) -> dict:
+        with self.held(agent_id, action) as (agent, chosen):
+            return lifecycle_action(chosen, agent, action)
+
+    def records(self) -> list[dict]:
+        found = []
+        try:
+            ids = sorted(p.name for p in self.agents.root.iterdir() if p.is_dir() and ID_RE.match(p.name))
+        except OSError:
+            return found
+        for agent_id in ids:
+            try:
+                found.append(self.agents.read(agent_id))
+            except RuntimeFailure:
+                continue
+        return found
+
+    def run_by(self, driver) -> list[str]:
+        """The installed agents whose record names `driver` now. `held` decides again under the lock."""
+        found = []
+        for agent in self.records():
+            if restricted(agent) or agent.get("imported") or agent["runtime"].get("admission") == "importing":
+                continue
+            try:
+                if self.driver_for(agent) is driver:
+                    found.append(agent["id"])
+            except RuntimeFailure:
+                continue
+        return found
+
+    def app_ids(self) -> set[str]:
+        """The Runtipi app ids that are agents: only this class starts those."""
+        return {agent["runtime"].get("app_id") for agent in self.records()}
+
+    def retire(self, agent: dict) -> bool:
+        """A level agent's app from before it had a level leaves Runtipi. Called with the agent's lock held."""
+        if not isinstance(self.driver, RuntipiDriver):
+            return False
+        with LOCK:
+            return self.driver.remove(agent)
+
+    def retire_apps(self) -> dict:
+        """The same for every level agent at once, also a stopped one that nothing will apply. {agent id: outcome}."""
+        done: dict = {}
+        if self.level_driver is None or not isinstance(self.driver, RuntipiDriver):
+            return done
+        for agent_id in self.run_by(self.level_driver):
+            try:
+                with self.held(agent_id, "stop") as (agent, chosen):
+                    if chosen is self.level_driver and self.retire(agent):
+                        done[agent_id] = "removed"
+            except Exception as error:  # noqa: BLE001  (Runtipi not up yet after a reboot: try again later)
+                sys.stderr.write(f"[agent-runtime] old app of {agent_id}: {str(error)[:200]}\n")
+                done[agent_id] = "retry"
+        if done:
+            sys.stderr.write(f"[agent-runtime] old apps of agents with an access level: {json.dumps(done, sort_keys=True)}\n")
+        return done
+
+
 def make_handler(token: str, agents: Agents, driver, main_container: str = "", restricted_driver=None, incognito_manager=None,
-                 main_agent: MainAgent | None = None, level_driver=None):
+                 main_agent: MainAgent | None = None, runs: Runs | None = None):
     # Production constructs/reaps the manager before serving. Non-Incognito helper clients and
     # lightweight handler fixtures must not gain a Docker dependency or background reaper.
     manager_lock = threading.Lock()
+    runs = runs or Runs(agents, driver, restricted_driver)
+    level_driver = runs.level_driver
     phone = UsbPhone()
     try:
         wam = driver.cli.Config()
@@ -2418,7 +2509,8 @@ def make_handler(token: str, agents: Agents, driver, main_container: str = "", r
     except (Exception, SystemExit):  # noqa: BLE001  (no App Manager, or its settings can't be read: the usual places)
         box = BoxStatus(docker_cmd)
     access = Access(RuntimeFailure, rootless_docker)
-    repairs = Repairs(getattr(driver, "wam_path", None), lambda: driver.cli.installed_ids(driver.cli.Config().runtipi()), RuntimeFailure)
+    repairs = Repairs(getattr(driver, "wam_path", None), lambda: driver.cli.installed_ids(driver.cli.Config().runtipi()), RuntimeFailure,
+                      agents=runs.app_ids, retire=runs.retire_apps)
 
     def access_action(action, payload):   # issue 1089, agent_access.py
         main = main_agent or MainAgent(getattr(agents, "root", None), main_container)
@@ -2459,7 +2551,7 @@ def make_handler(token: str, agents: Agents, driver, main_container: str = "", r
             body = BoundedReader(self.rfile, length)
             try:
                 agent = agents.read(agent_id)
-                chosen = driver_for(agent, driver, restricted_driver, level_driver)
+                chosen = runs.driver_for(agent)
                 meta = {"filename": self.headers.get("X-Wizard-Filename", ""), "sha256": self.headers.get("X-Wizard-Sha256", "")}
                 result, code = place_stream(chosen, agent, meta, body, length), 200
             except RuntimeFailure as error:
@@ -2574,7 +2666,7 @@ def make_handler(token: str, agents: Agents, driver, main_container: str = "", r
                         agent = agents.read(agent_id)
                         # The manager needs the real restricted driver's project lookup
                         # for a read-only seed exec, never a normal-runtime fallback.
-                        chosen = driver_for(agent, driver, restricted_driver, level_driver)
+                        chosen = runs.driver_for(agent)
                         if chosen is not driver:
                             raise RuntimeFailure("incognito_unsupported_runtime", 409)
                         result = incognito.start(agent, sid)
@@ -2585,7 +2677,7 @@ def make_handler(token: str, agents: Agents, driver, main_container: str = "", r
                     self._json(200, result)
                     return
                 agent = agents.read(agent_id)
-                chosen = driver_for(agent, driver, restricted_driver, level_driver)
+                chosen = runs.driver_for(agent)
                 if action == "place":
                     if not isinstance(payload, dict):
                         raise RuntimeFailure("invalid_payload", 400)
@@ -2604,10 +2696,7 @@ def make_handler(token: str, agents: Agents, driver, main_container: str = "", r
                 if action == "deliver":
                     self._json(200, deliver(chosen, agent, payload))
                     return
-                with lifecycle_lock(chosen, chosen if isinstance(chosen, LevelDriver) else restricted_driver, agent_id), import_process_lock(agents, agent_id):
-                    agent = agents.read(agent_id)
-                    result = lifecycle_action(chosen, agent, action)
-                self._json(200, result)
+                self._json(200, runs.act(agent_id, action))
             except RuntimeFailure as error:
                 self._json(error.status, {"error": error.code})
             except Exception as error:  # noqa: BLE001
@@ -2618,15 +2707,13 @@ def make_handler(token: str, agents: Agents, driver, main_container: str = "", r
     return Handler
 
 
-def level_driver_for(driver, main_agent: MainAgent) -> LevelDriver:
-    """The level driver beside the box's default one, which hands over an agent it runs already (issue 1089)."""
-    def stop_app(agent: dict) -> None:
-        if driver._installed(driver.cli.Config().runtipi(), agent):
-            driver._stopped(agent)
-
-    runtipi = isinstance(driver, RuntipiDriver)
-    return LevelDriver(sys.modules[__name__], driver.agents, driver.image, driver.proxy_image, Access(RuntimeFailure, rootless_docker), main_agent,
-                       builder_dir=driver._builder_source if runtipi else driver.builder_dir, before=stop_app if runtipi else None)
+def runs_for(driver, restricted_driver, main_agent: MainAgent) -> Runs:
+    """Every way this box runs an extra agent, the access levels (issue 1089) included."""
+    runs = Runs(driver.agents, driver, restricted_driver)
+    runs.level_driver = LevelDriver(sys.modules[__name__], driver.agents, driver.image, driver.proxy_image, Access(RuntimeFailure, rootless_docker),
+                                    main_agent, before=runs.retire,
+                                    builder_dir=driver._builder_source if isinstance(driver, RuntipiDriver) else driver.builder_dir)
+    return runs
 
 
 class UnixHTTPServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
@@ -2734,8 +2821,8 @@ def main(argv: list[str] | None = None) -> int:
     incognito = IncognitoManager(driver, docker=docker, failure=RuntimeFailure, image=DEFAULT_IMAGE,
         proxy_image=DEFAULT_PROXY_IMAGE, container_for=container_for, owner=args.incognito_owner)
     main_agent = MainAgent(agents.root, args.main_container, args.main_hermes_home, args.main_hermes_python)
-    level_driver = level_driver_for(driver, main_agent)
-    handler = make_handler(token, agents, driver, args.main_container, restricted_driver, incognito, main_agent, level_driver)
+    runs = runs_for(driver, restricted_driver, main_agent)
+    handler = make_handler(token, agents, driver, args.main_container, restricted_driver, incognito, main_agent, runs)
     server = None
     def terminate(signum, frame):
         raise SystemExit(0)
@@ -2744,8 +2831,8 @@ def main(argv: list[str] | None = None) -> int:
         server, where = serve(args.port, args.socket, handler)
         sys.stderr.write(f"[agent-runtime] {args.driver} driver on {where}, agents in {agents.root}\n")
         if isinstance(driver, RuntipiDriver):
-            driver.reconcile_in_background()   # issue 810: earlier agents get the system-skills mount once
-            driver.watch_claude_logins()       # issue 969: agents follow the Claude app's sign-in after `wam alongside`
+            driver.reconcile_in_background(runs)   # issues 810, 1089: the system-skills mount once; no app left of a level agent
+            driver.watch_claude_logins(runs)       # issue 969: agents follow the Claude app's sign-in after `wam alongside`
         server.serve_forever()
     finally:
         incognito.close()

@@ -272,7 +272,7 @@ class OfflineCensusTest(unittest.TestCase):
         self.app_status = 'running'
         real_census = ar.offline_census
         def locked_census(chosen, agent):
-            self.assertTrue(ar.lifecycle_lock(driver, None, 'fixture').locked())
+            self.assertTrue(ar.LOCK.locked() and ar.agent_lock('fixture').locked())
             self.assertEqual(self.app_status, 'stopped')
             self.assertEqual(self.container, '')
             return real_census(chosen, agent)
@@ -286,7 +286,7 @@ class OfflineCensusTest(unittest.TestCase):
                 with urllib.request.urlopen(req, timeout=5) as response:
                     result = json.load(response)
                 self.assertEqual(result['census']['ids'], ['private-id'])
-            self.assertFalse(ar.lifecycle_lock(driver, None, 'fixture').locked())
+            self.assertFalse(ar.LOCK.locked() or ar.agent_lock('fixture').locked())
         finally:
             server.shutdown(); thread.join(timeout=5); server.server_close()
 
