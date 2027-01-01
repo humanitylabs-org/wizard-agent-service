@@ -231,6 +231,8 @@ server = createWizardServer({
   // Private first (issue 545): a fresh install's default agent is a private Tinfoil agent; Claude/ChatGPT switch on
   // the standard agent. Follows the owner's `wizard/private-first-setup` switch; '1' forces it on, '0' off.
   privateFirst: envChoice(process.env.WIZARD_PRIVATE_FIRST),
+  // Access levels (issue 1089): follows the owner's `wizard/access-levels` switch; '1' forces it on, '0' off.
+  accessLevels: envChoice(process.env.WIZARD_ACCESS_LEVELS),
   // Smart inbox (issue 667): follows the owner's `wizard/smart-inbox` switch; '1' forces it on, '0' off.
   smartInbox: envChoice(process.env.WIZARD_SMART_INBOX),
   // Scheduled app checks (issue 1035); unset follows the owner's wizard/scheduled-app-checks switch.

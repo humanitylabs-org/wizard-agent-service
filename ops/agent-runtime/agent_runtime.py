@@ -20,6 +20,8 @@ Drivers:
              Runtipi, then Runtipi's lifecycle API for start/stop. `--home-mount alongside` adds a Runtipi
              user-config override so the container mounts <agents-dir>/<id>/home (alongside boxes keep agents in
              ~/.wizard-os/agents, outside Runtipi's app-data).
+    level    an agent with an access level, and every extra agent of a box with separate Linux accounts (issue 1089,
+             agent_access.py): its own account, network and home, whatever model it uses.
     compose  plain `docker compose -p agent-<id>` (test boxes without Runtipi).
 
 Errors are short symbolic codes; secrets are never returned or logged.
@@ -56,6 +58,7 @@ import socket
 import socketserver
 from pathlib import Path
 import hermes_lock
+from agent_access import Access, LevelDriver, Repairs, separate_accounts
 from box_status import BoxError, BoxStatus
 from incognito_runtime import IncognitoManager
 from usb_phone import PhoneError, UsbPhone
@@ -317,9 +320,9 @@ class Agents:
         """Where the Service writes a restricted agent's managed files (.env, config.yaml); synced into its home."""
         return self.root / agent_id / "managed"
 
-    def add_provider_keys(self, agent: dict) -> None:
+    def add_provider_keys(self, agent: dict, folder: Path | None = None) -> None:
         """The Service writes .env without provider keys; add the ones this agent's provider needs."""
-        env_path = (self.managed(agent["id"]) if restricted(agent) else self.home(agent["id"])) / ".env"
+        env_path = (folder or (self.managed(agent["id"]) if restricted(agent) else self.home(agent["id"]))) / ".env"
         try:
             lines = env_path.read_text().splitlines()
         except PermissionError:
@@ -919,7 +922,7 @@ class RuntipiDriver:
 
     def __init__(self, agents: Agents, image: str, proxy_image: str, wam_path: Path, home_mount: str):
         self.agents, self.image, self.proxy_image = agents, image, proxy_image
-        self.home_mount = home_mount
+        self.home_mount, self.wam_path = home_mount, wam_path
         self.builder_dir = None   # None: wam's own home/builder (issue 810)
         sys.path.insert(0, str(wam_path))
         from wam import cli, private  # noqa: PLC0415  (wam is Miguel's; imported, never edited)
@@ -1451,7 +1454,8 @@ def runtime_home(driver, agent: dict) -> Path:
 def read_index(driver, agent: dict, *, ids: bool = False) -> dict:
     home = runtime_home(driver, agent)
     try:
-        if not restricted(agent):
+        uid, image = driver.reader(agent) if isinstance(driver, LevelDriver) else (AGENT_UID, SIDECAR_IMAGE)
+        if not restricted(agent) and not isinstance(driver, LevelDriver):
             return index_snapshot(home, ids)
         # Restricted homes belong to 10000:10000 and are 0700. Never chmod them
         # or read as the helper owner/root. Reuse the home-sync sidecar image,
@@ -1460,10 +1464,10 @@ def read_index(driver, agent: dict, *, ids: bool = False) -> dict:
         script = Path(__file__).with_name('offline_index.py').read_text()
         try:
             run = docker(["run", "--rm", "--name", name, "--network", "none", "--read-only",
-                          "--user", f"{AGENT_UID}:{AGENT_UID}", "--cap-drop", "ALL",
+                          "--user", f"{uid}:{uid}", "--cap-drop", "ALL",
                           "--security-opt", "no-new-privileges:true", "--pids-limit", "32", "--memory", "128m",
                           "--mount", f"type=bind,src={home},dst=/opt/data,readonly",
-                          "--entrypoint", "python3", SIDECAR_IMAGE, "-c", script,
+                          "--entrypoint", "python3", image, "-c", script,
                           "/opt/data", "ids" if ids else "stat"], timeout=30)
         except subprocess.TimeoutExpired:
             docker(["rm", "-f", name], timeout=10, check=False)
@@ -1596,7 +1600,7 @@ def lifecycle_action(driver, agent: dict, action: str) -> dict:
         return inspect_runtime(driver, agent)[0]
     if action == 'census':
         return offline_census(driver, agent)
-    if action in ('apply', 'start') and not agent.get('imported') and isinstance(driver, (ComposeDriver, RuntipiDriver, RestrictedDriver)):
+    if action in ('apply', 'start') and not agent.get('imported') and isinstance(driver, (ComposeDriver, RuntipiDriver, RestrictedDriver, LevelDriver)):
         guard_image_change(driver, agent)
     result = getattr(driver, action)(agent)
     if action == 'stop' and result.get('ok') is not False:
@@ -1696,6 +1700,25 @@ def deliver(driver, agent: dict, payload: dict, *, container: str = "", user: st
 MAIN_ENGINE_SERVICES = ("hermes-agent-engine", "hermes-agent")   # a fresh box's hermes-agent app (Runtipi)
 HERMES_LAUNCHERS = (".local/bin/hermes", ".local/share/pipx/venvs/hermes-agent/bin/hermes",
                     ".local/pipx/venvs/hermes-agent/bin/hermes", ".local/share/uv/tools/hermes-agent/bin/hermes")
+
+
+def hermes_uid(cid: str) -> int | None:
+    """The account Hermes runs as in this container, asked of the container itself."""
+    run = docker(["exec", cid, "id", "-u", "hermes"], timeout=30, check=False) if cid else None
+    return int(run.stdout) if run and not run.returncode and run.stdout.strip().isdigit() else None
+
+
+SET_MODEL_SCRIPT = r'''
+import asyncio, json, sys
+p = json.load(sys.stdin)
+sys.path.insert(0, p.get("hermes_src") or "/opt/hermes")
+from hermes_cli.web_models import ModelAssignment
+from hermes_cli.web_routers.models import set_model_assignment
+done = asyncio.run(set_model_assignment(ModelAssignment(scope="main", provider=p["provider"], model=p["model"], confirm_expensive_model=True)))
+if not isinstance(done, dict) or done.get("ok", True) is False:
+    raise SystemExit("refused")
+print("model_set")
+'''
 
 
 class MainAgent:
@@ -1883,6 +1906,42 @@ class MainAgent:
         if not cid:
             raise RuntimeFailure("main_delivery_unavailable", 503)
         return deliver(driver, main, payload, container=cid, user=self.store_owner(cid))
+
+    def data_folder(self) -> str:
+        """The host folder that is this box's main Hermes home, '' when it can't be told (issue 1089)."""
+        home = self.host_home()
+        if home:
+            return str(home)
+        cid = self.container or self.engine_container()
+        run = docker(["inspect", "--format", '{{range .Mounts}}{{if eq .Destination "/opt/data"}}{{.Source}}{{end}}{{end}}', cid],
+                     timeout=30, check=False) if cid else None
+        return run.stdout.strip() if run and not run.returncode else ""
+
+    def engine_uid(self) -> int | None:
+        """The account the main Hermes container runs as (HERMES_UID); None for a host Hermes or none at all."""
+        return hermes_uid("" if self.host_home() else self.container or self.engine_container())
+
+    def set_model(self, payload) -> dict:
+        """The main agent's model for new chats, through stock Hermes's own writer (issue 1089)."""
+        if not isinstance(payload, dict) or set(payload) != {"provider", "model"} \
+                or not all(isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,119}", v) for v in payload.values()):
+            raise RuntimeFailure("invalid_payload", 400)
+        home = self.host_home()
+        if home and not self.container:
+            if home.stat().st_uid != os.getuid():
+                raise RuntimeFailure("main_hermes_other_user", 409)
+            run = subprocess.run(self.command(self.host_runner(home), SET_MODEL_SCRIPT), capture_output=True, text=True, timeout=120,
+                                 input=json.dumps({**payload, "hermes_src": str(home / "hermes-agent")}),
+                                 env={**os.environ, "HERMES_HOME": str(home)}, cwd=str(home))
+        else:
+            cid = self.container or self.engine_container()
+            if not cid:
+                raise RuntimeFailure("main_agent_unavailable", 503)
+            run = docker(["exec", "-i", "-u", self.store_owner(cid), cid, "/opt/hermes/.venv/bin/python", "-c", SET_MODEL_SCRIPT],
+                         input_text=json.dumps(payload), timeout=120, check=False)
+        if run.returncode or not run.stdout.strip().endswith("model_set"):
+            raise RuntimeFailure("main_model_not_set", 502)
+        return {"ok": True}
 
     @staticmethod
     def store_owner(cid: str) -> str:
@@ -2247,19 +2306,26 @@ class ImportDriver:
         return self._action(agent, 'apply')
 
 
-def driver_for(agent: dict, driver, restricted_driver):
-    """A restricted agent runs only in the restricted runtime; it never falls back to the default driver."""
+def driver_for(agent: dict, driver, restricted_driver, level_driver=None):
+    """A restricted agent runs only in the restricted runtime; it never falls back to the default driver. Nor does an
+    agent with an access level, or any extra agent of a box with separate accounts (issue 1089)."""
+    if level_driver is not None and level_driver.handles(agent):
+        return level_driver
+    if (agent.get("runtime") or {}).get("isolation") == "level":
+        raise RuntimeFailure("level_runtime_unavailable", 503)
     if restricted(agent):
         if restricted_driver is None:
             raise RuntimeFailure("restricted_runtime_unavailable", 503)
         return restricted_driver
     if agent.get('imported') == {'schema': 1, 'format': 'hermes'}:
+        if separate_accounts():   # it runs as this helper's own account, which there owns Docker and the app data
+            raise RuntimeFailure("access_import_unsupported", 409)
         return ImportDriver(driver.agents)
     return driver
 
 
 def make_handler(token: str, agents: Agents, driver, main_container: str = "", restricted_driver=None, incognito_manager=None,
-                 main_agent: MainAgent | None = None):
+                 main_agent: MainAgent | None = None, level_driver=None):
     # Production constructs/reaps the manager before serving. Non-Incognito helper clients and
     # lightweight handler fixtures must not gain a Docker dependency or background reaper.
     manager_lock = threading.Lock()
@@ -2269,6 +2335,16 @@ def make_handler(token: str, agents: Agents, driver, main_container: str = "", r
         box = BoxStatus(docker_cmd, home=wam.home, disk=wam.runtipi_root, port=wam.port)
     except (Exception, SystemExit):  # noqa: BLE001  (no App Manager, or its settings can't be read: the usual places)
         box = BoxStatus(docker_cmd)
+    access = Access(RuntimeFailure)
+    repairs = Repairs(getattr(driver, "wam_path", None), lambda: driver.cli.installed_ids(driver.cli.Config().runtipi()), RuntimeFailure)
+
+    def access_action(action, payload):   # issue 1089, agent_access.py
+        main = main_agent or MainAgent(getattr(agents, "root", None), main_container)
+        if action == "status" and payload == {}:
+            return access.status(main.engine_uid, lambda: level_driver.running() if level_driver else [])
+        if action == "main-model":
+            return main.set_model(payload)
+        raise RuntimeFailure("not_found", 404)
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "wizard-agent-runtime"
@@ -2301,7 +2377,7 @@ def make_handler(token: str, agents: Agents, driver, main_container: str = "", r
             body = BoundedReader(self.rfile, length)
             try:
                 agent = agents.read(agent_id)
-                chosen = driver_for(agent, driver, restricted_driver)
+                chosen = driver_for(agent, driver, restricted_driver, level_driver)
                 meta = {"filename": self.headers.get("X-Wizard-Filename", ""), "sha256": self.headers.get("X-Wizard-Sha256", "")}
                 result, code = place_stream(chosen, agent, meta, body, length), 200
             except RuntimeFailure as error:
@@ -2373,6 +2449,12 @@ def make_handler(token: str, agents: Agents, driver, main_container: str = "", r
             if self.path.startswith("/box/"):   # issue 1063: what this box runs, read-only, box_status.py
                 self._action("box", box.handle, BoxError, self.path.removeprefix("/box/"))
                 return
+            if self.path.startswith("/access/"):   # issue 1089: the accounts behind the access levels
+                self._action("access", access_action, RuntimeFailure, self.path.removeprefix("/access/"))
+                return
+            if self.path.startswith("/repair/"):   # issue 1089: one fixed repair command the owner approved
+                self._action("repair", repairs.handle, RuntimeFailure, self.path.removeprefix("/repair/"))
+                return
             m = re.fullmatch(r"/agents/([a-z][a-z0-9-]{0,30})/(apply|start|stop|deliver|place|place-stream|fetch|inspect|census|incognito/start|incognito/stop|incognito/lease)", self.path)
             if not m:
                 self._json(404, {"error": "not_found"})
@@ -2410,7 +2492,7 @@ def make_handler(token: str, agents: Agents, driver, main_container: str = "", r
                         agent = agents.read(agent_id)
                         # The manager needs the real restricted driver's project lookup
                         # for a read-only seed exec, never a normal-runtime fallback.
-                        chosen = driver_for(agent, driver, restricted_driver)
+                        chosen = driver_for(agent, driver, restricted_driver, level_driver)
                         if chosen is not driver:
                             raise RuntimeFailure("incognito_unsupported_runtime", 409)
                         result = incognito.start(agent, sid)
@@ -2421,7 +2503,7 @@ def make_handler(token: str, agents: Agents, driver, main_container: str = "", r
                     self._json(200, result)
                     return
                 agent = agents.read(agent_id)
-                chosen = driver_for(agent, driver, restricted_driver)
+                chosen = driver_for(agent, driver, restricted_driver, level_driver)
                 if action == "place":
                     if not isinstance(payload, dict):
                         raise RuntimeFailure("invalid_payload", 400)
@@ -2435,7 +2517,7 @@ def make_handler(token: str, agents: Agents, driver, main_container: str = "", r
                 if action == "deliver":
                     self._json(200, deliver(chosen, agent, payload))
                     return
-                with lifecycle_lock(chosen, restricted_driver, agent_id), import_process_lock(agents, agent_id):
+                with lifecycle_lock(chosen, chosen if isinstance(chosen, LevelDriver) else restricted_driver, agent_id), import_process_lock(agents, agent_id):
                     agent = agents.read(agent_id)
                     result = lifecycle_action(chosen, agent, action)
                 self._json(200, result)
@@ -2447,6 +2529,17 @@ def make_handler(token: str, agents: Agents, driver, main_container: str = "", r
 
     Handler.incognito_manager = incognito_manager
     return Handler
+
+
+def level_driver_for(driver, main_agent: MainAgent) -> LevelDriver:
+    """The level driver beside the box's default one, which hands over an agent it runs already (issue 1089)."""
+    def stop_app(agent: dict) -> None:
+        if driver._installed(driver.cli.Config().runtipi(), agent):
+            driver._stopped(agent)
+
+    runtipi = isinstance(driver, RuntipiDriver)
+    return LevelDriver(sys.modules[__name__], driver.agents, driver.image, driver.proxy_image, Access(RuntimeFailure), main_agent,
+                       builder_dir=driver._builder_source if runtipi else driver.builder_dir, before=stop_app if runtipi else None)
 
 
 class UnixHTTPServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
@@ -2554,7 +2647,8 @@ def main(argv: list[str] | None = None) -> int:
     incognito = IncognitoManager(driver, docker=docker, failure=RuntimeFailure, image=DEFAULT_IMAGE,
         proxy_image=DEFAULT_PROXY_IMAGE, container_for=container_for, owner=args.incognito_owner)
     main_agent = MainAgent(agents.root, args.main_container, args.main_hermes_home, args.main_hermes_python)
-    handler = make_handler(token, agents, driver, args.main_container, restricted_driver, incognito, main_agent)
+    level_driver = level_driver_for(driver, main_agent)
+    handler = make_handler(token, agents, driver, args.main_container, restricted_driver, incognito, main_agent, level_driver)
     server = None
     def terminate(signum, frame):
         raise SystemExit(0)

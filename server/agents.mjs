@@ -23,6 +23,12 @@ export const FILES_LEVELS = ['none', 'own', 'shared-read', 'shared-write']
 export const OTHER_AGENTS_LEVELS = ['none', 'titles', 'search', 'read']
 export const HARNESSES = [{ id: 'hermes', label: 'Hermes' }]
 import { installSupervisorAssets, SUPERVISOR_ASSET_HASH } from './supervisor-assets.mjs'
+// Access levels (issue 1089, access-levels.mjs): what an agent can reach, apart from which model it uses. The runtime
+// helper turns the level into an account, mounts and a network (ops/agent-runtime/agent_access.py).
+export const ACCESS_LEVELS = ['app-access', 'no-app-access', 'machine-access']
+/** An agent from before the levels has app access: it keeps the apps it has. */
+export const accessOf = (agent) => agent?.access ?? 'app-access'
+const withoutApps = (agent) => accessOf(agent) !== 'app-access'
 // Harness toolsets that send content off the box. Everything not granted is disabled in the agent's config.
 export const OUTSIDE_TOOLS = [
   { id: 'web', label: 'Web search and pages' },
@@ -296,6 +302,9 @@ function assertPrivateWalls(agent) {
   if (agent.imported && [...(agent.permissions.wizard_apps || []), ...(agent.permissions.agent_apps || [])]
     .some((id) => /^privacy(?:[.-]?com)?$/iu.test(id))) fail(409, 'import_sensitive_app_denied', 'agent.permissions')
   if (agent.permissions.read_standard_chats && agent.privacy !== 'private') fail(409, 'private_permission_required', 'agent.permissions.read_standard_chats')
+  // Issue 1089: a level without apps stays without them, and without other agents' chats, whoever asks and whatever it runs on.
+  if (withoutApps(agent) && (agent.privacy === 'private' || agentAppIds(agent).size || agent.permissions.other_agents !== 'none'
+    || !['none', 'own'].includes(agent.permissions.files))) fail(409, 'access_level_closed', 'agent.access')
   if (agent.privacy !== 'private') return
   if (agent.permissions.shared_with_agents === true) sealed('a private agent is never a source')
   if (!isConfidentialProvider(agent.model.provider)) fail(409, 'confidential_provider_required', 'agent.confidential_provider')
@@ -325,6 +334,7 @@ export function publicAgent(agent, status = { status: 'stopped', status_detail: 
     label: agent.label,
     harness: agent.harness,
     privacy: agent.privacy,
+    ...(agent.access ? { access: agent.access } : {}),
     appearance: agent.appearance,
     model: { provider: agent.model.provider, model: agent.model.model, allowed_models: [...agent.model.allowed_models], fallback: agent.model.fallback },
     ...(agent.notes_dir ? { notes_dir: agent.notes_dir } : {}),
@@ -364,6 +374,7 @@ export function parseAgentFile(value, id) {
   if (value.hidden !== undefined && typeof value.hidden !== 'boolean') return null
   if (!['hermes', 'pi'].includes(value.harness) || !['private', 'standard'].includes(value.privacy)) return null
   if (value.role !== undefined && value.role !== 'standard') return null
+  if (value.access !== undefined && !ACCESS_LEVELS.includes(value.access)) return null
   const model = value.model
   if (!model || typeof model.provider !== 'string' || typeof model.model !== 'string' || !Array.isArray(model.allowed_models)) return null
   const permissions = value.permissions
@@ -508,7 +519,7 @@ export function hermesConfigYaml(agent, { tinfoilUrl = '', contextLength = 0, ga
   if (agent.memory?.notes_chars) lines.push(`  memory_char_limit: ${agent.memory.notes_chars}`)
   // Issue 810: the box's system skills (wizard-guide: the first chat's five choices, tips, reminders), read-only,
   // mounted by the runtime helper at the main agent's path. Hermes skips the folder when it isn't mounted.
-  if (agent.runtime?.isolation !== 'restricted') lines.push('skills:', '  external_dirs:', `    - ${yamlString(SYSTEM_SKILLS_DIR)}`)
+  if (agent.runtime?.isolation !== 'restricted' && !withoutApps(agent)) lines.push('skills:', '  external_dirs:', `    - ${yamlString(SYSTEM_SKILLS_DIR)}`)
   // Stock Hermes ships this provider in the pinned runtime image. Keep state in
   // this agent's persisted home, never the image layer or the Service's home.
   lines.push('plugins:', '  enabled: [holographic, wizard-supervisor-tools]', '  hermes-memory-store:',
@@ -570,8 +581,16 @@ export function createAgentRegistry(options = {}) {
   // Restricted runtime (wizard-app-store runtimes/restricted-agent): new container agents get their own uplink and
   // sandbox networks and reach the Service only through their edge sidecar, which forwards to the agent-only listener.
   const isolation = options.isolation === 'restricted' ? 'restricted' : ''
-  const restricted = (agent) => agent?.runtime?.isolation === 'restricted'
-  const gatewayUrlFor = (agent) => (restricted(agent) ? RESTRICTED_GATEWAY_URL : gatewayUrl)
+  // Reached over its own Unix socket, its home another account's: the restricted runtime and the access levels (issue 1089).
+  const restricted = (agent) => ['restricted', 'level'].includes(agent?.runtime?.isolation)
+  const gatewayUrlFor = (agent) => (accessOf(agent) === 'no-app-access' ? '' : restricted(agent) ? RESTRICTED_GATEWAY_URL : gatewayUrl)
+  const onLevel = (agent, access) => {
+    const { network, ...rest } = agent.runtime
+    return { ...agent, access, runtime: { ...rest, isolation: 'level', ingress_socket: join(folder(agent.id), 'gateway', 'ingress.sock') } }
+  }
+  // Issue 1089: on a box with separate Linux accounts every extra agent runs on a level, so none runs as the account
+  // that owns the apps. An older helper, or none, answers nothing: then this box has no such accounts to use.
+  const boxAccounts = async () => { try { return await runtime?.access?.('status', {}) ?? {} } catch { return {} } }
   const standardUrlFor = agent => standardChatsEndpoint(gatewayUrlFor(agent),restricted(agent) ? '' : options.standardChatsUrl || '')
   const assertStandardTransport = agent => { if (agent.permissions.read_standard_chats && !standardUrlFor(agent)) fail(409,'standard_chats_unconfigured','agent.permissions.read_standard_chats') }
   const appsChanged = () => { try { options.onAppsChanged?.() } catch { /* the gateway re-reads on its next call */ } }
@@ -630,7 +649,7 @@ export function createAgentRegistry(options = {}) {
   const read = (id) => { syncApps(); return readRaw(id) }
   const canStartAgent = (id) => {
     const agent = readRaw(id)
-    return Boolean(agent && agent.role !== 'recovery' && ['external', 'container'].includes(agent.runtime?.kind))
+    return Boolean(agent && agent.role !== 'recovery' && !withoutApps(agent) && ['external', 'container'].includes(agent.runtime?.kind))
   }
   const defaultAgentId = () => readSettings(options.settingsPath, { canStartAgent }).settings.agents.default_agent_id
   const list = () => {
@@ -768,7 +787,7 @@ export function createAgentRegistry(options = {}) {
     if (!kind) fail(404, 'app_not_found', 'app.id')
     const privateApp = privateApps().has(appId)
     const personal = personalApps()
-    const all = list().filter(agent => agent.role !== 'recovery' && (agent.id === MAIN_AGENT_ID || agent.runtime.kind !== 'external'))
+    const all = list().filter(agent => agent.role !== 'recovery' && !withoutApps(agent) && (agent.id === MAIN_AGENT_ID || agent.runtime.kind !== 'external'))
     return {
       app_id: appId, kind, privacy: privateApp ? 'private' : 'standard',
       // A private app on a box with no private agent: the install sheet offers to set one up (James, 23 Oct 2026).
@@ -792,10 +811,11 @@ export function createAgentRegistry(options = {}) {
     for (const id of wanted) {
       const agent = readRaw(id)
       if (!agent || agent.role === 'recovery' || (agent.id !== MAIN_AGENT_ID && agent.runtime.kind === 'external')) fail(404, 'agent_not_found', 'agent.id', id)
+      if (withoutApps(agent)) fail(409, 'access_level_closed', 'agent.access', id)
       // Issue 598: refused before any assignment moves, so a refusal leaves the app where it was.
       if (!agentAppIds(agent).has(appId)) assertNoStandardOnlyApps({ ...agent, permissions: { wizard_apps: [appId], agent_apps: [] } }, standardOnlyApps())
     }
-    const all = list().filter(agent => agent.role !== 'recovery' && (agent.id === MAIN_AGENT_ID || agent.runtime.kind !== 'external'))
+    const all = list().filter(agent => agent.role !== 'recovery' && !withoutApps(agent) && (agent.id === MAIN_AGENT_ID || agent.runtime.kind !== 'external'))
     for (const agent of all) {
       const has = agentAppIds(agent).has(appId)
       if (has === wanted.has(agent.id)) continue
@@ -820,6 +840,7 @@ export function createAgentRegistry(options = {}) {
     const source = read(String(body.source ?? ''))
     if (!source) fail(404, 'agent_not_found', 'grant.source')
     if (reader.role === 'recovery' || source.role === 'recovery') fail(409, 'recovery_agent_sealed', 'agent.recovery_sealed')
+    if (withoutApps(reader)) fail(409, 'access_level_closed', 'agent.access')
     if (source.privacy === 'private') sealed(`${source.id} is private; nothing can read it`)
     if (!source.permissions.shared_with_agents) fail(409, 'agent_not_shared', 'agent.not_shared')
     if (reader.id === source.id) fail(400, 'invalid_grant', 'grant.source')
@@ -959,8 +980,11 @@ export function createAgentRegistry(options = {}) {
     let main = []
     try { main = await mainProviders() } catch { main = [] }
     for (const item of Array.isArray(main) ? main : []) {
-      const id = item?.slug ?? item?.id
-      if (!AI_ACCOUNTS.has(id) || item.authenticated === false) continue
+      const slug = item?.slug ?? item?.id
+      // Access levels (issue 1089): the main agent reaches Claude through the subscription provider where the `anthropic`
+      // slug reads signed out (issue 409); an extra agent runs on that same sign-in.
+      const id = options.claudeSubscription?.() && String(slug).startsWith('claude-subscription') ? 'anthropic' : slug
+      if (!AI_ACCOUNTS.has(id) || item.authenticated === false || out.some((row) => row.id === id)) continue
       let models = (Array.isArray(item.models) ? item.models : []).map((m) => (typeof m === 'string' ? m : m?.id)).filter((m) => typeof m === 'string' && m.length < 120).slice(0, 12)
       if (id === 'anthropic') models = [...new Set(models.map(claudeModelId))]
       if (models.length) out.push({ id, label: AI_ACCOUNTS.get(id), confidential: false, models: models.map((m) => ({ id: m, label: m })) })
@@ -1119,9 +1143,16 @@ export function createAgentRegistry(options = {}) {
     if (harnessMigration) return harnessMigration
     harnessMigration = (async () => {
       if (!runtime?.apply) return
+      const box = folderIds().some((id) => readRaw(id)?.runtime.kind === 'container') ? await boxAccounts() : {}
       for (const id of folderIds()) {
-        const agent = readRaw(id)
+        let agent = readRaw(id)
         if (!agent || agent.runtime.kind !== 'container' || agent.imported || agent.runtime.admission === 'importing') continue
+        // Made before this box had separate accounts: onto its level, and off the account it still runs as.
+        const moving = box.accounts === true && (!restricted(agent) || box.agents?.[id] === null)
+        if (moving && !restricted(agent)) {
+          agent = onLevel(agent, accessOf(agent))
+          writeJsonAtomic(join(folder(id), 'agent.json'), agent, 0o600)
+        }
         const home = join(folder(id), restricted(agent) ? 'managed' : 'home')
         const pending = join(folder(id), '.harness-apply-pending')
         try {
@@ -1131,7 +1162,7 @@ export function createAgentRegistry(options = {}) {
             try { missingToken = !token || !readFileSync(join(home, '.env'), 'utf8').split(/\r?\n/u).includes(`WIZARD_MCP_TOKEN=${token}`) }
             catch { missingToken = true }
           }
-          if (!harnessStale(agent) && !missingToken && !existsSync(pending)) continue
+          if (!moving && !harnessStale(agent) && !missingToken && !existsSync(pending)) continue
           writeTextAtomic(pending, 'managed harness upgrade\n')
           writeHarnessFiles(agent) // same ownership/stamp rules as an owner update
           if (serviceState(id).desired !== 'stopped') {
@@ -1171,11 +1202,12 @@ export function createAgentRegistry(options = {}) {
    * `background` (issue 809): answer once the agent is written and run its first
    * runtime apply behind the answer; the result carries `applied`, a promise of { ok, error } that never rejects.
    */
-  async function create(body, { idempotencyKey = '', deferStart = false, background = false } = {}) {
+  async function create(body, { idempotencyKey = '', deferStart = false, background = false, access = '' } = {}) {
     // Library-only owner import reservation; HTTP callers cannot set this option.
     if (deferStart && isolation !== 'restricted') fail(409, 'import_requires_restricted', 'agent.runtime')
     if (!body || typeof body !== 'object' || Array.isArray(body)) fail(400, 'invalid_request', 'agent.body')
     if (body.role !== undefined && body.role !== 'standard') fail(409, 'invalid_agent_role', 'agent.role')
+    if (body.access !== undefined) fail(409, 'access_fixed', 'agent.access', 'the owner picks an AI for a level in Settings, AI')
     if (body.runtime !== undefined && body.runtime?.kind !== 'container') fail(400, 'invalid_runtime', 'agent.runtime', 'only container agents may be created through the API')
     const requestHash = createHash('sha256').update(JSON.stringify(body)).digest('hex')
     if (idempotencyKey) {
@@ -1214,9 +1246,10 @@ export function createAgentRegistry(options = {}) {
     }
     const model = validateModel(body.model, await providers(), { privacy: preset.privacy })
     if (preset.privacy === 'private' && model.fallback) fail(409, 'fallback_not_allowed', 'agent.fallback')
+    const level = access || (!isolation && (await boxAccounts()).accounts === true ? 'app-access' : '')
     mkdirSync(agentsDir, { recursive: true, mode: 0o700 })
     const id = slugFor(label)
-    const agent = {
+    let agent = {
       schema: AGENT_SCHEMA, id, label, harness: 'hermes', privacy: preset.privacy,
       appearance: normalizeAppearance(body.appearance, preset.privacy),
       model, permissions,
@@ -1230,6 +1263,7 @@ export function createAgentRegistry(options = {}) {
       },
       created_at: Math.floor(now() / 1000),
     }
+    if (level) agent = onLevel(agent, level)
     // Private agents read standard chats by default (James, 23 Oct 2026) where the read-only transport exists;
     // an explicit false from the client wins.
     if (agent.privacy === 'private' && overrides?.read_standard_chats === undefined && standardUrlFor(agent)) agent.permissions.read_standard_chats = true
@@ -1328,6 +1362,7 @@ export function createAgentRegistry(options = {}) {
       return read(id)
     }
     if (body.role !== undefined && body.role !== 'standard') fail(409, 'invalid_agent_role', 'agent.role')
+    if (body.access !== undefined && body.access !== agent.access) fail(409, 'access_fixed', 'agent.access')
     if (agent.privacy === 'private') {
       // #59: nothing turns a private agent into something another agent can read.
       if (body.privacy !== undefined && body.privacy !== 'private') sealed('a private agent stays private')
@@ -1822,6 +1857,9 @@ export function createRuntimeClient({ url, token, fetchImpl = fetch, timeoutMs =
     prepare: (payload) => call('POST', '/prepare', payload),
     // wizard-os issue 1916: the Android phone on the box's USB port (ops/agent-runtime/usb_phone.py).
     usbPhone: (action, payload) => call('POST', `/usb-phone/${encodeURIComponent(action)}`, payload),
+    // Issue 1089: the accounts behind the access levels, and one approved repair (ops/agent-runtime/agent_access.py).
+    access: (action, payload) => call('POST', `/access/${encodeURIComponent(action)}`, payload),
+    repair: (payload) => call('POST', '/repair/run', payload),
     // Issue 1063: what this box runs, read-only (ops/agent-runtime/box_status.py).
     box: (action, payload) => call('POST', `/box/${encodeURIComponent(action)}`, payload),
     start: (id) => call('POST', `/agents/${encodeURIComponent(id)}/start`),

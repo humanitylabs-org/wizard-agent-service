@@ -5061,6 +5061,26 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     } finally { rmSync(file, { force: true }) }
     assert.ok(!(await names()).includes('wizard_disk'), `${s.kind}: gone with the reading`)
   },
+  'access-level-repair-tool': async s => {
+    // Issue 1089: the level decides the tools, not the kind. Nobody has the repairs; an agent put on Machine Access has
+    // them and nothing else, and one on No App Access has no tool at all but the gateway's own empty app list.
+    const rpc = async (method, params = {}) => { const r = await s.agentMcp(method, params); assert.equal(r.status, 200, 'own gateway credential and transport'); return (await r.json()).result }
+    const names = async () => (await rpc('tools/list')).tools.map(t => t.name)
+    const restart = () => rpc('tools/call', { name: 'wizard_repair', arguments: { command: 'restart', app: 'synthetic' } })
+    assert.ok(!(await names()).includes('wizard_repair'), `${s.kind}: never offered`)
+    const refused = await restart()
+    assert.equal(refused.isError, true); assert.doesNotMatch(JSON.stringify(refused), /WIZARD_ACTION/u)
+    if (!['container', 'restricted'].includes(s.kind)) return
+    const file = join(s.root, 'os', 'agents', s.id, 'agent.json'), before = readFileSync(file, 'utf8'), agent = JSON.parse(before)
+    const on = access => writeFileSync(file, JSON.stringify({ ...agent, access, privacy: 'standard', permissions: { ...agent.permissions, files: 'own', wizard_apps: [], agent_apps: [], other_agents: 'none' } }))
+    try {
+      on('machine-access')
+      assert.deepEqual(await names(), ['wizard_apps', 'wizard_repair'], `${s.kind}: the repairs alone`)
+      assert.match((await restart()).content[0].text, /Nothing has run yet[\s\S]*\[WIZARD_ACTION_V1\]\{"app":"repair","id":"repair_[a-f0-9]{24}"\}/u)
+      on('no-app-access')
+      assert.deepEqual(await names(), ['wizard_apps'], `${s.kind}: nothing`)
+    } finally { writeFileSync(file, before) }
+  },
   'external-drive-tool': async s => {
     // wizard-os issue 1949: only the main agent may offer the drive in the box's USB port, and an offer starts nothing.
     const file = join(s.root, 'os', 'external-drive.json'), id = '53911693f9c70efe'

@@ -784,7 +784,7 @@ export function createAgentBridge({
     refresh()
     const current = visible(agentId)
     let complete = apps === generation && current.length === mine.length && current.every((app, i) => app === mine[i])
-    const out = [metaTool(), ...(builtins?.list?.(agentId) || []), ...shared.list()]
+    const out = [metaTool(), ...(builtins?.list?.(agentId) || []), ...(builtins?.closed?.(agentId) ? [] : shared.list())]
     const served = new Map(), partial = new Set()
     for (const [app, entry] of lists) {
       if (!current.includes(app)) continue // never return a revoked or replaced app's tools

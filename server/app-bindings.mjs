@@ -11,7 +11,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { AgentError, MAIN_AGENT_ID } from './agents.mjs'
+import { AgentError, MAIN_AGENT_ID, accessOf } from './agents.mjs'
 
 const APP_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/u
 const KEY_RE = /^[A-Za-z0-9._:-]{1,160}$/u
@@ -131,6 +131,7 @@ export function createAppBindings({ osHome, registry, appsJsonPath, launcherPath
     const agentId = body?.agent === 'default' || body?.is_default === true ? (registry.defaultAgentId?.() ?? MAIN_AGENT_ID) : body?.agent
     if (typeof agentId !== 'string' || !agentId) fail(400, 'agent_required', 'app.binding.agent')
     if (!registry.read(agentId)) fail(404, 'agent_not_found', 'agent.id')
+    if (accessOf(registry.read(agentId)) !== 'app-access') fail(409, 'access_level_closed', 'agent.access')
     if (registry.read(agentId)?.role === 'recovery') fail(409, 'recovery_agent_sealed', 'agent.recovery_sealed')
     const apps = { ...stored() }
     if ((body?.is_default !== false && agentId === (registry.defaultAgentId?.() ?? MAIN_AGENT_ID)) || body?.agent === 'default') delete apps[app.id]
