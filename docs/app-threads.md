@@ -24,7 +24,7 @@ an installed app would open blank or the owner turned it off.
 
 ## An app's own chats
 
-Movies, Wisdom, the Recorder (`mizel`), Goals and Day Close start chats with the owner's agent. They send
+Movies, Wisdom, Goals and Day Close start chats with the owner's agent. They send
 `Authorization: Bearer <own app token>` on the usual addresses:
 
 - `POST /wizard/hermes/api/sessions` `{ id, title?, model?, provider?, require_model_lock? }`: `id` is a new

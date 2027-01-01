@@ -1,4 +1,4 @@
-// Issue 1083 (docs/app-threads.md): Movies, Wisdom and the Recorder start chats with their own app token and reach only
+// Issue 1083 (docs/app-threads.md): Movies and Wisdom start chats with their own app token and reach only
 // what they started: never the owner's list, another thread, another app's run, a private agent or anything else.
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'

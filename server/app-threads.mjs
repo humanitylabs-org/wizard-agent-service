@@ -1,5 +1,5 @@
-// An app's own chats (issue 1083). Movies, Wisdom, the Recorder and James's Goals and Day Close start a chat with the
-// owner's agent and follow it. They used to call the owner's chat routes with no key at all. Now they send their own
+// An app's own chats (issue 1083). Movies, Wisdom and James's Goals and Day Close start a chat with the owner's
+// agent and follow it. They used to call the owner's chat routes with no key at all. Now they send their own
 // app token (<wizard-os home>/app-tokens/<app id>) on the same addresses and reach only the chats and runs they
 // started themselves: never the list, another thread, files or settings.
 //
@@ -10,7 +10,7 @@ import { chmodSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
-export const APP_THREAD_APPS = Object.freeze(['day-close', 'goals', 'mizel', 'movies', 'wisdom'])
+export const APP_THREAD_APPS = Object.freeze(['day-close', 'goals', 'movies', 'wisdom'])
 
 const CHATS = '/wizard/hermes'
 const AGENTS_PATH = '/wizard/v1/agents'
