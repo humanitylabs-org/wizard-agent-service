@@ -22,6 +22,7 @@ import { diskTool } from './disk-space.mjs'
 import { FALLBACK_ZONE, OWNER_CLOCK_APPS, OWNER_CLOCK_PATH, ownerZoneTool, zoneBefore } from './owner-clock.mjs'
 import { USB_PHONE_SWITCH, usbPhoneTools } from './usb-phone.mjs'
 import { BOX_STATUS_SWITCH, boxStatusTools } from './box-status.mjs'
+import { MAX_ENVELOPE, SECRET_REQUESTS_PATH, SECRET_REQUESTS_SWITCH, createSecretRequests } from './secret-requests.mjs'
 import { createPhoneReports } from './phone-reports.mjs'
 import { ffmpegMedia, sealWav, transcribeTool } from './transcribe.mjs'
 import { createVoiceJobs, postWithoutTransportDeadline, voiceJobCapMs, voiceJobKey } from './voice-jobs.mjs'
@@ -3465,6 +3466,13 @@ function buildWizardServer(options, lifetime) {
   // What this box runs, read-only, for every agent (issue 1063): the owner's `wizard/box-status` switch.
   const boxStatusOn = createChannelsSwitch({ id: BOX_STATUS_SWITCH, readLook: () => pages?.read('wizard-look', 'look.json')?.text, ttlMs: 0 })
   const boxTools = boxStatusTools({ on: boxStatusOn, runtime: () => agentRuntime, allowed: (agentId) => (gatewayAgents ? gatewayAgents.allowedApps(agentId) : null), isPrivate: (agentId) => gatewayAgents?.read?.(agentId)?.privacy === 'private' })
+  // Credential requests as a card in chat (secret-drop issue 3, secret-requests.mjs): the owner's switch, off by default.
+  const secretRequestsOn = createChannelsSwitch({ id: SECRET_REQUESTS_SWITCH, readLook: () => pages?.read('wizard-look', 'look.json')?.text, ttlMs: 0 })
+  const secretRequests = createSecretRequests({ on: () => Boolean(appsJsonPath) && secretRequestsOn(), fetchImpl,
+    apps: () => JSON.parse(readFileSync(appsJsonPath, 'utf8')).apps, address: options.appsMcpAddress === 'internal' ? 'internal' : 'local',
+    path: bridgeOsHome ? join(bridgeOsHome, 'secret-requests.json') : '',
+    allowed: (agentId) => (gatewayAgents ? gatewayAgents.allowedApps(agentId) : null),
+    labelOf: (agentId) => { try { return gatewayAgents?.read?.(agentId)?.label || (agentId === GATEWAY_MAIN_AGENT ? 'Your main agent' : '') } catch { return '' } } })
   lifetime.own(() => { try { devices.flush() } catch { /* optional metadata must not block shutdown */ } })
   // wizard_disk (disk-space.mjs, wizard-app-manager issue 1887): the App Manager's disk reading, while its switch is on.
   const diskFile = bridgeOsHome ? join(bridgeOsHome, 'disk-space.json') : ''
@@ -3510,7 +3518,7 @@ function buildWizardServer(options, lifetime) {
     transcribeAudio: options.sttConfigured === false ? null : (url, start, seconds, signal) => youTubeAudioTranscriber({ sttOrigin, fetchImpl, modelInfo: () => sttModelInfo(), readingOf: speechText, spawnImpl: spawn, sealWav })(url, start, seconds, signal),
     log: (line) => process.stdout.write(`[screen-context] ${line}\n`),
   })
-  const builtinTools = (agentId) => [...(catchUpTools(agentId)?.list() || []), ...(onboarding?.list(agentId) || []), ...(followUps?.list(agentId) || []), ...(reachOut?.list(agentId) || []), ...(spacesTools?.list(agentId) || []), ...deviceTools.list(agentId), ...phoneTools.list(agentId), ...boxTools.list(), ...diskTools.list(), ...zoneTools.list(), ...(transcribeTools?.list(agentId) || [])]
+  const builtinTools = (agentId) => [...(catchUpTools(agentId)?.list() || []), ...(onboarding?.list(agentId) || []), ...(followUps?.list(agentId) || []), ...(reachOut?.list(agentId) || []), ...(spacesTools?.list(agentId) || []), ...deviceTools.list(agentId), ...phoneTools.list(agentId), ...boxTools.list(), ...secretRequests.list(agentId), ...diskTools.list(), ...zoneTools.list(), ...(transcribeTools?.list(agentId) || [])]
   // System capability registry (issue 463, capabilities.mjs), on for everyone: the wizard_capabilities tool, the
   // generated kernel index line and the routed run note.
   // The shell's interface manual (wizard-ux issue 1437) is on for everyone; WIZARD_INTERFACE_MANUAL=0 keeps it out.
@@ -3555,7 +3563,7 @@ function buildWizardServer(options, lifetime) {
     ? createAgentBridge({
       builtins: {
         list: (agentId) => [...builtinTools(agentId), ...capabilities.list(agentId)],
-        call: async (name, args, agentId) => (await catchUpTools(agentId)?.call(name, args)) ?? (await capabilities.call(name, args, agentId)) ?? (await transcribeTools?.call(name, args, agentId)) ?? (await deviceTools.call(name, args, agentId)) ?? (await phoneTools.call(name, args, agentId)) ?? (await boxTools.call(name, args, agentId)) ?? diskTools.call(name, args, agentId) ?? zoneTools.call(name, args, agentId) ?? (await supervisorTools?.call(name, args, agentId)) ?? (await followUps?.call(name, args, agentId)) ?? (await reachOut?.call(name, args, agentId)) ?? (await spacesTools?.call(name, args, agentId)) ?? onboarding?.call(name, args, agentId),
+        call: async (name, args, agentId) => (await catchUpTools(agentId)?.call(name, args)) ?? (await capabilities.call(name, args, agentId)) ?? (await transcribeTools?.call(name, args, agentId)) ?? (await deviceTools.call(name, args, agentId)) ?? (await phoneTools.call(name, args, agentId)) ?? (await boxTools.call(name, args, agentId)) ?? (await secretRequests.call(name, args, agentId)) ?? diskTools.call(name, args, agentId) ?? zoneTools.call(name, args, agentId) ?? (await supervisorTools?.call(name, args, agentId)) ?? (await followUps?.call(name, args, agentId)) ?? (await reachOut?.call(name, args, agentId)) ?? (await spacesTools?.call(name, args, agentId)) ?? onboarding?.call(name, args, agentId),
       },
       toolFile: diskFile,
       capabilities: (agentId) => capabilities.jobs(agentId),
@@ -8690,6 +8698,22 @@ function buildWizardServer(options, lifetime) {
         sendJson(response, kept.status, kept.body)
         return
       }
+      // One credential request (secret-drop issue 3): GET what its card shows, POST the encrypted value once.
+      const secretRequest = url.pathname.startsWith(`${SECRET_REQUESTS_PATH}/`) ? url.pathname.slice(SECRET_REQUESTS_PATH.length + 1) : ''
+      if (secretRequest) {
+        if (isAgentIngress(request) || !ownerLike(principal) || (requireAccess && !await accessVerified(request, accessVerifier))) { sendJson(response, 403, { error: 'owner_required' }); return }
+        if (!['GET', 'POST'].includes(request.method)) { sendJson(response, 405, { error: 'method_not_allowed' }, { Allow: 'GET, POST' }); return }
+        if (skinOriginRefused(request)) { sendJson(response, 403, { error: 'cross_origin_request' }); return }
+        try {
+          const shown = request.method === 'GET' ? await secretRequests.view(secretRequest)
+            : await secretRequests.submit(secretRequest, parseJsonBody(await readBoundedBody(request, MAX_ENVELOPE)))
+          sendJson(response, 200, shown, { 'Cache-Control': 'no-store' })
+        } catch (error) {
+          if (!error?.status) throw error
+          sendJson(response, error.status, { error: error.code || 'invalid_request' }, { 'Cache-Control': 'no-store' })
+        }
+        return
+      }
       if (url.pathname === '/wizard/v1/devices' && request.method === 'GET') {
         if (principal.kind !== 'owner' || (requireAccess && !await accessVerified(request, accessVerifier))) { sendJson(response, 403, { error: 'owner_required' }); return }
         sendJson(response, 200, { devices: devices.list() }); return
@@ -9649,7 +9673,7 @@ function buildWizardServer(options, lifetime) {
           const input = parseJsonBody(await readBoundedBody(request, 3 * 1024 * 1024))
           const ifMatch = String(request.headers['if-match'] || '').trim().replace(/^"|"$/gu, '')
           const version = Object.hasOwn(input || {}, 'version') ? input.version : (ifMatch || null)
-          const toolSwitches = () => `${usbPhoneOn()} ${boxStatusOn()}`
+          const toolSwitches = () => `${usbPhoneOn()} ${boxStatusOn()} ${secretRequestsOn()}`
           const before = slug === 'wizard-look' ? toolSwitches() : ''
           sendJson(response, 200, pages.save(slug, file, { text: input?.text, version: version === null ? null : String(version) }, who))
           if (slug === 'wizard-look' && toolSwitches() !== before) bridge?.toolsChanged() // open agent sessions list their tools again

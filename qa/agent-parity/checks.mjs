@@ -142,6 +142,7 @@ const featureScenes = {
       agentRuntimeUrl: 'http://127.0.0.1:7795', // a helper installed by hand
       agentRuntime: { usbPhone: async (action, payload) => { phoneCalls.push({ action, payload }); if (phoneHelper.old) throw Object.assign(new Error('not_found'), { code: 'not_found' }); return { phones: [] } } } })).then(s => Object.assign(s, { phoneCalls, phoneHelper }))
   },
+  'chat-secret-request': kind => scene(kind, ({ root }) => ({ pagesRoot: join(root, 'Pages'), pagesGitDir: join(root, 'pages-history.git'), pagesWatch: false, agentBridge: true, bridgeWriteSkills: false, mcpToken: 'parity-main-gateway', agentGatewayUrl: 'http://gateway/wizard/mcp', bridgeWatchMs: 0 })),
   'box-status': kind => {
     const boxCalls = [], who = { agent: false, provides: [], grantable: true }, vault = { ...who, privacy: 'private' }
     const logs = [{ name: 'wizardos-update', kind: 'update' }, { name: 'app-manager', kind: 'core' }, { name: 'parity-notes', kind: 'app', who }, { name: 'parity-vault', kind: 'app', who: vault }]
