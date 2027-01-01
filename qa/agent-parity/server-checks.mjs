@@ -1,3 +1,4 @@
+import { AgentInboxStore } from '../../server/agent-inbox.mjs'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { createServer } from 'node:http'
@@ -2128,6 +2129,7 @@ export const serverChecks = {
   // for dumps, routes exactly as before. On every other kind the orb's main agent is not in the scene, so the worker
   // cannot start: the record must then wait on the owner (never lost) and nothing reaches this kind's runtime.
   'orb-dump': async s => {
+    if (s.kind !== 'main') s.setMainSessionsDown(true) // the main agent is not in this scene: its worker cannot start
     const { createServer } = await import('node:http')
     let reply = { route: 'agent', summary: 'x' }
     const fake = createServer((req, res) => { req.resume(); req.on('end', () => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(reply) } }] })) }) })
@@ -2176,11 +2178,10 @@ export const serverChecks = {
       }
       const worker = await settle(() => s.seen.find(r => r.method === 'POST' && r.path.endsWith('/v1/runs') && r.body?.session_id === cmd.thread_id), 'the worker turn is admitted')
       assert.equal(worker.headers['idempotency-key'], `wizard-inbox-${cmd.record_id}`, 'the worker run carries the inbox key the nightly check counts')
-      assert.equal(s.sessions.get(cmd.thread_id)?.hidden, true, 'the worker thread is hidden')
+      assert.notEqual(s.sessions.get(cmd.thread_id)?.hidden, true, 'the worker thread is an ordinary chat (wizard-ux issue 3383)')
       assert.ok(String(worker.body.instructions || '').includes('Background task: the owner handed you this by voice'), 'the worker is told nobody is watching')
       assert.equal((await record()).state, 'running', 'the record is running while the worker works')
-      const listed = await (await s.request('/api/sessions?view=list&limit=100')).json()
-      assert.ok(!(listed.data || []).some(x => x.id === cmd.thread_id), 'no new visible thread in the chat list')
+      assert.ok((await record()).listed_at > 0, 'the record says its thread lists')
       // The same words again the same day are one task: same record, no second worker.
       const again = (await (await say('Research flights to Lisbon by Friday', { accept_dump: true })).json()).cmd
       assert.deepEqual([again.record_id, again.created], [cmd.record_id, false])
@@ -2191,7 +2192,8 @@ export const serverChecks = {
       Object.assign(run, { status: 'completed', updated_at: Date.now() / 1000, output: `Found three.\n[WIZARD_STATUS_V1]${JSON.stringify({ state: 'done', ask: 'Three Lisbon flights found' })}[/WIZARD_STATUS_V1]` })
       assert.equal((await s.request(`/v1/runs/${run.run_id}`)).status, 200)
       await settle(async () => { const got = await record(); return got.kind === 'result' && got.last_update === 'Three Lisbon flights found' ? got : null }, 'the finished worker updates the record')
-      // Issue 1569: the hidden thread still opens from any link (read by id), and stays out of the list while read.
+      // Issue 1569: a thread an earlier version hid still opens from any link (read by id), and reading never unhides it.
+      s.sessions.get(cmd.thread_id).hidden = true
       const opened = await s.request(`/api/sessions/${encodeURIComponent(cmd.thread_id)}/messages?view=wizard`)
       assert.equal(opened.status, 200, 'a hidden worker thread reads by id')
       assert.ok(JSON.stringify(await opened.json()).includes('Research flights to Lisbon by Friday'), 'its messages come back')
@@ -2207,11 +2209,12 @@ export const serverChecks = {
       reply = { route: 'agent', summary: 'table' }
       const second = (await (await say('Book a table for Saturday night', { accept_dump: true })).json()).cmd
       assert.equal(second.route, 'dump')
-      await settle(() => s.sessions.get(second.thread_id)?.hidden === true, 'the second worker thread is hidden')
+      await settle(() => s.sessions.has(second.thread_id), 'the second worker thread is made')
       const queue = new DatabaseSync(join(s.root, 'queue.sqlite3'), { readOnly: true })
       let publicRun
       try { publicRun = await settle(() => queue.prepare('SELECT public_run_id FROM wizard_run_queue WHERE idempotency_key = ?').get(`wizard-inbox-${second.record_id}`)?.public_run_id, 'the worker turn is on the queue') }
       finally { queue.close() }
+      s.sessions.get(second.thread_id).hidden = true // (as an earlier version left it)
       // (a turn still launching answers 409 until it runs, as the shell's own steer retry sees)
       await settle(async () => [200, 202].includes((await s.request(`/v1/runs/${encodeURIComponent(publicRun)}/steer`, post({ input: 'Make it 8 pm' }))).status), 'the owner can steer the hidden worker')
       await settle(() => s.sessions.get(second.thread_id)?.hidden === false, 'the owner steering the worker shows its thread again')
@@ -2221,7 +2224,7 @@ export const serverChecks = {
   // runs; a router that throws, says unsure or is missing still leaves a row (decided_by fallback, a visible thread);
   // the owner's no-reply words dump a task without the model; "draft a reply to Sam" is a task; a stalled task shows
   // failed. On main a new thread's first typed message is a typed row with would_route, an orb row links to the
-  // visible thread it opened, and /correct is Open / Send to inbox. On every other kind the orb's main agent is not in
+  // visible thread it opened, and /correct is Open or a router example. On every other kind the orb's main agent is not in
   // the scene: dumps cannot start (the row shows failed) and that kind's own turns never make main Sent rows.
   // Issue 629 (on for everyone): with a private default agent the orb route names the
   // agent each take is for, with the owner's exact words. Main and host-profile cannot hold a private default here,
@@ -2340,6 +2343,7 @@ export const serverChecks = {
     } finally { if (otherHost) await new Promise(r => other.close(r)) }
   },
   'sent-log': async s => {
+    if (s.kind !== 'main') s.setMainSessionsDown(true) // the main agent is not in this scene: its worker cannot start
     const { createServer } = await import('node:http')
     let reply = { route: 'agent', summary: 'x' }
     const fake = createServer((req, res) => { req.resume(); req.on('end', () => {
@@ -2505,15 +2509,15 @@ export const serverChecks = {
       assert.equal((await rows()).filter(x => x.thread_id === 'wizard_sent_typed' && x.source === 'typed').length, 1, 'later turns are not captures')
       assert.equal((await (await s.raw(`/wizard/v1/sent/${replied.id}/correct`, json({ should_reply: false }))).json()).changed, false, 'a reply stays in its thread')
       // Corrections: "Should have replied" on the note opens its hidden thread; "Didn't need a reply" sends the typed
-      // thread to the background. Each is one route example, whose id is on the row.
+      // thread to the router as an example (the chat stays listed). Each is one route example, whose id is on the row.
       const opened = await (await s.raw(`/wizard/v1/sent/${note.sent_id}/correct`, json({ should_reply: true }))).json()
       assert.equal(opened.changed, true)
       assert.match(opened.row.correction_id, /^ex_[a-f0-9]{16}$/u)
       assert.equal(s.sessions.get(note.cmd.thread_id)?.hidden, false, 'should have replied shows the thread')
       const sent = await (await s.raw(`/wizard/v1/sent/${typed.id}/correct`, json({ should_reply: false }))).json()
       assert.equal(sent.changed, true, JSON.stringify(sent))
-      assert.match(sent.row.record_id, /^inbox_[a-f0-9]{24}$/u, 'the corrected row reads its state from the new inbox record')
-      assert.equal(s.sessions.get('wizard_sent_typed')?.hidden, true, 'didn\'t need a reply moves it to the background')
+      assert.match(sent.row.correction_id, /^ex_[a-f0-9]{16}$/u, 'the correction teaches the router')
+      assert.notEqual(s.sessions.get('wizard_sent_typed')?.hidden, true, 'the chat stays listed (wizard-ux issue 3383)')
       // The same words again follow the owner's correction.
       const again = (await (await say('Note to self call mom')).json())
       assert.equal(again.cmd.route, 'dump', 'the owner\'s own words still beat his earlier correction')
@@ -2529,9 +2533,8 @@ export const serverChecks = {
       assert.deepEqual([record.state, record.kind, record.failed], ['new', 'needs_you', true], 'and lands in Inbox')
     } finally { sentClock.at = null; await new Promise(r => fake.close(r)) }
   },
-  // Wizard-ux issue 1570: Open (a hidden worker thread moves into the chat list) and Send to inbox (a visible thread
-  // moves into the background), each tap one route example for the orb router. Main agent only: a routed thread is
-  // refused, never half moved.
+  // Wizard-ux issue 1570: Open (a thread an earlier version hid moves into the chat list; one route example for the orb
+  // router) and an older shell's Send to inbox (hides nothing, issue 3383). Main agent only: a routed thread is refused.
   // wizard-ux issue 2326: a reply-button tap is never the owner saying "urgent". On main its Sent reply row stays
   // urgent false even when the group caption ends in "priority", while his own typed "urgent: ..." still marks it and
   // takes the chat off the box's unpinnedChats (his Unpin of an auto pin), so it may pin again. On host-profile, container
@@ -2567,24 +2570,23 @@ export const serverChecks = {
       assert.deepEqual(await unpinned(), [])
     }
   },
-  // Wizard-ux issue 3383 (switch wizard/background-in-lists): Send to inbox from Sent puts this kind's own chat in the
-  // visible Inbox without touching it, and (main) a chat hidden before the switch lists again.
+  // Wizard-ux issue 3383: Send to inbox from Sent puts this kind's own chat in the visible Inbox without touching it,
+  // and (main) a chat an earlier version hid lists again.
   'background-in-lists': async s => {
-    const look = on => { const dir = join(s.root, 'Pages', 'wizard-look'); mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'look.json'), JSON.stringify({ version: 1, skin: null, tweaks: { 'wizard/background-in-lists': { on, at: Date.now() } } })) }
     const post = (path, body) => s.raw(`/wizard/v1/agent-inbox/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
     const read = async () => (await s.raw('/wizard/v1/agent-inbox')).json()
     const main = s.kind === 'main', agent = main ? 'hermes' : s.id
-    look(false)
     s.sessions.get('wizard_parity').hidden = false
-    assert.equal('placed' in await read(), false, `${s.kind}: off, nothing new is served`)
     if (main) {
+      // A task that still ran hidden when the box was updated.
+      assert.equal((await post('open', { thread_id: 'wizard_parity' })).status, 200)
       assert.equal((await post('send', { thread_id: 'wizard_parity' })).status, 200)
-      assert.equal(s.sessions.get('wizard_parity').hidden, true, 'off: Send to inbox hides as before')
+      assert.notEqual(s.sessions.get('wizard_parity').hidden, true, 'Send to inbox hides nothing')
+      await post('place', { thread_id: 'wizard_parity', on: false })
     }
-    look(true)
     await read()
     for (let n = 0; n < 100 && s.sessions.get('wizard_parity')?.hidden; n++) await new Promise(r => setTimeout(r, 30))
-    assert.notEqual(s.sessions.get('wizard_parity')?.hidden, true, `${s.kind}: on, the chat is listed`)
+    assert.notEqual(s.sessions.get('wizard_parity')?.hidden, true, `${s.kind}: the chat is listed`)
     const before = JSON.stringify(s.sessions.get('wizard_parity')), records = (await read()).records
     const placed = await post('place', { thread_id: 'wizard_parity', ...(main ? {} : { agent }) })
     assert.equal(placed.status, 200, `${s.kind}: ${await placed.clone().text()}`)
@@ -2633,18 +2635,16 @@ export const serverChecks = {
     channels.move({ sessionId: 'wizard_parity', channelId: null })
     const sent = await s.raw('/wizard/v1/agent-inbox/send', json({ thread_id: 'wizard_parity', utterance: 'Synthetic quarterly numbers' }))
     assert.equal(sent.status, 200, await sent.clone().text())
-    const { record } = await sent.json()
-    assert.equal(s.sessions.get('wizard_parity').hidden, true, 'Send to inbox hides the thread')
-    assert.equal(record.worker, true, 'its record is a worker record')
-    assert.ok(['running', 'new'].includes(record.state), 'its result waits for the sweep')
-    // wizard-ux issue 2816: the move refreshes the cached list before it answers, so the next read already agrees.
-    assert.equal(await listed(), false, 'a sent thread leaves the chat list at once')
-    const opened = await s.raw('/wizard/v1/agent-inbox/open', json({ thread_id: 'wizard_parity' }))
+    assert.deepEqual(await sent.json(), { record: null, hidden: false, example: false })
+    assert.equal(s.sessions.get('wizard_parity').hidden, false, 'Send to inbox hides nothing (wizard-ux issue 3383)')
+    assert.equal(await listed(), true, 'the sent chat stays in Chats')
+    // A thread an earlier version hid: Open shows it again.
+    s.sessions.get('wizard_parity').hidden = true
+    const opened = await s.raw('/wizard/v1/agent-inbox/open', json({ thread_id: 'wizard_parity', utterance: 'Synthetic quarterly numbers' }))
     assert.equal(opened.status, 200, await opened.clone().text())
-    assert.equal((await opened.json()).record.id, record.id)
     assert.equal(s.sessions.get('wizard_parity').hidden, false, 'Open shows the thread again')
     assert.equal(await listed(), true, 'an opened thread lists in Chats at once')
-    assert.deepEqual(examples().map(e => [e.utterance, e.chosen, e.wanted]), [['Synthetic quarterly numbers', 'dump', 'agent'], ['Synthetic quarterly numbers', 'agent', 'dump']], 'each tap stores one example')
+    assert.deepEqual(examples().map(e => [e.utterance, e.chosen, e.wanted]), [['Synthetic quarterly numbers', 'dump', 'agent']], 'Open stores one example')
   },
   // Issue 550: the signal sweep card. Built from the agent inbox, posted as the last row of today's Daily thread of
   // the main agent, and every tap posts that token's full resume message into the record's own thread (this kind's).
@@ -2767,6 +2767,7 @@ export const serverChecks = {
     assert.equal((await s.raw('/wizard/v1/agent-inbox', app('POST', { source: { app: 'wizard-mail', item_id: 'n1' }, text: 'Synthetic' }))).status, 403, 'an app captures only as itself')
     // A note is one record (source app messenger), deduped on the note id.
     const note = { source: { app: 'messenger', item_id: 'note_parity_1' }, text: 'Synthetic note: book the dentist next week' }
+    if (s.kind !== 'main') s.setMainSessionsDown(true) // the main agent is not in this scene: the note's worker cannot start
     const made = await s.raw('/wizard/v1/agent-inbox', app('POST', note))
     assert.equal(made.status, 201, await made.clone().text())
     const noted = (await made.json()).record
@@ -2778,7 +2779,7 @@ export const serverChecks = {
       const worker = await until(async () => s.seen.find(r => r.method === 'POST' && r.path.endsWith('/v1/runs') && r.body?.session_id === noted.thread_id), Boolean, 'the note worker is admitted')
       assert.equal(worker.headers['idempotency-key'], `wizard-inbox-${noted.id}`)
       assert.ok(String(worker.body.instructions || '').includes('as a note in the messenger app'), 'the worker is told it is a background note')
-      assert.equal(s.sessions.get(noted.thread_id)?.hidden, true, 'the note worker thread is hidden')
+      assert.notEqual(s.sessions.get(noted.thread_id)?.hidden, true, 'the note worker thread is an ordinary chat')
       const run = [...s.runs.values()].find(x => x.session_id === noted.thread_id)
       Object.assign(run, { status: 'completed', updated_at: Date.now() / 1000, output: line({ state: 'done', ask: 'Synthetic dentist booked' }) })
       assert.equal((await s.request(`/v1/runs/${run.run_id}`)).status, 200)
@@ -2786,6 +2787,7 @@ export const serverChecks = {
     } else {
       // The main agent is not in this scene: the note waits on the owner, never lost (as the orb's dump).
       await until(() => record(noted.id), r => r.state === 'new' && r.kind === 'needs_you', 'a note whose worker cannot start waits')
+      s.setMainSessionsDown(false)
     }
     // A worker on this kind's thread asks; Daily sweeps first, then Messenger: one card, seen once.
     const captured = await (await s.raw('/wizard/v1/agent-inbox', json('POST', { agent: s.id, thread_id: 'wizard_parity', title: 'Synthetic door ask', ask: 'Synthetic door ask' }))).json()
@@ -2902,19 +2904,22 @@ export const serverChecks = {
     await until(async () => (await (await s.raw('/wizard/v1/agent-inbox/sweep')).json()).card, c => c && c.id !== fresh.id && c.agent === s.id, 'the scheduled sweep posts a private card')
     // 3. Open / Send to inbox on the private agent's thread (the shell names no agent: its pin decides).
     for (const r of s.runs.values()) if (r.status === 'running') r.status = 'completed'
+    s.sessions.get('wizard_parity').hidden = false
     const sendIt = await s.raw('/wizard/v1/agent-inbox/send', json('POST', { thread_id: 'wizard_parity', title: 'Synthetic private chat' }))
     assert.equal(sendIt.status, 200, await sendIt.clone().text())
-    assert.equal((await sendIt.json()).record.agent, s.id)
-    assert.equal((await (await s.request('/api/sessions/wizard_parity')).json()).session.hidden, true, 'Send to inbox hides it in the private agent\u2019s Hermes')
+    assert.notEqual((await (await s.request('/api/sessions/wizard_parity')).json()).session.hidden, true, 'Send to inbox hides nothing')
     assert.equal((await s.raw('/wizard/v1/agent-inbox/send', json('POST', { agent: s.id, thread_id: card.thread_id }))).status, 409, 'its Daily thread stays in Chats')
     const listed = await (await s.raw('/wizard/v1/agent-inbox')).json()
     assert.equal(listed.private_default, s.id)
     assert.ok(listed.stay.includes(card.thread_id), 'the shell is told the private Daily stays')
+    // A thread an earlier version hid: Open shows it, and so does the owner's next turn there.
+    s.sessions.get('wizard_parity').hidden = true
     const openIt = await s.raw('/wizard/v1/agent-inbox/open', json('POST', { agent: s.id, thread_id: 'wizard_parity' }))
     assert.equal(openIt.status, 200, await openIt.clone().text())
     assert.equal((await (await s.request('/api/sessions/wizard_parity')).json()).session.hidden, false, 'Open shows it again')
-    // The owner's next turn in a thread he sent to the inbox brings it back too.
-    assert.equal((await s.raw('/wizard/v1/agent-inbox/send', json('POST', { agent: s.id, thread_id: 'wizard_parity' }))).status, 200)
+    new AgentInboxStore(join(s.root, 'agent-inbox.json')).capture({ agent: s.id, thread_id: 'wizard_parity', source: 'chats:send', title: 'Hidden by an earlier version' }, { ready: true, fields: { worker: true } })
+    s.sessions.get('wizard_parity').hidden = true
+    await s.restart()
     await admit(s, { input: 'Synthetic owner words' })
     await until(async () => (await (await s.request('/api/sessions/wizard_parity')).json()).session.hidden === false, Boolean, 'the owner\u2019s turn lists it again')
   },
@@ -5773,9 +5778,10 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     }
     if (movable) {
       const move = path => s.raw(`/wizard/v1/agent-inbox/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ thread_id: 'wizard_parity_meet', ...(s.kind === 'main' ? {} : { agent: s.id }) }) })
-      const sent = await move('send')
-      assert.equal(sent.status, 200, `${s.kind}: send ${await sent.clone().text()}`)
-      assert.equal(s.sessions.get('wizard_parity_meet').hidden, true, `${s.kind}: hidden in its own runtime`)
+      // What an earlier version's Send to inbox left: a hidden chat with a record that says he sent it (issue 3383).
+      new AgentInboxStore(join(s.root, 'agent-inbox.json')).capture({ agent: s.kind === 'main' ? 'hermes' : s.id, thread_id: 'wizard_parity_meet', source: 'chats:send', title: 'Synthetic Meet Wiz' }, { ready: true, fields: { worker: true, sent_at: Date.now() } })
+      s.sessions.get('wizard_parity_meet').hidden = true
+      await s.restart()
       assert.deepEqual((await tool('Meet')).map(t => [t.id, t.background]), [['wizard_parity_meet', true]], `${s.kind}: the sent chat is found as background`)
       assert.equal((await move('open')).status, 200)
       assert.deepEqual((await tool('Meet')).map(t => [t.id, t.background]), [['wizard_parity_meet', undefined]], `${s.kind}: opened again: a plain row`)

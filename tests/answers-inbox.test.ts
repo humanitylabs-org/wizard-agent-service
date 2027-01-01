@@ -154,7 +154,7 @@ describe('issue 962: answers to the owner\'s own questions reach Inbox (switch w
     expect((await inbox(base)).filter(r => r.thread_id === 'wizard_q_2')).toHaveLength(0)
   })
 
-  it('switch on: a background answer to his own question (said to the orb) lists in Chats with the mark; off, its worker stays hidden', async () => {
+  it('switch on: a background answer to his own question (said to the orb) lists in Chats with the mark; off, it lists too', async () => {
     const on = await backgroundAnswer(true)
     expect(on.hermes.instructions.at(-1)).toContain(ANSWER_RULE)
     const row = await until(() => listRow(on.base, on.thread), r => r?.wizard_attention?.answer === true)
@@ -164,8 +164,8 @@ describe('issue 962: answers to the owner\'s own questions reach Inbox (switch w
     // The record is kept as before (catch me up still has it).
     expect((await inbox(on.base)).filter(r => r.thread_id === on.thread)).toHaveLength(1)
     const off = await backgroundAnswer(false)
-    expect(off.hermes.rows.get(off.thread).hidden).toBe(true)
-    expect(await listRow(off.base, off.thread)).toBeUndefined()
+    // (background chats stay in the lists, wizard-ux issue 3383)
+    expect(off.hermes.rows.get(off.thread).hidden).not.toBe(true)
   })
 
   it('switch off: the contract is unchanged and the same reply is filed as before', async () => {
