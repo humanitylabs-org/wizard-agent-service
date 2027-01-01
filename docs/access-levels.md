@@ -45,3 +45,16 @@ the running container: `account`, `container` (no Linux account of its own) or `
 - `GET /wizard/v1/access-levels`: `{ on, separate_accounts, levels: [{ level, agent, ai, model, starts_with, choices, kept_by, status }], private_agents }`
 - `POST /wizard/v1/access-levels { level, ai, model? }`: the owner's pick; answers once written, the agent then starts on it.
 - `GET /wizard/v1/repairs/<id>`, `POST { approve }`: the card of one repair. An agent's key never opens these.
+
+## Trying it on one machine
+
+The screens are wizard-ux `web/core/access-levels.js` (Settings › AI, the Welcome, the repair card); everything else is here.
+Turn it on with `WIZARD_ACCESS_LEVELS=1` or `wizard/access-levels` in the Look file.
+
+- Agents need the helper beside the Service: `ops/agent-runtime/agent_runtime.py --driver compose --agents-dir <WIZARD_OS_HOME>/agents
+  --token-file <file> --port <port> --main-container <the main Hermes container>`, and the Service's `WIZARD_AGENT_RUNTIME_URL`
+  and `WIZARD_AGENT_RUNTIME_TOKEN`. The image is `runtime_image` in `hermes-lock.json`.
+- A box with separate accounts: point the helper's `WIZARD_USERS_LAYOUT` at a file naming four existing accounts of the
+  machine (`APPS_USER`, `APP_ACCESS_USER`, `NO_APP_ACCESS_USER`, `MACHINE_ACCESS_USER`, one `KEY=name` per line), where
+  `APPS_USER` runs the helper. Leave the file out for a box without them.
+- The tests without Docker: `tests/access-levels.test.ts`, `ops/agent-runtime/test_agent_access.py`.
