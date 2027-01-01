@@ -1,3 +1,4 @@
+import { AgentInboxStore } from '../../server/agent-inbox.mjs'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { createServer } from 'node:http'
@@ -2567,24 +2568,23 @@ export const serverChecks = {
       assert.deepEqual(await unpinned(), [])
     }
   },
-  // Wizard-ux issue 3383 (switch wizard/background-in-lists): Send to inbox from Sent puts this kind's own chat in the
-  // visible Inbox without touching it, and (main) a chat hidden before the switch lists again.
+  // Wizard-ux issue 3383: Send to inbox from Sent puts this kind's own chat in the visible Inbox without touching it,
+  // and (main) a chat an earlier version hid lists again.
   'background-in-lists': async s => {
-    const look = on => { const dir = join(s.root, 'Pages', 'wizard-look'); mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'look.json'), JSON.stringify({ version: 1, skin: null, tweaks: { 'wizard/background-in-lists': { on, at: Date.now() } } })) }
     const post = (path, body) => s.raw(`/wizard/v1/agent-inbox/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
     const read = async () => (await s.raw('/wizard/v1/agent-inbox')).json()
     const main = s.kind === 'main', agent = main ? 'hermes' : s.id
-    look(false)
     s.sessions.get('wizard_parity').hidden = false
-    assert.equal('placed' in await read(), false, `${s.kind}: off, nothing new is served`)
     if (main) {
+      // A task that still ran hidden when the box was updated.
+      assert.equal((await post('open', { thread_id: 'wizard_parity' })).status, 200)
       assert.equal((await post('send', { thread_id: 'wizard_parity' })).status, 200)
-      assert.equal(s.sessions.get('wizard_parity').hidden, true, 'off: Send to inbox hides as before')
+      assert.notEqual(s.sessions.get('wizard_parity').hidden, true, 'Send to inbox hides nothing')
+      await post('place', { thread_id: 'wizard_parity', on: false })
     }
-    look(true)
     await read()
     for (let n = 0; n < 100 && s.sessions.get('wizard_parity')?.hidden; n++) await new Promise(r => setTimeout(r, 30))
-    assert.notEqual(s.sessions.get('wizard_parity')?.hidden, true, `${s.kind}: on, the chat is listed`)
+    assert.notEqual(s.sessions.get('wizard_parity')?.hidden, true, `${s.kind}: the chat is listed`)
     const before = JSON.stringify(s.sessions.get('wizard_parity')), records = (await read()).records
     const placed = await post('place', { thread_id: 'wizard_parity', ...(main ? {} : { agent }) })
     assert.equal(placed.status, 200, `${s.kind}: ${await placed.clone().text()}`)
@@ -2633,18 +2633,16 @@ export const serverChecks = {
     channels.move({ sessionId: 'wizard_parity', channelId: null })
     const sent = await s.raw('/wizard/v1/agent-inbox/send', json({ thread_id: 'wizard_parity', utterance: 'Synthetic quarterly numbers' }))
     assert.equal(sent.status, 200, await sent.clone().text())
-    const { record } = await sent.json()
-    assert.equal(s.sessions.get('wizard_parity').hidden, true, 'Send to inbox hides the thread')
-    assert.equal(record.worker, true, 'its record is a worker record')
-    assert.ok(['running', 'new'].includes(record.state), 'its result waits for the sweep')
-    // wizard-ux issue 2816: the move refreshes the cached list before it answers, so the next read already agrees.
-    assert.equal(await listed(), false, 'a sent thread leaves the chat list at once')
-    const opened = await s.raw('/wizard/v1/agent-inbox/open', json({ thread_id: 'wizard_parity' }))
+    assert.deepEqual(await sent.json(), { record: null, hidden: false, example: false })
+    assert.equal(s.sessions.get('wizard_parity').hidden, false, 'Send to inbox hides nothing (wizard-ux issue 3383)')
+    assert.equal(await listed(), true, 'the sent chat stays in Chats')
+    // A thread an earlier version hid: Open shows it again.
+    s.sessions.get('wizard_parity').hidden = true
+    const opened = await s.raw('/wizard/v1/agent-inbox/open', json({ thread_id: 'wizard_parity', utterance: 'Synthetic quarterly numbers' }))
     assert.equal(opened.status, 200, await opened.clone().text())
-    assert.equal((await opened.json()).record.id, record.id)
     assert.equal(s.sessions.get('wizard_parity').hidden, false, 'Open shows the thread again')
     assert.equal(await listed(), true, 'an opened thread lists in Chats at once')
-    assert.deepEqual(examples().map(e => [e.utterance, e.chosen, e.wanted]), [['Synthetic quarterly numbers', 'dump', 'agent'], ['Synthetic quarterly numbers', 'agent', 'dump']], 'each tap stores one example')
+    assert.deepEqual(examples().map(e => [e.utterance, e.chosen, e.wanted]), [['Synthetic quarterly numbers', 'dump', 'agent']], 'Open stores one example')
   },
   // Issue 550: the signal sweep card. Built from the agent inbox, posted as the last row of today's Daily thread of
   // the main agent, and every tap posts that token's full resume message into the record's own thread (this kind's).
@@ -2904,17 +2902,19 @@ export const serverChecks = {
     for (const r of s.runs.values()) if (r.status === 'running') r.status = 'completed'
     const sendIt = await s.raw('/wizard/v1/agent-inbox/send', json('POST', { thread_id: 'wizard_parity', title: 'Synthetic private chat' }))
     assert.equal(sendIt.status, 200, await sendIt.clone().text())
-    assert.equal((await sendIt.json()).record.agent, s.id)
-    assert.equal((await (await s.request('/api/sessions/wizard_parity')).json()).session.hidden, true, 'Send to inbox hides it in the private agent\u2019s Hermes')
+    assert.notEqual((await (await s.request('/api/sessions/wizard_parity')).json()).session.hidden, true, 'Send to inbox hides nothing')
     assert.equal((await s.raw('/wizard/v1/agent-inbox/send', json('POST', { agent: s.id, thread_id: card.thread_id }))).status, 409, 'its Daily thread stays in Chats')
     const listed = await (await s.raw('/wizard/v1/agent-inbox')).json()
     assert.equal(listed.private_default, s.id)
     assert.ok(listed.stay.includes(card.thread_id), 'the shell is told the private Daily stays')
+    // A thread an earlier version hid: Open shows it, and so does the owner's next turn there.
+    s.sessions.get('wizard_parity').hidden = true
     const openIt = await s.raw('/wizard/v1/agent-inbox/open', json('POST', { agent: s.id, thread_id: 'wizard_parity' }))
     assert.equal(openIt.status, 200, await openIt.clone().text())
     assert.equal((await (await s.request('/api/sessions/wizard_parity')).json()).session.hidden, false, 'Open shows it again')
-    // The owner's next turn in a thread he sent to the inbox brings it back too.
-    assert.equal((await s.raw('/wizard/v1/agent-inbox/send', json('POST', { agent: s.id, thread_id: 'wizard_parity' }))).status, 200)
+    new AgentInboxStore(join(s.root, 'agent-inbox.json')).capture({ agent: s.id, thread_id: 'wizard_parity', source: 'chats:send', title: 'Hidden by an earlier version' }, { ready: true, fields: { worker: true } })
+    s.sessions.get('wizard_parity').hidden = true
+    await s.restart()
     await admit(s, { input: 'Synthetic owner words' })
     await until(async () => (await (await s.request('/api/sessions/wizard_parity')).json()).session.hidden === false, Boolean, 'the owner\u2019s turn lists it again')
   },
