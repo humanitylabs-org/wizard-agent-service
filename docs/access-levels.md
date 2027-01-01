@@ -27,9 +27,9 @@ The Service can't write into the agent's home, so its files go to `managed/` and
 
 Its home is another account's, so the Service reads the pages a grant or the owner opens (memory, skills, notes) through
 the helper's `state` action, which reads them inside the container as the agent (`openStateStore`, agent-bridge.mjs).
-Files for and from a chat use `place` and `fetch` as before. Three things need a home the Service can open and say so,
-stay empty or are not offered: sharing a file straight to such an agent, its own past chats in Look up, and
-`wizard_transcribe`. Incognito is not offered either: its container needs a port on the box, which this network has not. So
+Files for and from a chat use `place` and `fetch` as before. Some things need a home the Service can open and say so, stay
+empty or are not offered, as for the restricted runtime: sharing a file straight to such an agent, its own past chats in
+Look up, its archived chats in the list (Hermes lists only the others), and `wizard_transcribe`. Incognito is not offered either: its container needs a port on the box, which this network has not. So
 a private Tinfoil agent from before the accounts keeps every rule and loses Incognito on a box that gets them.
 
 A sign-in is handed over as a copy of the current access token, never the refresh token, and leaves with the model:
@@ -49,6 +49,11 @@ sign-in) all go through its `held`, which reads the record under the agent's loc
 drivers refuse such an agent themselves. An agent that was an app in Runtipi loses that app when it moves to a level (its
 home stays), before its first start there and again when the helper starts, so a reboot, `wam` or a repair has nothing to
 start. No repair command takes an agent's app id.
+
+An agent keeps the Hermes image it ran on, also as an app before (`agents/<id>/runtime/image`), until a reviewed promotion.
+The helper compares each running agent with the compose file it would get now, when it starts and every five minutes, and
+applies it once when a sign-in moved, a sidecar or proxy is newer, or the system skills came (`outdated`). On the Service's
+side an apply that failed leaves `.harness-apply-pending`: a timer, the same pick and the next start try it again.
 
 Without that file a level agent runs as the image's own user, 10000. `kept_by` in the state says what is true now, read from
 the running container: `account`, `container` (no Linux account of its own) or `shared` (the main agent, as the box owner).
