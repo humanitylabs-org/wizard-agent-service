@@ -22,6 +22,7 @@ const APP = 'secret-drop', TOOL_NAME = 'wizard_secret_request'
 const SUITE = 'HPKE-base/DHKEM-X25519-HKDF-SHA256/HKDF-SHA256/AES-256-GCM', INFO = 'wizard-secret-drop/v1'
 const TOKEN = /^[A-Za-z0-9_-]{43}$/u, B64U = /^[A-Za-z0-9_-]+$/u, KEY_NAME = /^[A-Z][A-Z0-9_]{2,127}$/u
 const DONE = new Set(['picked_up', 'expired', 'superseded', 'cancelled'])
+const NOT_REACHED = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH']) // the request never left this box's network
 const KEEP = 500, FRESH_MS = 3000, TIMEOUT_MS = 10_000
 
 const TOOL = {
@@ -60,12 +61,15 @@ export function createSecretRequests({ on, apps, address = 'local', allowed = ()
   async function relay(method, route, { body, headers = {} } = {}) {
     const origin = appApiOrigin(app(), address)
     if (!origin) throw refuse(503, 'secret_drop_unavailable')
-    let response
     try {
-      response = await fetchImpl(`${origin}${route}`, { method, redirect: 'error', signal: AbortSignal.timeout(TIMEOUT_MS),
+      const response = await fetchImpl(`${origin}${route}`, { method, redirect: 'error', signal: AbortSignal.timeout(TIMEOUT_MS),
         headers: { accept: 'application/json', ...(body ? { 'content-type': 'application/json' } : {}), ...headers }, ...(body ? { body: JSON.stringify(body) } : {}) })
-      return { status: response.status, data: await response.json().catch(() => ({})) || {} }
-    } catch { throw refuse(503, 'secret_drop_unavailable') }
+      // 502 is the app's own front: its relay is not running, so nothing was taken.
+      if (response.status !== 502) return { status: response.status, data: await response.json().catch(() => ({})) || {} }
+    } catch (error) {
+      if (!NOT_REACHED.has(error?.cause?.code)) throw refuse(504, 'no_answer') // it may have arrived
+    }
+    throw refuse(503, 'secret_drop_unavailable')
   }
 
   /** A request that is over keeps only what its card shows. It only moves forward: an older answer that arrives late
@@ -113,7 +117,7 @@ export function createSecretRequests({ on, apps, address = 'local', allowed = ()
     return text(JSON.stringify({
       request_id: id, expires_at: new Date(data.expires_at * 1000).toISOString(),
       reply_line: `[WIZARD_ACTION_V1]${JSON.stringify({ app: APP, id })}[/WIZARD_ACTION_V1]`,
-      accept_command: `python ~/.secret-drop/chat_request.py ${origins.map((origin) => `--relay ${origin}`).join(' ')} --request-id ${id} --key ${key} --sealed ${sealed} --key-file ~/.secret-drop/agent.key --state ${state}`,
+      accept_command: `python ~/.secret-drop/chat_request.py ${origins.map((origin) => `--relay ${origin}`).join(' ')} --request-id ${id} --key ${key} --sealed=${sealed} --key-file ~/.secret-drop/agent.key --state ${state}`,
       next: [
         `Run accept_command now (chat_request.py comes from the same address as client.py: GET /chat_request.py). It writes ${state}.`,
         'Put reply_line alone on its own line in your final reply, with one sentence on why you need it, and end your turn. The line becomes the card; do not describe or repeat it, and send no link.',
@@ -132,7 +136,7 @@ export function createSecretRequests({ on, apps, address = 'local', allowed = ()
       if (Object.keys(given).some((name) => !Object.hasOwn(TOOL.inputSchema.properties, name)) || !KEY_NAME.test(given.key) || typeof given.label !== 'string' || !TOKEN.test(given.public_key)
         || (given.ttl_minutes !== undefined && !Number.isInteger(given.ttl_minutes))) return text('Those arguments do not fit. Pass key (an uppercase env var name), label and public_key (43 characters from keygen), and optionally ttl_minutes.', true)
       try { return await create(given, agentId) } catch (error) {
-        if (error?.code === 'secret_drop_unavailable') return text('Secret Drop is not running or not answering on this box. Nothing was asked.', true)
+        if (error?.status === 503 || error?.status === 504) return text('Secret Drop is not running or not answering on this box. Nothing was asked.', true)
         return text('The request could not be made. Nothing was asked.', true)
       }
     },
@@ -147,7 +151,12 @@ export function createSecretRequests({ on, apps, address = 'local', allowed = ()
       if (row.status === 'pending' && now() >= row.expires_at * 1000) await refresh(row, true)
       if (row.status !== 'pending') throw refuse(409, row.status)
       const origin = appApiOrigin(app(), address)
-      const { status, data } = await relay('POST', '/api/submit', { body: envelope, headers: { origin, 'x-secret-drop-capability': row.capability } })
+      let answer
+      try { answer = await relay('POST', '/api/submit', { body: envelope, headers: { origin, 'x-secret-drop-capability': row.capability } }) } catch (error) {
+        if (error.status === 504) { await refresh(row, true); if (row.status === 'submitted' || row.status === 'picked_up') return doc(row) } // it arrived, only the answer got lost
+        throw error
+      }
+      const { status, data } = answer
       if (status === 200) { settle(row, 'submitted'); return doc(row) }
       if (status === 429) throw refuse(429, 'slow_down')
       await refresh(row, true) // used, replaced or expired meanwhile: say which

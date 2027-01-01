@@ -27,7 +27,7 @@ const sealValue = (agent: any, info: string, value: string) => {
   return { version: 1, suite: SUITE, enc: blob.subarray(0, 32).toString('base64url'), ct: blob.subarray(32).toString('base64url') }
 }
 const said = (result: any) => JSON.parse(result.content[0].text)
-const sealedIn = (made: any) => / --sealed (\S+)/.exec(made.accept_command)![1]
+const sealedIn = (made: any) => / --sealed=(\S+)/.exec(made.accept_command)![1]
 
 it('seals what the agent\'s client opens (RFC 9180; the fixed block was sealed by Python `cryptography`)', () => {
   const agent = keyPair(Buffer.from(Array.from({ length: 32 }, (_, i) => i)) as any)
@@ -113,6 +113,18 @@ it('offers the tool only with Secret Drop running and allowed, under the agent\'
   expect((await call('main')).content[0].text).toContain('not running')
   const locked = await drop({ token: 'x'.repeat(32) }); apps = [locked.app]
   expect((await call('main')).content[0].text).toContain('agent token')
+})
+
+it('a lost answer is not called unsent: it looks, and says so only when it can\'t tell', async () => {
+  const relay = await drop(), agent = keyPair(); let lose = 0
+  const made = createSecretRequests({ on: () => true, apps: () => [relay.app], allowed: () => null as any, labelOf: () => 'Scout',
+    fetchImpl: (async (url: string, init: any) => { const answer = await fetch(url, init); if (lose && (url.endsWith('/submit') || lose > 1)) throw new DOMException('slow', 'TimeoutError'); return answer }) as any })
+  const ask = async () => said(await made.call('wizard_secret_request', { key: 'DUMMY_TOKEN', label: 'Dummy', public_key: agent.publicRaw.toString('base64url') }, 'main')).request_id
+  const first = await ask(); const info = (await made.view(first)).info
+  lose = 1; expect((await made.submit(first, sealValue(agent, info, 'dummy'))).status).toBe('submitted')
+  lose = 0; const second = await ask(); lose = 2
+  await expect(made.submit(second, sealValue(agent, info, 'dummy'))).rejects.toMatchObject({ status: 504, code: 'no_answer' })
+  lose = 0; expect(relay.requests.get(second).status).toBe('submitted')
 })
 
 it('a slow older answer never takes a finished request back', async () => {

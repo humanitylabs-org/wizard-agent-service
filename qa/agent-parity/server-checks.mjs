@@ -4896,7 +4896,7 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
       assert.equal(await listed(), true)
       const answer = (await ask()).content[0].text, made = JSON.parse(answer)
       for (const secret of relay.secrets) assert.ok(!answer.includes(secret), 'no private part in the agent\'s context')
-      assert.equal(hpkeOpen(agent, `wizard-secret-drop/v1/pickup|${made.request_id}`, / --sealed (\S+)/u.exec(made.accept_command)[1]), relay.secrets[1])
+      assert.equal(hpkeOpen(agent, `wizard-secret-drop/v1/pickup|${made.request_id}`, / --sealed=(\S+)/u.exec(made.accept_command)[1]), relay.secrets[1])
       const shown = await (await card(made.request_id)).json()
       assert.equal(shown.status, 'pending'); assert.equal(shown.requester, relay.requests.get(made.request_id).requester)
       const label = s.kind === 'main' ? '' : JSON.parse(readFileSync(join(s.root, 'os', 'agents', s.id, 'agent.json'), 'utf8')).label
