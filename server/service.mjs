@@ -8675,6 +8675,8 @@ function buildWizardServer(options, lifetime) {
       }
       // No key, no answer (issue 1083, owner-gate.mjs): every route is closed to an anonymous caller unless it is public.
       if (principal.kind === 'anonymous' && !machineCredential && !publicRoute(request.method, url.pathname, { staticFile: shellFile })) {
+        // The tool gateway has its own key whatever the sign-in mode; its clients know this answer (AGENT_SERVICE_API.md).
+        if (url.pathname === '/wizard/mcp') { logRefusal(request, url.pathname); sendJson(response, 401, { error: 'unauthorized' }); return }
         // Behind Tailscale or Cloudflare the outer sign-in is what is missing, and clients know its answer.
         if (requireAccess && !await accessVerified(request, accessVerifier)) { sendJson(response, 403, { error: 'access_required' }); return }
         logRefusal(request, url.pathname)

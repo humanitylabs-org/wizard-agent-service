@@ -98,7 +98,7 @@ describe('no key, no answer', () => {
       const { status, text } = await ask(port, method, path)
       if (text.includes('OWNER-CANARY')) wrong.push(`${method} ${path} leaked`)
       if (['GET', 'HEAD'].includes(method) && (isPublic(path) || open?.test(path))) continue
-      if (status !== refusal) wrong.push(`${method} ${path} ${status}`)
+      if (status !== (path === '/wizard/mcp' ? 401 : refusal)) wrong.push(`${method} ${path} ${status}`)
     }
     expect(wrong).toEqual([])
     expect(reached).toBe(before)
