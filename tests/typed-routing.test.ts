@@ -167,7 +167,7 @@ describe('issue 669: typed messages on the box', { timeout: 60_000 }, () => {
     expect(alone.typed_routing.background).toEqual(page.typed_routing.background)
   })
 
-  it('graduated: a typed task runs in the background (record, hidden worker, Sent row route dump); reply phrases, questions, "let me know when" and unclear stay visible', async () => {
+  it('graduated: a typed task runs in the background (record, worker, Sent row route dump); reply phrases, questions, "let me know when" and unclear stay visible', async () => {
     const { base, hermes } = await box({ rows: recorded({ right: 50 }) })
     let r = await route(base, 'Research flights to Lisbon for March', { idempotency_key: 'typed-1' })
     expect(r.status).toBe(200)
@@ -178,9 +178,10 @@ describe('issue 669: typed messages on the box', { timeout: 60_000 }, () => {
     const all = await records(base)
     expect(all).toHaveLength(1)
     expect(all[0]).toMatchObject({ source: 'typed:dump', thread_id: j.cmd.thread_id })
-    // The worker started on the hidden thread, as an orb dump does.
-    for (let n = 0; n < 80 && !hermes.patches.some(p => p.id === j.cmd.thread_id && p.hidden === true); n++) await new Promise(res => setTimeout(res, 25))
-    expect(hermes.patches.some(p => p.id === j.cmd.thread_id && p.hidden === true)).toBe(true)
+    // The worker started on its own thread, as an orb dump does: listed, never hidden (wizard-ux issue 3383).
+    for (let n = 0; n < 80 && !hermes.rows.has(j.cmd.thread_id); n++) await new Promise(res => setTimeout(res, 25))
+    expect(hermes.rows.has(j.cmd.thread_id)).toBe(true)
+    expect(hermes.patches.some(p => p.id === j.cmd.thread_id && p.hidden === true)).toBe(false)
     const row = (await sentPage(base)).rows.find((x: any) => x.id === j.sent_id)
     expect(row).toMatchObject({ source: 'typed', route: 'dump', record_id: j.cmd.record_id, thread_id: j.cmd.thread_id, would_route: 'dump', typed_guess: 'background' })
     // The same send replayed (a reload): one task, one row.

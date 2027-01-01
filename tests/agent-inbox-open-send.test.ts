@@ -5,10 +5,11 @@ import { createServer } from 'node:http'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { AgentInboxStore, SENT_NOTE, ROUTE_EXAMPLES } from '../server/agent-inbox.mjs'
+import { AgentInboxStore, ROUTE_EXAMPLES } from '../server/agent-inbox.mjs'
 import { routerSystemPrompt, routeUtterance, examplesBlock } from '../server/voice-router.mjs'
 import { createWizardServer, listen } from '../server/service.mjs'
 import { createChannelStore } from '../server/channel-store.mjs'
+import { legacySent } from './legacy-sent'
 
 const dirs: string[] = [], servers: any[] = []
 afterEach(async () => {
@@ -18,31 +19,16 @@ afterEach(async () => {
 const home = () => { const d = mkdtempSync(join(tmpdir(), 'agent-inbox-move-')); dirs.push(d); return d }
 const clock = (start = Date.parse('2026-11-18T10:00:00Z')) => { const c = { at: start, now: () => c.at }; return c }
 
-describe('Send to inbox and Open in the store', () => {
-  it('Send to inbox makes a new worker record the Service may hide; an idle thread waits as a result', () => {
-    const c = clock(), s = new AgentInboxStore('', { now: c.now })
-    expect(s.mayHide('hermes', 'wizard_visible_1')).toBe(false)
-    const idle = s.sendToInbox('hermes', 'wizard_visible_1', { title: 'Lisbon flights', ask: 'Research flights to Lisbon' })
-    expect(idle).toMatchObject({ worker: true, state: 'new', kind: 'result', last_update: SENT_NOTE, title: 'Lisbon flights', source: 'chats:send' })
-    expect(s.mayHide('hermes', 'wizard_visible_1')).toBe(true)
-    const busy = s.sendToInbox('hermes', 'wizard_visible_2', { title: 'Porto plan', running: true })
-    expect(busy.state).toBe('running')
-    // The same thread sent twice is one record; two threads with the same title are two records.
-    expect(s.sendToInbox('hermes', 'wizard_visible_1', { title: 'Lisbon flights' }).id).toBe(idle.id)
-    expect(s.sendToInbox('hermes', 'wizard_visible_3', { title: 'Lisbon flights' }).id).not.toBe(idle.id)
-  })
-
-  it('a thread the owner typed in can be sent again: Send clears owner_turn_at, Open sets it', () => {
+describe('Open in the store', () => {
+  it('a chat an earlier version hid may be shown; Open makes it his for good', () => {
     const s = new AgentInboxStore('', { now: clock().now })
-    const made = s.capture({ thread_id: 'wizard_worker_1', title: 'Dentist', ask: 'Find a dentist' }, { fields: { worker: true } }).record
-    expect(s.mayHide('hermes', 'wizard_worker_1')).toBe(true)
-    const opened = s.openFromInbox('hermes', 'wizard_worker_1')
-    expect(opened?.id).toBe(made.id)
+    expect(s.mayHide('hermes', 'wizard_visible_1')).toBe(false)
+    const sent = legacySent(s, 'wizard_visible_1', 'Lisbon flights')
+    expect(s.mayHide('hermes', 'wizard_visible_1')).toBe(true)
+    const opened = s.openFromInbox('hermes', 'wizard_visible_1')
+    expect(opened?.id).toBe(sent.id)
     expect(opened?.owner_turn_at).toBeGreaterThan(0)
-    expect(s.mayHide('hermes', 'wizard_worker_1')).toBe(false)
-    const sent = s.sendToInbox('hermes', 'wizard_worker_1', { running: true })
-    expect([sent.id, sent.state, sent.owner_turn_at]).toEqual([made.id, 'running', undefined])
-    expect(s.mayHide('hermes', 'wizard_worker_1')).toBe(true)
+    expect(s.mayHide('hermes', 'wizard_visible_1')).toBe(false)
     expect(s.openFromInbox('hermes', 'wizard_none')).toBeNull()
   })
 
@@ -120,23 +106,22 @@ describe('Open and Send to inbox over HTTP', () => {
     expect(existsSync(join(d, 'agent-inbox.json'))).toBe(false)
   })
 
-  it('Send hides the thread and writes its record and one example; Open shows it again and writes one example', async () => {
-    const d = home(), { u, sessions, patches } = await start(d, { agentInbox: true })
+  it('Send hides nothing and writes no record; Open shows a hidden thread and writes one example', async () => {
+    const d = home()
+    legacySent(new AgentInboxStore(join(d, 'agent-inbox.json')), 'wizard_visible_1', 'Lisbon flights')
+    const { u, sessions, patches } = await start(d, { agentInbox: true })
     const sent = await fetch(`${u}/send`, json('POST', { thread_id: 'wizard_visible_1', utterance: 'Research flights to Lisbon' }))
     expect(sent.status).toBe(200)
-    const body = await sent.json()
-    expect(body).toMatchObject({ hidden: true, example: true, record: { thread_id: 'wizard_visible_1', worker: true, state: 'new', kind: 'result', title: 'Lisbon flights' } })
-    expect(sessions.get('wizard_visible_1').hidden).toBe(true)
-    const opened = await (await fetch(`${u}/open`, json('POST', { thread_id: 'wizard_visible_1' }))).json()
-    expect(opened).toMatchObject({ hidden: false, example: true, record: { id: body.record.id } })
+    expect(await sent.json()).toEqual({ record: null, hidden: false, example: false })
+    expect(patches).toEqual([])
+    sessions.get('wizard_visible_1').hidden = true
+    const opened = await (await fetch(`${u}/open`, json('POST', { thread_id: 'wizard_visible_1', utterance: 'Research flights to Lisbon' }))).json()
+    expect(opened).toMatchObject({ hidden: false, example: true, record: { thread_id: 'wizard_visible_1' } })
     expect(opened.record.owner_turn_at).toBeGreaterThan(0)
     expect(sessions.get('wizard_visible_1').hidden).toBe(false)
-    expect(patches).toEqual([{ id: 'wizard_visible_1', hidden: true }, { id: 'wizard_visible_1', hidden: false }])
+    expect(patches).toEqual([{ id: 'wizard_visible_1', hidden: false }])
     const store = new AgentInboxStore(join(d, 'agent-inbox.json'))
-    expect(store.routeExamples(5).map(e => [e.utterance, e.chosen, e.wanted])).toEqual([
-      ['Research flights to Lisbon', 'dump', 'agent'],
-      ['Research flights to Lisbon', 'agent', 'dump'],
-    ])
+    expect(store.routeExamples(5).map(e => [e.utterance, e.chosen, e.wanted])).toEqual([['Research flights to Lisbon', 'dump', 'agent']])
   })
 
   it('refuses a pinned thread, a routed agent, an unknown thread, bad ids, other methods and cross-site writes', async () => {

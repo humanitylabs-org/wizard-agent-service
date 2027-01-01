@@ -195,7 +195,7 @@ describe('app doors over HTTP', () => {
     expect(existsSync(join(d, 'agent-inbox.json'))).toBe(false)
   })
 
-  it('the door probe answers on with the sweep caps; a note is one hidden worker record, a resend the same record', async () => {
+  it('the door probe answers on with the sweep caps; a note is one listed worker record, a resend the same record', async () => {
     const d = home(), { u, calls, store } = await start(d, { agentInbox: true })
     const probe = await fetch(`${u}/doors`, get(MESSENGER))
     expect([probe.status, await probe.json()]).toEqual([200, { on: true, sweep_caps: { waiting: 7, done: 10 }, door: 'messenger', pings: false }])
@@ -204,10 +204,12 @@ describe('app doors over HTTP', () => {
     expect(first.status).toBe(201)
     const made = (await first.json()).record
     expect(made).toMatchObject({ source: 'app:messenger/note_1', worker: true, state: 'running', agent: 'hermes' })
-    // The hide PATCH lands 110-310 ms after the POST on a busy runner; wait for it rather than a fixed 150 ms.
-    const hidden = () => calls.some(c => c.method === 'PATCH' && c.url === `/api/sessions/${made.thread_id}` && c.body?.hidden === true)
-    for (const t0 = Date.now(); !hidden() && Date.now() - t0 < 5000;) await new Promise(r => setTimeout(r, 10))
-    expect(hidden()).toBe(true)
+    // Its thread is created a little after the POST on a busy runner; it is never hidden (wizard-ux issue 3383).
+    const created = () => calls.find(c => c.method === 'POST' && c.url === '/api/sessions' && c.body?.id === made.thread_id)
+    for (const t0 = Date.now(); !created() && Date.now() - t0 < 4000;) await new Promise(r => setTimeout(r, 10))
+    await settle()
+    expect(created()?.body.hidden).toBeUndefined()
+    expect(calls.some(c => c.method === 'PATCH' && c.body?.hidden === true)).toBe(false)
     const again = await fetch(u, json('POST', { ...note, text: 'Book the dentist (sent again)' }, MESSENGER))
     expect([again.status, (await again.json()).record.id]).toEqual([200, made.id])
     expect(store().list().filter(r => r.source.startsWith('app:messenger/'))).toHaveLength(1)

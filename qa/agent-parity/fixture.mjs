@@ -23,6 +23,7 @@ export const post = body => ({ method: 'POST', headers: { ...owner, 'Content-Typ
 // Unix socket; profile really uses /p/<profile>. No production agent is opened.
 export async function scene(kind, serverOptions = {}) {
   // The main agent's provider as Hermes reports it (/api/model/options); a check may switch it (Look up's primary).
+  let mainSessionsDown = false // (a check's own switch: the main agent cannot take a new thread)
   let mainProvider = 'anthropic'
   const supervisorParity = serverOptions.supervisorParity === true
   const followUpParity = serverOptions.followUpParity === true
@@ -138,7 +139,7 @@ export async function scene(kind, serverOptions = {}) {
         const timer=setInterval(()=>{if(['completed','failed','cancelled','interrupted'].includes(run.status))res.end(`event: run.${run.status}\ndata: ${JSON.stringify(run)}\n\n`);else res.write(': synthetic heartbeat\n\n')},250)
         res.on('close',()=>clearInterval(timer));return
       }
-    if (kind !== 'main' && req.headers.authorization === 'Bearer parity-main-secret' && !url.pathname.startsWith('/p/') && path.startsWith('/api/sessions')) return json(path === '/api/sessions' ? 200 : 404, path === '/api/sessions' ? { data: [], has_more: false } : { error: 'not_found' })
+    if (kind !== 'main' && req.headers.authorization === 'Bearer parity-main-secret' && !url.pathname.startsWith('/p/') && path.startsWith('/api/sessions')) return json(path === '/api/sessions' && !(mainSessionsDown && req.method === 'POST') ? 200 : 404, path === '/api/sessions' ? { data: [], has_more: false } : { error: 'not_found' })
     if (path === '/health') return json(stt.health || 200, { status: 'ok', provider: 'local', model: 'fixture-stt', ...(stt.privacy ? { privacy: stt.privacy } : {}) })
     if (path === '/v1/models') return json(200, { data: [] })
     if (path === '/v1/audio/transcriptions') return json(200, { text: stt.text, model: 'fixture-stt' })
@@ -309,7 +310,7 @@ export async function scene(kind, serverOptions = {}) {
   // deadline. A fresh connection avoids ECONNRESET unrelated to the contract.
   const request = (path, init = {}) => { syncMessages(); return fetch(`${base}/wizard/hermes${path}${path.includes('?') ? '&' : '?'}agent=${id}`, { ...init, headers: { ...owner, Connection: 'close', ...init.headers } }) }
   const closeServer = async s => { await new Promise(resolve => { s.closeAllConnections(); s.close(resolve) }); await s.drained }
-  return { setMainProvider: (provider) => { mainProvider = provider }, runtimePorts: { main: Number(new URL(upstreamOrigin).port), container: containerPort }, dropSearchIndex:()=>{ if(hasSearchIndex) searchStore.exec('DROP TABLE messages_fts_trigram'); hasSearchIndex=false }, kind, id, root, seen, sessions, runs, eventScript, placed, placedStreams, request, media, agentHome, stt, signin, origin: () => base, ownerHeaders: owner, get server() { return wizard },
+  return { setMainProvider: (provider) => { mainProvider = provider }, setMainSessionsDown: down => { mainSessionsDown = down }, runtimePorts: { main: Number(new URL(upstreamOrigin).port), container: containerPort }, dropSearchIndex:()=>{ if(hasSearchIndex) searchStore.exec('DROP TABLE messages_fts_trigram'); hasSearchIndex=false }, kind, id, root, seen, sessions, runs, eventScript, placed, placedStreams, request, media, agentHome, stt, signin, origin: () => base, ownerHeaders: owner, get server() { return wizard },
     // The runtime's own gateway credential and transport, never owner proof: main and unrestricted agents over TCP,
     // a restricted agent only through its own per-agent socket.
     setSupervisorSeal: (privacy, shared) => {
