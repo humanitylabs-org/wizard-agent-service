@@ -1016,7 +1016,7 @@ export const serverChecks = {
     assert.deepEqual([both.chatOnboarding.steps, both.chatOnboarding.at], [{ phone: 'done', importer: 'skipped' }, 'messenger'], 'a same-chat write merges')
     assert.equal((await tips('go')).status, 400)
     assert.equal((await s.raw('/wizard/v1/tips')).status, 405)
-    assert.equal((await tips('start', { 'X-Wizard-Owner-Proof': 'not-the-owner' })).status, 403, 'only the owner starts tips')
+    assert.equal((await tips('start', { 'X-Wizard-Owner-Proof': 'not-the-owner' })).status, 401, 'only the owner starts tips')
     const started = await tips('start')
     assert.equal(started.status, 200)
     const body = await started.json()
