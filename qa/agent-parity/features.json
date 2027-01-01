@@ -36,6 +36,15 @@
       "rule": "The Claude app's evidence (claude-connection#45) is the main Hermes' own sign-ins; a routed agent may hold others, so its failed send is never judged or resent on them and keeps its ordinary sign-in diagnosis."
     },
     {
+      "id": "external-drive-main-only",
+      "kinds": [
+        "host-profile",
+        "container",
+        "restricted"
+      ],
+      "rule": "The drive in the box's USB port is offered by the main agent only (wizard-os#1949): every other kind never lists the tool and its call is answered as an unknown tool."
+    },
+    {
       "id": "usb-phone-main-only",
       "kinds": [
         "host-profile",
@@ -185,6 +194,20 @@
       "source_refs": ["server/owner-clock.mjs", "server/scheduler.mjs", "server/service.mjs"],
       "reference_tests": ["tests/owner-clock.test.ts", "qa/agent-parity/server-checks.mjs"],
       "policy_exemptions": []
+    },
+    {
+      "id": "external-drive-tool",
+      "description": "An external USB drive for the owner's photos (wizard-os issue 1949; App Manager switch wizard/external-drive, off by default): the gateway tool wizard_external_drive is offered to the main agent only, while the App Manager keeps a fresh reading in the Service's home. It reads what the box can do, the drives and the progress, and answers an offer with a card line for the chat; it can start nothing. Only the owner's Review and PIN, which go to the App Manager, erase or copy.",
+      "layer": "server",
+      "fixture": "external-drive-tool",
+      "how_to_test": "Through each kind's own gateway credential and transport, with a synthetic reading: main lists the tool only while the reading is there, reads it and gets a card line; host-profile, container and restricted never list it and their calls are refused without naming a drive. tests/external-drive.test.ts covers bad readings, refused drives and arguments. The drive itself is the App Manager's (wam/external_drive.py).",
+      "source_refs": ["server/external-drive.mjs", "server/service.mjs"],
+      "reference_tests": ["tests/external-drive.test.ts", "qa/agent-parity/server-checks.mjs"],
+      "policy_exemptions": [
+        {"kind":"host-profile","policy":"external-drive-main-only","assertion":"external-drive-tool"},
+        {"kind":"container","policy":"external-drive-main-only","assertion":"external-drive-tool"},
+        {"kind":"restricted","policy":"external-drive-main-only","assertion":"external-drive-tool"}
+      ]
     },
     {
       "id": "tools-list-cache-hints",

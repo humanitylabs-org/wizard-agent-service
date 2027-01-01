@@ -19,6 +19,7 @@ import { createRemoteJWKSet, jwtVerify } from 'jose'
 import { contentDisposition } from './content-disposition.mjs'
 import { createDevices, devicesTool } from './devices.mjs'
 import { diskTool } from './disk-space.mjs'
+import { EXTERNAL_DRIVE_FILE, externalDriveTool } from './external-drive.mjs'
 import { FALLBACK_ZONE, OWNER_CLOCK_APPS, OWNER_CLOCK_PATH, ownerZoneTool, zoneBefore } from './owner-clock.mjs'
 import { USB_PHONE_SWITCH, usbPhoneTools } from './usb-phone.mjs'
 import { BOX_STATUS_SWITCH, boxStatusTools } from './box-status.mjs'
@@ -3483,6 +3484,9 @@ function buildWizardServer(options, lifetime) {
     allowed: (agentId) => (gatewayAgents ? gatewayAgents.allowedApps(agentId) : null),
     sharedFiles: (agentId) => String(gatewayAgents?.read?.(agentId)?.permissions?.files || '').startsWith('shared'),
   })
+  // wizard_external_drive (external-drive.mjs, wizard-os issue 1949): the App Manager's drives, while its switch is on.
+  const driveFile = bridgeOsHome ? join(bridgeOsHome, EXTERNAL_DRIVE_FILE) : ''
+  const driveTools = externalDriveTool({ path: driveFile, mayUse: (agentId) => agentId === GATEWAY_MAIN_AGENT })
   // The owner's one time zone (owner-clock.mjs, wizard-os issue 1948): read on every use, so a change counts at once.
   const ownerZone = () => options.schedulerTimezone || readSettings(settingsPath).settings.clock.timezone || FALLBACK_ZONE
   const zoneTools = ownerZoneTool({ settingsPath, zone: ownerZone, now: options.schedulerNow ?? Date.now,
@@ -3520,7 +3524,7 @@ function buildWizardServer(options, lifetime) {
     transcribeAudio: options.sttConfigured === false ? null : (url, start, seconds, signal) => youTubeAudioTranscriber({ sttOrigin, fetchImpl, modelInfo: () => sttModelInfo(), readingOf: speechText, spawnImpl: spawn, sealWav })(url, start, seconds, signal),
     log: (line) => process.stdout.write(`[screen-context] ${line}\n`),
   })
-  const builtinTools = (agentId) => [...(catchUpTools(agentId)?.list() || []), ...(onboarding?.list(agentId) || []), ...(followUps?.list(agentId) || []), ...(reachOut?.list(agentId) || []), ...(spacesTools?.list(agentId) || []), ...deviceTools.list(agentId), ...phoneTools.list(agentId), ...boxTools.list(), ...secretRequests.list(agentId), ...diskTools.list(), ...zoneTools.list(), ...(transcribeTools?.list(agentId) || [])]
+  const builtinTools = (agentId) => [...(catchUpTools(agentId)?.list() || []), ...(onboarding?.list(agentId) || []), ...(followUps?.list(agentId) || []), ...(reachOut?.list(agentId) || []), ...(spacesTools?.list(agentId) || []), ...deviceTools.list(agentId), ...phoneTools.list(agentId), ...boxTools.list(), ...secretRequests.list(agentId), ...diskTools.list(), ...driveTools.list(agentId), ...zoneTools.list(), ...(transcribeTools?.list(agentId) || [])]
   // System capability registry (issue 463, capabilities.mjs), on for everyone: the wizard_capabilities tool, the
   // generated kernel index line and the routed run note.
   // The shell's interface manual (wizard-ux issue 1437) is on for everyone; WIZARD_INTERFACE_MANUAL=0 keeps it out.
@@ -3565,9 +3569,9 @@ function buildWizardServer(options, lifetime) {
     ? createAgentBridge({
       builtins: {
         list: (agentId) => [...builtinTools(agentId), ...capabilities.list(agentId)],
-        call: async (name, args, agentId) => (await catchUpTools(agentId)?.call(name, args)) ?? (await capabilities.call(name, args, agentId)) ?? (await transcribeTools?.call(name, args, agentId)) ?? (await deviceTools.call(name, args, agentId)) ?? (await phoneTools.call(name, args, agentId)) ?? (await boxTools.call(name, args, agentId)) ?? (await secretRequests.call(name, args, agentId)) ?? diskTools.call(name, args, agentId) ?? zoneTools.call(name, args, agentId) ?? (await supervisorTools?.call(name, args, agentId)) ?? (await followUps?.call(name, args, agentId)) ?? (await reachOut?.call(name, args, agentId)) ?? (await spacesTools?.call(name, args, agentId)) ?? onboarding?.call(name, args, agentId),
+        call: async (name, args, agentId) => (await catchUpTools(agentId)?.call(name, args)) ?? (await capabilities.call(name, args, agentId)) ?? (await transcribeTools?.call(name, args, agentId)) ?? (await deviceTools.call(name, args, agentId)) ?? (await phoneTools.call(name, args, agentId)) ?? (await boxTools.call(name, args, agentId)) ?? (await secretRequests.call(name, args, agentId)) ?? diskTools.call(name, args, agentId) ?? driveTools.call(name, args, agentId) ?? zoneTools.call(name, args, agentId) ?? (await supervisorTools?.call(name, args, agentId)) ?? (await followUps?.call(name, args, agentId)) ?? (await reachOut?.call(name, args, agentId)) ?? (await spacesTools?.call(name, args, agentId)) ?? onboarding?.call(name, args, agentId),
       },
-      toolFile: diskFile,
+      toolFile: [diskFile, driveFile],
       capabilities: (agentId) => capabilities.jobs(agentId),
       appSkillOn: (appId) => (INTERFACE_MANUAL_APPS.has(appId) ? interfaceManualOn() : true),
       providerOf: options.bridgeProviderOf || agentProviderOf,

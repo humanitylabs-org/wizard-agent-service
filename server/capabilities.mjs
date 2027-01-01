@@ -68,6 +68,11 @@ export const BUILTIN_JOBS = [
     example: {}, limits: 'Read-only: percent used, free space and the biggest folders.',
   },
   {
+    job: 'external drive', tool: 'wizard_external_drive', provider: { kind: 'agent-service', id: 'wizard-agent-service', name: 'Wizard external drive' },
+    words: ['external drive', 'usb drive', 'hard drive', 'format a drive', 'photos to a drive', 'photo backup'], equivalents: [],
+    example: {}, limits: 'Looks, and puts a card in the chat. Only the owner can start it there.',
+  },
+  {
     job: 'time zone', tool: 'wizard_time_zone', provider: { kind: 'agent-service', id: 'wizard-agent-service', name: 'Wizard time zone' },
     words: ['time zone', 'timezone', 'local time', 'travelling', 'today'], equivalents: ['pytz', 'tzlocal'],
     example: {}, limits: 'One zone for schedules, Calendar and reports. Pass time_zone to change it when the owner asks.',
