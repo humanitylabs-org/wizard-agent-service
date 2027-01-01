@@ -675,7 +675,10 @@ export function createAgentBridge({
   if (appsJsonPath && watchIntervalMs > 0) watchFile(appsJsonPath, { interval: watchIntervalMs, persistent: false }, onChange)
   // A built-in tool that is served only while a file is there (wizard_disk, wizard-app-manager issue 1887): open
   // sessions re-list when the file appears or goes, not when it is rewritten.
-  const toolFiles = [toolFile].flat().filter(Boolean).map((file) => [file, (now, before) => { if (!now.mtimeMs !== !before.mtimeMs) notifyChanged(`${basename(file)} came or went`) }])
+  const toolFiles = [toolFile].flat().filter(Boolean).map((file) => {
+    let there = existsSync(file)     // kept here: after a file was gone, watchFile's `before` is still the last one that was there
+    return [file, (now) => { if (there !== Boolean(now.mtimeMs)) { there = !there; notifyChanged(`${basename(file)} came or went`) } }]
+  })
   if (watchIntervalMs > 0) for (const [file, onToolFile] of toolFiles) watchFile(file, { interval: watchIntervalMs, persistent: false }, onToolFile)
 
   // The gateway's grant keys (wizard-os spec/PERMISSIONS.md layer 2): <wizard-os home>/grants/agent-service.json,

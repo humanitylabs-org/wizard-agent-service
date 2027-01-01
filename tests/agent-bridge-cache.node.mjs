@@ -213,4 +213,5 @@ test('a built-in tool served only while its file is there: sessions hear of it c
   const second = join(f.root, 'external-drive.json')
   writeFileSync(second, '{}'); assert.ok(await waitFor(() => s.changed() === 3), 'every such file counts')
   rmSync(second); assert.ok(await waitFor(() => s.changed() === 4))
+  writeFileSync(second, '{}'); assert.ok(await waitFor(() => s.changed() === 5), 'told when it comes back')
 })
