@@ -43,7 +43,21 @@ The import resumes when the server is back
 Waiting for the phone release, then testing continues
 Nothing to do yet; I'll update your phone tonight
 Nothing needed from you. Glenn will send it tomorrow
-Waiting for the scheduled 9am step`.split('\n')
+Waiting for the scheduled 9am step
+Nothing to do until version 2 ships
+Nothing to do right now because the build is still running
+Nothing to do on the server; the build is running and lands tonight
+Nothing needed from you, I'll keep an eye on it
+Still waiting for the nightly run
+No action needed: the backup finished and everything works
+Nothing for you to do until Friday
+The import is waiting on the server
+Nothing for you here; the nightly import picks it up
+No action needed from you. I check again tomorrow
+No need to do anything, the box restarts by itself
+Waiting for a later step
+Nothing to do yet, starts after version 2 ships
+No action needed, this was just an update`.split('\n')
 
 const STEPS = `Phone update for everyone is ready. Reply ship to send it
 Two desk layouts to choose from. Pick A or B
@@ -111,7 +125,22 @@ Nothing to do but the photo upload
 Nothing to do. Only the contract signature
 Card on file failed. No other action needed
 Waiting for the bank details
-Waiting for the server address`.split('\n')
+Waiting for the server address
+Waiting for the new build. Close and reopen the app
+Nothing to do on the server. Refresh the page
+Nothing else to do. Ship it when ready
+Nothing to do here. Unmute the speaker
+Nothing to do yet. Whisper the word to the box
+Nothing to do on the box. Glue the sensor back when it is dry
+Import starts once the file is uploaded
+Setup continues once the box is unpacked
+Nothing to do but wait. Photo of the receipt
+Nothing to do on the server, hit the big button
+No action needed on the box. Fresh batteries for the sensor please
+Waiting on Glenn. Ping him
+No need to call. Text Sam instead
+Nothing to do until the box is plugged in
+Waiting for the server key`.split('\n')
 
 for (const ask of NOTHING) test(`an update: ${ask}`, () => assert.equal(nothingToDo(ask), true))
 for (const ask of STEPS) test(`still a step: ${ask}`, () => assert.equal(nothingToDo(ask), false))

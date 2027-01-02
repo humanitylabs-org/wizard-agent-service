@@ -63,6 +63,11 @@ test('tracker items: the ask decides, then the title', () => {
   assert.equal(state({ title: 'Nothing to do yet', ask: 'Reply go to start it' }), 'needs_you')
   assert.equal(state({ title: 'Phone update', ask: 'Reply ship to send it' }), 'needs_you')
   assert.equal(state({ title: 'Pick a layout' }), 'needs_you')
+  // Read twice (the status line, then the ledger), also with a title the tracker clips; an agent's own fyi is ignored.
+  const once = normalizeItems([{ id: 'a', state: 'needs_you', title: KEYBOARD }])
+  assert.equal(once[0].state, 'fyi')
+  assert.deepEqual(normalizeItems(once), once)
+  assert.deepEqual(normalizeItems([{ id: 'a', state: 'fyi', title: 'Phone update' }]), [])
 })
 
 test('the tracker files it as done and seen, also what was saved before', () => {

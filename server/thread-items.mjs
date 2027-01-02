@@ -48,7 +48,11 @@ export function normalizeItems(value) {
     const id = String(raw.id ?? '').trim().toLowerCase().replace(/[\s_]+/gu, '-').replace(/[^a-z0-9-]/gu, '').replace(/^-+/u, '').slice(0, 40).replace(/-+$/u, '')
     const key = String(raw.state ?? '').trim().toLowerCase().replace(/[\s-]+/gu, '_')
     const named = ITEM_STATES.has(key) ? key : STATE_ALIASES[key] ?? ''
-    const state = named === 'needs_you' && nothingToDoItem(raw) ? 'fyi' : named
+    // fyi comes only from that check: an item an agent marks fyi itself never closes an open ask (its text, clipped here
+    // before, is read again when the ledger takes it).
+    const whole = value => String(value ?? '').replace(/…$/u, '')
+    const state = named === 'needs_you' && nothingToDoItem(raw) ? 'fyi'
+      : named === 'fyi' && !nothingToDoItem({ title: whole(raw.title), ask: whole(raw.ask || raw.summary) }) ? '' : named
     const title = clip(raw.title, 40)
     if (!ITEM_ID.test(id) || !state || !title) continue
     const ask = clip(raw.ask || raw.summary, 280)
