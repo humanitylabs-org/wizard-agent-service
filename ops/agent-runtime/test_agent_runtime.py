@@ -1293,7 +1293,7 @@ class ClaudeLoginFollowsEngineTest(unittest.TestCase):
     after `wam alongside` moved that to the host's Claude folder (and back), and never the folder itself. Agents
     installed before are carried over."""
 
-    HOST = {"type": "bind", "source": "/home/owner/.claude"}
+    HOST = {"type": "bind", "source": "/srv/owner/.claude"}
     VOLUME = {"type": "volume", "source": "wizard-ai-accounts-claude"}
     COPY = "claude-login-1000:/run/claude-login:ro"
 
@@ -1360,7 +1360,7 @@ class ClaudeLoginFollowsEngineTest(unittest.TestCase):
             driver._override(agent, rt)
             self.assertEqual(self.vols(states, "agent-phil"), [self.COPY])
             self.assertEqual((self.source(states, "agent-phil")["source"], self.source(states, "agent-phil")["read_only"]),
-                             ("/home/owner/.claude", True))
+                             ("/srv/owner/.claude", True))
             first = dict(states["agent-phil"])
             driver._override(agent, rt)   # idempotent
             self.assertEqual(states["agent-phil"], first)
@@ -1371,7 +1371,7 @@ class ClaudeLoginFollowsEngineTest(unittest.TestCase):
             driver._override(agent, rt)
             self.assertEqual(self.vols(states, "agent-phil"), [self.COPY])
             self.assertEqual(self.source(states, "agent-phil")["source"], "claude-app-login")
-            self.assertNotIn("/home/owner", states["agent-phil"]["dockerCompose"])
+            self.assertNotIn("/srv/owner", states["agent-phil"]["dockerCompose"])
 
     def test_the_copy_belongs_to_the_agents_own_user_on_an_alongside_box(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1394,7 +1394,7 @@ class ClaudeLoginFollowsEngineTest(unittest.TestCase):
                 driver._override(agent, rt)   # it was a standard Claude agent first
                 self.assertEqual(self.vols(states, app), [self.COPY])
                 doc = self.override(states, app)
-                doc["services"][app]["volumes"] += ["/home/owner/.claude:/claude", "/x:/y"]
+                doc["services"][app]["volumes"] += ["/srv/owner/.claude:/claude", "/x:/y"]
                 states[app]["dockerCompose"] = json.dumps(doc)
                 recipe = self.old_recipe(d, app)
                 driver._override(self.agent(d, agent_id, privacy, provider), rt)
@@ -1409,8 +1409,8 @@ class ClaudeLoginFollowsEngineTest(unittest.TestCase):
             self.agent(d, "priv", "private")
             # What `wam alongside` and the helper before issue 1092 wrote: the owner's own Claude folder.
             states = {"agent-phil": {"appEnv": "", "dockerCompose": json.dumps({
-                "services": {"agent-phil": {"volumes": ["/home/owner/.claude:/claude"]}},
-                "x-wizard-claude-login": {"folder": "/home/owner/.claude", "services": ["agent-phil"]}})}}
+                "services": {"agent-phil": {"volumes": ["/srv/owner/.claude:/claude"]}},
+                "x-wizard-claude-login": {"folder": "/srv/owner/.claude", "services": ["agent-phil"]}})}}
             rt = self.runtipi(states, {"agent-idle": "stopped"})
             order = self.reconciling(driver, rt)
             self.assertEqual(driver.reconcile_claude_logins(), {})   # no engine: change nothing
@@ -1464,7 +1464,8 @@ class ClaudeLoginFollowsEngineTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             driver = self.driver(d, self.VOLUME)
             self.agent(d); recipe = self.old_recipe(d, "agent-phil")
-            order = self.reconciling(driver, self.runtipi({}))
+            states: dict = {}
+            order = self.reconciling(driver, self.runtipi(states))
             driver._mounts = lambda agent, service: {"/claude": "wizard-ai-accounts-claude"}
             text = recipe.read_text()
             with mock.patch.object(Path, "read_text", autospec=True, side_effect=self.closed(recipe)), \
@@ -1473,6 +1474,8 @@ class ClaudeLoginFollowsEngineTest(unittest.TestCase):
                     done = subprocess.CompletedProcess([], code, stdout, "no")
                     with mock.patch.object(ar.subprocess, "run", lambda cmd, **kw: done):
                         self.assertEqual((driver.reconcile_claude_logins(), len(order)), ({"phil": outcome}, 2 * (outcome == "restarted")))
+            # Read through Runtipi's container: the image is the agent's own, which is on the box.
+            self.assertEqual(self.override(states, "agent-phil")["services"]["agent-phil-claude-login"]["image"], "installed-image")
 
     @staticmethod
     def closed(closed):
@@ -1485,11 +1488,11 @@ class ClaudeLoginFollowsEngineTest(unittest.TestCase):
 
     def test_what_a_running_container_mounts(self):
         mounts = [{"Type": "volume", "Name": "v", "Source": "/var/lib/docker/v", "Destination": "/a"},
-                  {"Type": "bind", "Source": "/home/owner/.claude", "Destination": "/claude-app"}]
+                  {"Type": "bind", "Source": "/srv/owner/.claude", "Destination": "/claude-app"}]
         with tempfile.TemporaryDirectory() as d:
             driver, agent = self.driver(d, None), self.agent(d)
             del driver._mounts
-            for ids, expected in (("one\n", {"/a": "v", "/claude-app": "/home/owner/.claude"}), ("", None), ("one\ntwo\n", None)):
+            for ids, expected in (("one\n", {"/a": "v", "/claude-app": "/srv/owner/.claude"}), ("", None), ("one\ntwo\n", None)):
                 answers = {"ps": ids, "inspect": json.dumps(mounts)}
                 with mock.patch.object(ar, "docker", lambda args, **kw: subprocess.CompletedProcess(args, 0, answers[args[0]], "")):
                     self.assertEqual(driver._mounts(agent, "agent-phil"), expected)
@@ -1511,7 +1514,7 @@ class ClaudeLoginFollowsEngineTest(unittest.TestCase):
             for main, seeder, outcome in (({"/claude": "wizard-ai-accounts-claude"}, None, {"phil": "restarted"}),   # the old mount
                                           ({"/opt/data": "/h"}, None, {"phil": "restarted"}),                        # no sign-in at all
                                           (new, {"/claude-app": "wizard-ai-accounts-claude"}, {"phil": "restarted"}),   # the engine's old place
-                                          (new, {"/claude-app": "/home/owner/.claude"}, {}), (new, None, {})):
+                                          (new, {"/claude-app": "/srv/owner/.claude"}, {}), (new, None, {})):
                 mounts.update({"agent-phil": main, "agent-phil-claude-login": seeder})
                 self.assertEqual(driver.reconcile_claude_logins(), outcome)
             self.assertEqual(order, [("stop", "phil"), ("start", "phil")] * 3)
@@ -1537,11 +1540,11 @@ class ClaudeLoginFollowsEngineTest(unittest.TestCase):
                                  "Mounts": [{"Type": "bind", "Source": folder, "Destination": "/claude"}]})
             return mock.patch.object(ar, "docker", lambda args, **kw: (calls.append(args[0]), subprocess.CompletedProcess(
                 args, 0, "abc\n" if args[0] == "ps" else record, ""))[1])
-        with engine("/home/owner/.claude"):
+        with engine("/srv/owner/.claude"):
             self.assertEqual(ar.engine_claude_source(ar.load_claude_source(ar.RESTRICTED_DIR)), self.HOST)
         self.assertEqual(calls, ["ps", "inspect"])
         # CLAUDE_CONFIG_DIR may name any folder, and `wam alongside` binds the engine to it.
-        for folder, found in (("/home/owner/.claude", True), ("/home/owner/claude-work", True), ("/root/.claude", True), ("/", False), ("", False)):
+        for folder, found in (("/srv/owner/.claude", True), ("/srv/owner/claude-work", True), ("/root/.claude", True), ("/", False), ("", False)):
             with engine(folder):
                 self.assertEqual(ar.running_claude_source(), {"type": "bind", "source": folder} if found else None)
 

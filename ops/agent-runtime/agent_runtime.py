@@ -1027,7 +1027,7 @@ class RuntipiDriver:
         """`service` as the installed recipe (Runtipi's apps/<store>/<app>/docker-compose.yml) defines it, or None."""
         try:
             root = Path(self.cli.Config().runtipi_root)
-            text = (root / "apps" / STORE / agent["runtime"]["app_id"] / "docker-compose.yml").read_text()
+            text = self._recipe_text(root / "apps" / STORE / agent["runtime"]["app_id"] / "docker-compose.yml")
             loads, _ = _override_codec(text)
             services = (loads(text) or {}).get("services") or {}
             found = services.get(service) if isinstance(services, dict) else None
@@ -1094,11 +1094,9 @@ class RuntipiDriver:
             return found
         for path in (root / "apps" / STORE / app_id / "docker-compose.yml", root / "repos" / STORE / "apps" / app_id / "docker-compose.yml"):
             try:
-                text = path.read_text()
+                text = self._recipe_text(path)
             except FileNotFoundError:
                 continue
-            except OSError:
-                text = self._in_runtipi('cat "$1"', path)
             loads, dumps = _override_codec(text)
             try:
                 doc = loads(text)
@@ -1119,6 +1117,12 @@ class RuntipiDriver:
                 fresh.replace(path)
             except OSError:
                 self._in_runtipi('cat > "$1.wizard-tmp" && mv "$1.wizard-tmp" "$1"', path, text)
+
+    def _recipe_text(self, path: Path) -> str:
+        try:
+            return path.read_text()
+        except PermissionError:
+            return self._in_runtipi('cat "$1"', path)
 
     def _in_runtipi(self, script: str, path: Path, text: str = "") -> str:
         """`script` on one of Runtipi's own files ($1), as root in its container, like _stock_recipe."""
