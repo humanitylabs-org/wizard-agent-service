@@ -4942,15 +4942,11 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     // the agent gets no private part it could read, and the owner's ciphertext opens with the agent's key only.
     const relay = await fakeSecretDrop(), agent = keyPair()
     try {
-      const look = on => { const dir = join(s.root, 'Pages', 'wizard-look'); mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'look.json'), JSON.stringify({ version: 1, skin: null, tweaks: { 'wizard/chat-secret-requests': { on, at: Date.now() } } })) }
       const rpc = async (method, params) => { const r = await s.agentMcp(method, params); assert.equal(r.status, 200, 'own gateway credential and transport'); return (await r.json()).result }
       const listed = async () => (await rpc('tools/list', {})).tools.some(t => t.name === 'wizard_secret_request')
       const ask = () => rpc('tools/call', { name: 'wizard_secret_request', arguments: { key: 'DUMMY_API_KEY', label: 'Dummy key', public_key: agent.publicRaw.toString('base64url') } })
       const card = (id, init = {}) => fetch(`${s.origin()}/wizard/v1/secret-requests/${id}`, { ...init, headers: { ...s.ownerHeaders, 'content-type': 'application/json' } })
       writeFileSync(join(s.root, 'apps.json'), JSON.stringify({ schema: 1, apps: [{ id: 'parity-qa', name: 'Synthetic Parity App', view: '/parity/', agent_binding: true }, relay.app] }))
-      look(false)
-      assert.equal(await listed(), false); assert.equal((await ask()).isError, true); assert.equal(relay.requests.size, 0, 'off: nothing reaches Secret Drop')
-      look(true)
       if (s.kind !== 'main') {
         assert.equal(await listed(), false, 'an agent without Secret Drop in Connections has no tool'); assert.equal((await ask()).isError, true); assert.equal(relay.requests.size, 0)
         const file = join(s.root, 'os', 'agents', s.id, 'agent.json'), saved = JSON.parse(readFileSync(file, 'utf8'))

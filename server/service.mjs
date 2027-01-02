@@ -23,7 +23,7 @@ import { EXTERNAL_DRIVE_FILE, externalDriveTool } from './external-drive.mjs'
 import { FALLBACK_ZONE, OWNER_CLOCK_APPS, OWNER_CLOCK_PATH, ownerZoneTool, zoneBefore } from './owner-clock.mjs'
 import { USB_PHONE_SWITCH, usbPhoneTools } from './usb-phone.mjs'
 import { BOX_STATUS_SWITCH, boxStatusTools } from './box-status.mjs'
-import { MAX_ENVELOPE, SECRET_REQUESTS_PATH, SECRET_REQUESTS_SWITCH, createSecretRequests } from './secret-requests.mjs'
+import { MAX_ENVELOPE, SECRET_REQUESTS_PATH, createSecretRequests } from './secret-requests.mjs'
 import { createPhoneReports } from './phone-reports.mjs'
 import { ffmpegMedia, sealWav, transcribeTool } from './transcribe.mjs'
 import { createVoiceJobs, postWithoutTransportDeadline, voiceJobCapMs, voiceJobKey } from './voice-jobs.mjs'
@@ -3495,9 +3495,8 @@ function buildWizardServer(options, lifetime) {
   // What this box runs, read-only, for every agent (issue 1063): the owner's `wizard/box-status` switch.
   const boxStatusOn = createChannelsSwitch({ id: BOX_STATUS_SWITCH, readLook: () => pages?.read('wizard-look', 'look.json')?.text, ttlMs: 0 })
   const boxTools = boxStatusTools({ on: boxStatusOn, runtime: () => agentRuntime, allowed: (agentId) => (gatewayAgents ? gatewayAgents.allowedApps(agentId) : null), isPrivate: (agentId) => gatewayAgents?.read?.(agentId)?.privacy === 'private' })
-  // Credential requests as a card in chat (secret-drop issue 3, secret-requests.mjs): the owner's switch, off by default.
-  const secretRequestsOn = createChannelsSwitch({ id: SECRET_REQUESTS_SWITCH, readLook: () => pages?.read('wizard-look', 'look.json')?.text, ttlMs: 0 })
-  const secretRequests = createSecretRequests({ on: () => Boolean(appsJsonPath) && secretRequestsOn(), fetchImpl,
+  // Credential requests as a card in chat (secret-drop issue 3, secret-requests.mjs): offered while Secret Drop runs.
+  const secretRequests = createSecretRequests({ fetchImpl,
     apps: () => JSON.parse(readFileSync(appsJsonPath, 'utf8')).apps, address: options.appsMcpAddress === 'internal' ? 'internal' : 'local',
     path: bridgeOsHome ? join(bridgeOsHome, 'secret-requests.json') : '',
     allowed: (agentId) => (gatewayAgents ? gatewayAgents.allowedApps(agentId) : null),
@@ -9790,7 +9789,7 @@ function buildWizardServer(options, lifetime) {
           const input = parseJsonBody(await readBoundedBody(request, 3 * 1024 * 1024))
           const ifMatch = String(request.headers['if-match'] || '').trim().replace(/^"|"$/gu, '')
           const version = Object.hasOwn(input || {}, 'version') ? input.version : (ifMatch || null)
-          const toolSwitches = () => `${usbPhoneOn()} ${boxStatusOn()} ${secretRequestsOn()}`
+          const toolSwitches = () => `${usbPhoneOn()} ${boxStatusOn()}`
           const before = slug === 'wizard-look' ? toolSwitches() : ''
           sendJson(response, 200, pages.save(slug, file, { text: input?.text, version: version === null ? null : String(version) }, who))
           if (slug === 'wizard-look' && toolSwitches() !== before) bridge?.toolsChanged() // open agent sessions list their tools again

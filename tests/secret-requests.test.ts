@@ -37,7 +37,7 @@ it('seals what the agent\'s client opens (RFC 9180; the fixed block was sealed b
   expect(() => hpkeOpen(agent, 'b', hpkeSeal(agent.publicRaw, 'a', 'x').toString('base64url'))).toThrow()
 })
 
-it('takes a request from the gateway to the owner\'s card and back, only while the switch is on', async () => {
+it('takes a request from the gateway to the owner\'s card and back', async () => {
   const relay = await drop(), agent = keyPair(), appsJsonPath = join(root, 'apps.json')
   writeFileSync(appsJsonPath, JSON.stringify({ apps: [relay.app] }))
   const printed = vi.spyOn(process.stdout, 'write').mockReturnValue(true)
@@ -51,18 +51,8 @@ it('takes a request from the gateway to the owner\'s card and back, only while t
   const ask = (args = {}) => rpc('tools/call', { name: 'wizard_secret_request', arguments: { key: 'DUMMY_API_KEY', label: 'Dummy key', public_key: agent.publicRaw.toString('base64url'), ...args } })
   const card = (id: string, init = {}) => fetch(`${base}/wizard/v1/secret-requests/${id}`, init)
   const post = (id: string, body: unknown, headers = {}) => card(id, { method: 'POST', headers: { ...json, origin: base, ...headers }, body: JSON.stringify(body) })
-  let version: string | null = null
-  const turn = async (on: boolean) => {
-    const saved = await fetch(`${base}/wizard/v1/pages/wizard-look/look.json`, { method: 'PUT', headers: { ...json, origin: base }, body: JSON.stringify({ text: JSON.stringify({ version: 1, tweaks: { 'wizard/chat-secret-requests': { on } } }), version }) })
-    version = (await saved.json()).version
-  }
 
-  expect(await listed()).toBe(false)
-  expect((await ask()).isError).toBe(true)
-  expect(relay.requests.size).toBe(0)
-
-  await turn(true)
-  expect(await listed()).toBe(true)
+  expect(await listed()).toBe(true) // on for everyone: no owner setting
   const result = await ask(), made = said(result)
   expect(made.reply_line).toBe(`[WIZARD_ACTION_V1]{"app":"secret-drop","id":"${made.request_id}"}[/WIZARD_ACTION_V1]`)
   for (const secret of relay.secrets) expect(result.content[0].text).not.toContain(secret)
@@ -89,16 +79,12 @@ it('takes a request from the gateway to the owner\'s card and back, only while t
   expect([again.status, (await again.json()).error]).toEqual([409, 'submitted'])
   expect(readFileSync(file, 'utf8')).not.toContain(relay.secrets[0])
   expect(printed.mock.calls.flat().join('')).not.toMatch(new RegExp([...relay.secrets, 'dummy-value', made.request_id].join('|')))
-
-  await turn(false)
-  expect(await listed()).toBe(false)
-  expect((await card(made.request_id)).status).toBe(404)
 }, 30_000)
 
 it('offers the tool only with Secret Drop running and allowed, under the agent\'s own name', async () => {
   const relay = await drop(), key = keyPair().publicRaw.toString('base64url'), args = { key: 'DUMMY_TOKEN', label: 'Dummy', public_key: key }
   let apps: any[] = [relay.app]
-  const made = createSecretRequests({ on: () => true, apps: () => apps, allowed: (id: string) => (id === 'main' ? null : new Set(id === 'scout' ? ['secret-drop'] : [])) as any, labelOf: (id: string) => (id === 'scout' ? 'Scout\u202e  One' : '') })
+  const made = createSecretRequests({ apps: () => apps, allowed: (id: string) => (id === 'main' ? null : new Set(id === 'scout' ? ['secret-drop'] : [])) as any, labelOf: (id: string) => (id === 'scout' ? 'Scout\u202e  One' : '') })
   const call = async (agent: string, more = {}) => (await made.call('wizard_secret_request', { ...args, ...more }, agent)) as any
   expect(['main', 'scout', 'other'].map((id) => made.list(id).length)).toEqual([1, 1, 0])
   expect((await call('other')).isError).toBe(true)
@@ -117,7 +103,7 @@ it('offers the tool only with Secret Drop running and allowed, under the agent\'
 
 it('a lost answer is not called unsent: it looks, and says so only when it can\'t tell', async () => {
   const relay = await drop(), agent = keyPair(); let lose = 0
-  const made = createSecretRequests({ on: () => true, apps: () => [relay.app], allowed: () => null as any, labelOf: () => 'Scout',
+  const made = createSecretRequests({ apps: () => [relay.app], allowed: () => null as any, labelOf: () => 'Scout',
     fetchImpl: (async (url: string, init: any) => { const answer = await fetch(url, init); if (lose && (url.endsWith('/submit') || lose > 1)) throw new DOMException('slow', 'TimeoutError'); return answer }) as any })
   const ask = async () => said(await made.call('wizard_secret_request', { key: 'DUMMY_TOKEN', label: 'Dummy', public_key: agent.publicRaw.toString('base64url') }, 'main')).request_id
   const first = await ask(); const info = (await made.view(first)).info
@@ -130,7 +116,7 @@ it('a lost answer is not called unsent: it looks, and says so only when it can\'
 it('a slow older answer never takes a finished request back', async () => {
   const relay = await drop(), agent = keyPair(), waiting: ((status: string) => void)[] = []
   let clock = Date.now(), held = false
-  const made = createSecretRequests({ on: () => true, apps: () => [relay.app], allowed: () => null as any, labelOf: () => 'Scout', now: () => clock,
+  const made = createSecretRequests({ apps: () => [relay.app], allowed: () => null as any, labelOf: () => 'Scout', now: () => clock,
     fetchImpl: ((url: string, init: any) => (held ? new Promise((done) => waiting.push((status) => done(Response.json({ status })))) : fetch(url, init))) as any })
   const { request_id: id } = said(await made.call('wizard_secret_request', { key: 'DUMMY_TOKEN', label: 'Dummy', public_key: agent.publicRaw.toString('base64url') }, 'main'))
   held = true
@@ -144,7 +130,7 @@ it('a slow older answer never takes a finished request back', async () => {
 it('says expired, replaced and collected, and keeps no private part after the end', async () => {
   const relay = await drop(), agent = keyPair(), path = join(root, 'store', 'secret-requests.json')
   let clock = Date.now()
-  const open = () => createSecretRequests({ on: () => true, apps: () => [relay.app], allowed: () => null as any, labelOf: () => 'Scout', path, now: () => clock })
+  const open = () => createSecretRequests({ apps: () => [relay.app], allowed: () => null as any, labelOf: () => 'Scout', path, now: () => clock })
   let made = open()
   const ask = async (key: string) => said(await made.call('wizard_secret_request', { key, label: 'Dummy', public_key: agent.publicRaw.toString('base64url') }, 'main')).request_id
   const later = (ms: number) => { clock += ms }
