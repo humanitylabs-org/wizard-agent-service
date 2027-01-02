@@ -1310,6 +1310,13 @@ export function queuedOwnerHistory(runQueue, sessionId) {
 // text, unless Hermes already shows it. `wizard_queue` tells the client to paint it as Queued / Waiting for a slot.
 const sameInFlightText = (left, right) => Boolean(left) && Boolean(right)
   && (sameTurnText(left, right) || (left.length >= 8 && right.startsWith(left) && /^\s/u.test(right.slice(left.length))))
+// Hermes keeps a steer it has taken in as its own row, inside this wrapper, and joins steers it takes in together with a
+// newline (wizard-ux issue 3461: the wrapped row never matched, so the thread showed the steer twice until the run ended).
+const STEER_ROW = /^\s*\[OUT-OF-BAND USER MESSAGE[^\]\n]*\]\s*([\s\S]*?)\s*\[\/OUT-OF-BAND USER MESSAGE\]\s*$/
+const steerRowText = (text) => STEER_ROW.exec(text)?.[1] ?? ''
+// Whole lines only, except a long steer: like sameTurnText it is known by its opening words.
+const steerTakenIn = (input, taken) => Boolean(input) && Boolean(taken)
+  && (input.length >= 60 ? `\n${taken}`.includes(`\n${input.slice(0, 60)}`) : `\n${taken}\n`.includes(`\n${input}\n`))
 // 9 Nov 2026: a reply Hermes refused or never started (gateway restart, a thread another app owns, three resends that
 // never started) also has no row, so James's message vanished once the phone's own copy expired, leaving only
 // "Reply not sent". The newest row of each resend chain that failed stays in the thread too, marked `failed`.
@@ -1371,6 +1378,7 @@ export function projectInFlightOwnerTurns(result, runQueue, sessionId) {
   const shown = payload.data
     .filter((row) => row && typeof row === 'object' && (row.role ?? row.author) === 'user' && row.display_kind !== 'hidden')
     .map((row) => ({ text: visibleInputText(row.content).trim(), at: Number(row.timestamp ?? row.created_at), visible: !row.display_kind || row.display_kind === 'final' }))
+    .map((row) => ({ ...row, taken: steerRowText(row.text) }))
   // A failed send older than this page belongs on an older page (older pages are left alone above).
   const stamped = payload.data.map((row) => Number(row?.timestamp ?? row?.created_at)).filter(Number.isFinite)
   const coversOldest = !page || (page.order === 'oldest' ? Number(page.offset || 0) === 0 : Number(page.returned) < Number(page.limit))
@@ -1379,7 +1387,7 @@ export function projectInFlightOwnerTurns(result, runQueue, sessionId) {
   for (const turn of turns.sort((a, b) => a.at - b.at)) {
     if (turn.unsent && turn.at < oldest) continue
     // A failed send counts as shown only by a row the owner can see: an internal copy nothing claimed stays hidden.
-    const landed = shown.some((row) => sameInFlightText(turn.input, row.text) && Number.isFinite(row.at) && row.at >= turn.at - 5 && (row.visible || !turn.unsent))
+    const landed = shown.some((row) => (sameInFlightText(turn.input, row.text) || (turn.steered && steerTakenIn(turn.input, row.taken))) && Number.isFinite(row.at) && row.at >= turn.at - 5 && (row.visible || !turn.unsent))
     if (landed) continue
     const row = { id: `queue-${turn.publicRunId}`, session_id: sessionId, role: 'user', timestamp: turn.at, content: turn.input,
       wizard_queue: { status: turn.status, reason: turn.reason || (turn.status === 'queued' ? 'capacity' : ''), public_run_id: turn.publicRunId } }

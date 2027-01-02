@@ -1714,7 +1714,7 @@
       "id": "steer",
       "description": "Send steering text into an admitted run",
       "layer": "server",
-      "how_to_test": "Send steering text into an admitted run; assert it reaches the same run and agent.",
+      "how_to_test": "Send steering text into an admitted run; assert it reaches the same run and agent. In history the accepted words show once: the Service's `steered` copy until Hermes stores the steer, then only Hermes' own row (wizard-ux#3461).",
       "source_refs": [
         "server/agents-http.mjs"
       ],
