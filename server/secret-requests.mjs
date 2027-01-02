@@ -6,15 +6,13 @@
 // agent's own key. The reply carries a card line with the request id; the shell draws the card from `view`, encrypts the
 // value in the browser to the agent's key and hands the ciphertext to `submit`. No value is ever readable here.
 //
-// Off unless the owner's switch wizard/chat-secret-requests is on; every call reads the switch again. Ids, labels and
-// ciphertext are never logged.
+// Ids, labels and ciphertext are never logged.
 import { createHash } from 'node:crypto'
 import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { appApiOrigin } from './ai-usage.mjs'
 import { hpkeSeal } from './hpke-seal.mjs'
 
-export const SECRET_REQUESTS_SWITCH = 'wizard/chat-secret-requests'
 export const SECRET_REQUESTS_PATH = '/wizard/v1/secret-requests'
 export const SECRET_REQUEST_ID = /^[0-9a-f]{64}$/u
 export const MAX_ENVELOPE = 64 * 1024
@@ -41,9 +39,9 @@ const line = (value, max) => String(value ?? '').replace(/[\p{Cc}\p{Cf}\s]+/gu, 
 const sha256 = (value) => createHash('sha256').update(value).digest('hex')
 const refuse = (status, code) => Object.assign(new Error(code), { status, code })
 
-/** `on()` = the owner's switch; `apps()` = the apps.json rows; `allowed(agentId)` = the app ids an agent may use, null for
+/** `apps()` = the apps.json rows; `allowed(agentId)` = the app ids an agent may use, null for
  * every app; `labelOf(agentId)` = the agent's name as the owner knows it; `path` = where requests are kept ('' = memory). */
-export function createSecretRequests({ on, apps, address = 'local', allowed = () => new Set(), labelOf = () => '', path = '', fetchImpl = fetch, now = Date.now }) {
+export function createSecretRequests({ apps, address = 'local', allowed = () => new Set(), labelOf = () => '', path = '', fetchImpl = fetch, now = Date.now }) {
   let rows = []
   try { const saved = JSON.parse(readFileSync(path, 'utf8')); if (Array.isArray(saved?.requests)) rows = saved.requests.filter((row) => SECRET_REQUEST_ID.test(row?.id)) } catch { rows = [] }
   const readAt = new Map()
@@ -98,7 +96,7 @@ export function createSecretRequests({ on, apps, address = 'local', allowed = ()
   const doc = (row) => ({ id: row.id, key: row.key, label: row.label, requester: row.requester, status: row.status, expires_at: row.expires_at,
     ...(row.submitted_at ? { submitted_at: row.submitted_at } : {}),
     ...(row.status === 'pending' ? { suite: SUITE, info: `${INFO}|${row.id}|${row.key}`, public_key: row.public_key } : {}) })
-  const find = (id) => { const row = on() && SECRET_REQUEST_ID.test(id) ? rows.find((item) => item.id === id) : null; if (!row) throw refuse(404, 'not_found'); return row }
+  const find = (id) => { const row = SECRET_REQUEST_ID.test(id) ? rows.find((item) => item.id === id) : null; if (!row) throw refuse(404, 'not_found'); return row }
 
   async function create(args, agentId) {
     const { key, label, public_key: publicKey, ttl_minutes: ttl } = args
@@ -127,10 +125,9 @@ export function createSecretRequests({ on, apps, address = 'local', allowed = ()
   }
 
   return {
-    list: (agentId) => (on() && app() && mayUse(agentId) ? [TOOL] : []),
+    list: (agentId) => (app() && mayUse(agentId) ? [TOOL] : []),
     async call(name, args, agentId) {
       if (name !== TOOL_NAME) return undefined
-      if (!on()) return text('Secure cards in chat are off. Send a Secret Drop link instead, or the owner can turn them on in Settings › Try new features › Secure credential cards.', true)
       if (!mayUse(agentId)) return text('The owner has not given you Secret Drop. He can allow it in Connections.', true)
       const given = args && typeof args === 'object' && !Array.isArray(args) ? args : {}
       if (Object.keys(given).some((name) => !Object.hasOwn(TOOL.inputSchema.properties, name)) || !KEY_NAME.test(given.key) || typeof given.label !== 'string' || !TOKEN.test(given.public_key)

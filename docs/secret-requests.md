@@ -2,7 +2,7 @@
 
 An agent that needs an API key, token or password asks for it with a card in the WizardOS chat. The owner types the value there; it goes encrypted to that agent and nowhere else.
 
-**Off until the owner turns it on:** Settings › Try new features › Secure credential cards (`wizard/chat-secret-requests`). While it is off no agent has the tool, every call is refused and the route answers 404. It needs the Secret Drop app, and the agent must be allowed to use that app (Connections).
+**On for everyone.** It needs the Secret Drop app running, and the agent must be allowed to use that app (Connections).
 
 ## The way of one request
 
