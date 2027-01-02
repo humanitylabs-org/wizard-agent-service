@@ -738,7 +738,10 @@ class StoppedImportTests(unittest.TestCase):
             if journal.is_file() and len(journal.read_text().splitlines()) >= 2:
                 break
             time.sleep(0.05)
-        self.assertEqual(self.entry(scan['import_id'])['state'], 'importing')
+        running = self.entry(scan['import_id'])
+        self.assertEqual(running['state'], 'importing')
+        # how far it is, also for an import another process runs (wizard-importer issue 37)
+        self.assertEqual((running['archived_chats'], running['chats'], running['step']), (2, 12, 'chats'))
         self.assertTrue(journal.is_file())  # a read never touches a running import
         self.assertFalse(call('undo', import_id=scan['import_id'])['success'])
         proc.kill()
@@ -784,10 +787,56 @@ class StoppedImportTests(unittest.TestCase):
         got = self.entry(scan['import_id'])
         self.assertEqual(got['state'], 'partly')
         self.assertIn('Facts: The disk is full.', got['error'])
+        self.assertEqual(got['errors'], {'facts': 'The disk is full.'})  # per part, so the screen can retry just that
         call('import', import_id=scan['import_id'], facts=True)
         self.assertEqual(self.entry(scan['import_id'])['state'], 'failed')
         call('import', import_id=scan['import_id'], chats=True)  # a later run that works clears the mark
         self.assertEqual(self.entry(scan['import_id'])['state'], 'imported')
+
+    def test_the_list_counts_chats_then_facts_while_an_import_runs(self):
+        """wizard-importer issue 37: the screen follows a long import through the list ("Importing... n of N")."""
+        big_history_zip(self.base, sessions=3, per=2, size=50)
+        scan = self.scan('big-backup.zip')
+        call('import', import_id=scan['import_id'], chats=True)  # an earlier run's count must not show in the next
+        seen = []
+        write, facts = bd._chat_markdown, bd.history_facts
+
+        def look(*args, **kwargs):
+            seen.append(self.entry(scan['import_id']))
+            return write(*args, **kwargs)
+
+        def two_facts(args):
+            store = self.home / 'facts-37.db'
+            fact_store(store, [])
+            rows = [{'content': f'Fact {i}', 'category': 'general', 'tags': '', 'trust': 0.3} for i in range(2)]
+
+            class Store:
+                def __init__(self, db_path):
+                    self._conn = sqlite3.connect(db_path)
+
+                def add_fact(self, content, category, tags):
+                    seen.append(self_test.entry(scan['import_id']))
+                    return self._conn.execute('INSERT INTO facts (content) VALUES (?)', (content,)).lastrowid
+
+                def close(self):
+                    self._conn.close()
+            bd._fact_store_class, real = (lambda: Store), bd._fact_store_class
+            try:
+                return {'facts_added': len(bd._merge_facts(store, rows, args['import_id']))}
+            finally:
+                bd._fact_store_class = real
+        self_test = self
+        bd._chat_markdown, bd.history_facts = look, two_facts
+        self.addCleanup(setattr, bd, '_chat_markdown', write)
+        self.addCleanup(setattr, bd, 'history_facts', facts)
+        done = call('import', import_id=scan['import_id'], chats=True, facts=True)
+        self.assertEqual(done['errors'], {})
+        self.assertEqual({r['state'] for r in seen}, {'importing'})
+        self.assertEqual([(r['step'], r['archived_chats'], r['facts_added']) for r in seen],
+                         [('chats', 1, 0), ('chats', 2, 0), ('chats', 3, 0), ('facts', 3, 0), ('facts', 3, 1)])
+        self.assertTrue(all(r['started_at'] for r in seen))
+        self.assertEqual(self.entry(scan['import_id'])['state'], 'imported')
+        self.assertNotIn('step', self.entry(scan['import_id']))
 
     def test_running_out_of_memory_in_python_is_marked_with_that_reason(self):
         big_history_zip(self.base, sessions=3, per=2, size=50)
