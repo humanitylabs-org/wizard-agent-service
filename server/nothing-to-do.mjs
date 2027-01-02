@@ -20,7 +20,7 @@ const NOTHING = new RegExp([
 ].join('|'), 'giu')
 
 // The work waits on something that is not the owner. A plain "waiting for approval" may well be his: not listed.
-const THING = '(?:build|release|version|update|deploy|deployment|publish|rollout|job|run|ci|tests?|checks?|helper|worker|server|service|import|export|download|upload|sync|index|backup|scan|render|image|fix|migration|upstream|vendor|supplier|support|team|bank|store|developer|maintainer|builder|queue|window|schedule|next|nightly|hourly|daily|weekly|tonight|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|them|him|her|someone|person|people)'
+const THING = '(?:build|release|version|update|deploy|deployment|publish|rollout|job|run|ci|tests?|checks?|helper|worker|server|service|import|export|download|upload|sync|index|backup|scan|render|image|fix|migration|upstream|vendor|supplier|support|team|bank|store|developer|maintainer|builder|queue|window|schedule|scheduled|next|nightly|hourly|daily|weekly|tonight|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|them|him|her|someone|person|people)'
 const WAITING = new RegExp(`\\b(?:waiting|waits) (?:on|for) (?:the |a |an |its |that |this )?(?:[\\w'-]+ ){0,2}?${THING}\\b`, 'iu')
 // A name: a capital in the middle of a sentence ("Waiting on Glenn", "Waiting for Apple's review").
 const WAITING_NAME = /\b[Ww]ait(?:ing|s) (?:on|for) (?!You|Your|I\b)\p{Lu}[\p{L}'-]+/u
@@ -28,7 +28,7 @@ const LATER = /\b(?:starts?|begins?|resumes?|continues?|follows)(?: \w+){0,2}? (
 
 // Something only the owner can give, named without a verb. Checked for the "waiting" and "later" phrases, which do not
 // say by themselves that he has nothing to do.
-const OWNER_GIVES = /\b(?:you|your|yours|owner|owner's|user|user's|approv\w*|permission|consent|decision|choice|cho(?:ose|sen)|pick(?:ed)?|go-ahead|okay|ok|reply|answer|confirmation|confirmed|accepted|signature|signed|paid|payment|pass(?:word|code|key)|pin|code|credentials?|access|log-?ins?|log(?:ged)? in|sign(?:ed)?[ -]?in|scanned|pair(?:ed|ing)?|plugged|unlock(?:ed)?|touch id|face id|qr)\b/iu
+const OWNER_GIVES = /\b(?:you|your|yours|owner|owner's|user|user's|approv\w*|permission|consent|decision|choice|cho(?:ose|sen)|pick(?:ed)?|go-ahead|okay|ok|reply|answer|confirmation|confirmed|accepted|signature|signed|paid|payment|pass(?:word|code|key)|pin|code|credentials?|access|log-?ins?|log(?:ged)? in|sign(?:ed)?[ -]?in|scanned|pair(?:ed|ing)?|plugged|installed|tested|tried|restarted|reviewed|opened|connected|reconnected|switched|turned|enabled|allowed|granted|sent|filled|chosen|renewed|unlock(?:ed)?|touch id|face id|qr)\b/iu
 // ... unless the sentence says whose it is ("Waiting for Glenn's answer", "Waiting on Miguel to approve").
 const SOMEONE_ELSES = /\b([Ww]ait(?:ing|s) (?:on|for)) (?!You|Your)\p{Lu}[\p{L}-]+(?:'s (?:approval|decision|choice|go-ahead|okay|ok|reply|answer|confirmation|signature)| to (?!be )\w+)/gu
 

@@ -42,7 +42,8 @@ Prep starts once version 2 is out
 The import resumes when the server is back
 Waiting for the phone release, then testing continues
 Nothing to do yet; I'll update your phone tonight
-Nothing needed from you. Glenn will send it tomorrow`.split('\n')
+Nothing needed from you. Glenn will send it tomorrow
+Waiting for the scheduled 9am step`.split('\n')
 
 const STEPS = `Phone update for everyone is ready. Reply ship to send it
 Two desk layouts to choose from. Pick A or B
@@ -100,7 +101,10 @@ Nothing to do here. A restart of the phone is needed
 Nothing to do on the server. Afterwards restart your phone
 Nothing needed on the server; the contract must be signed
 Nothing to do yet; only the signature is missing
-Waiting for the build. The phone needs a restart`.split('\n')
+Waiting for the build. The phone needs a restart
+Waiting for the update to be installed on the phone
+Waiting for the build to be tested on a real phone
+Waiting for the server to be restarted`.split('\n')
 
 for (const ask of NOTHING) test(`an update: ${ask}`, () => assert.equal(nothingToDo(ask), true))
 for (const ask of STEPS) test(`still a step: ${ask}`, () => assert.equal(nothingToDo(ask), false))
