@@ -784,7 +784,7 @@ export function createAgentBridge({
     refresh()
     const current = visible(agentId)
     let complete = apps === generation && current.length === mine.length && current.every((app, i) => app === mine[i])
-    const out = [metaTool(), ...(builtins?.list?.(agentId) || []), ...shared.list()]
+    const out = [metaTool(), ...(builtins?.list?.(agentId) || []), ...(builtins?.closed?.(agentId) ? [] : shared.list())]
     const served = new Map(), partial = new Set()
     for (const [app, entry] of lists) {
       if (!current.includes(app)) continue // never return a revoked or replaced app's tools
@@ -1140,6 +1140,7 @@ export function listJobSkills(osHome) {
 // Read-only cross-agent state. Sessions belong to Agent History, not this gateway.
 export const SHARED_AGENT_TOOLS = ['list', 'memory_read', 'skills_list', 'skill_read', 'notes_list', 'notes_read'].map(name => `wizard_agents__${name}`)
 const SHARED_READ_CAP = 64 * 1024
+const MEMORY_FILES = ['memories/MEMORY.md', 'memories/USER.md', 'SOUL.md']
 const SHARED_LIST_CAP = 200
 const stateFailure = code => { throw new Error(code) }
 const safeStateParts = path => {
@@ -1219,6 +1220,40 @@ export function stateList(home, folder, skills = false) {
   return { entries, truncated }
 }
 
+/** The pages under a home this Service can read itself. */
+export const homeStore = home => ({ list: (folder, skills) => stateList(home, folder, skills), text: path => stateText(home, path) })
+
+/**
+ * One agent's pages as { list(folder, skills), text(path) }, with the rules above. A level agent's home is another
+ * account's (issue 1089): what `wanted` names ({ texts: [path] } or { folder, all }) is read through the runtime helper
+ * first, so this is a promise for it and plain for every other agent.
+ */
+export function openStateStore(registry, id, wanted) {
+  const remote = registry.stateReader?.(id)
+  if (!remote) return homeStore(registry.stateHome(id))
+  const failed = error => error?.code === 'missing' ? Object.assign(new Error('missing'), { code: 'ENOENT' })
+    : new Error({ too_large: 'agent.too_large', path_refused: 'agent.path_refused' }[error?.code] || 'agent.state_unavailable')
+  return (async () => {
+    const texts = new Map()
+    let listed = null
+    if (wanted.folder) {
+      if (!safeStateParts(wanted.folder)) stateFailure('agent.path_refused')
+      try { listed = await remote({ path: wanted.folder, list: true, texts: wanted.all === true }) } catch (error) { throw failed(error) }
+      for (const [path, text] of Object.entries(listed.texts ?? {})) texts.set(path, text)
+    }
+    for (const path of wanted.texts ?? []) {
+      if (!safeStateParts(path)) stateFailure('agent.path_refused')
+      try { texts.set(path, (await remote({ path })).text) } catch (error) { texts.set(path, failed(error)) }
+    }
+    return {
+      list: (folder, skills = false) => ({ truncated: listed.truncated === true, entries: listed.entries.filter(path => safeStateParts(path)
+        && (skills ? path.endsWith('/SKILL.md') : /\.(?:md|txt)$/iu.test(path)))
+        .map(path => path.slice(folder.length + 1, skills ? -'/SKILL.md'.length : undefined)) }),
+      text: path => { const value = texts.get(path); if (typeof value === 'string') return value; throw value ?? new Error('agent.state_unavailable') },
+    }
+  })()
+}
+
 /** Registry is lazy because the bridge is created before the registry in service.mjs. */
 export function sharedAgentTools(registry, log = () => {}) {
   const specs = [
@@ -1237,6 +1272,12 @@ export function sharedAgentTools(registry, log = () => {}) {
       const r = registry()
       const textResult = value => ({ content: [{ type: 'text', text: JSON.stringify(value) }] })
       const audit = (source, scope, ok) => log(JSON.stringify({ event: 'agent_state_read', reader, source, kind, scope, ok }))
+      const refused = error => {
+        // Log no arguments, paths, content or filesystem errors (which may reveal host paths).
+        audit(typeof args?.agent === 'string' && /^[a-z][a-z0-9-]{0,30}$/u.test(args.agent) ? args.agent : '', '', false)
+        const code = /^agent\.[a-z_]+$/u.test(error.message) ? error.message : 'agent.state_unavailable'
+        return { content: [{ type: 'text', text: code }], isError: true }
+      }
       try {
         if (!r) stateFailure('agent.unavailable')
         const sources = r.readableSources(reader) // Always fresh; stored grants never bypass a source seal.
@@ -1254,39 +1295,37 @@ export function sharedAgentTools(registry, log = () => {}) {
         if (!granted || ['none', 'titles', 'search', 'read'].indexOf(granted.scope) < ['none', 'titles', 'search', 'read'].indexOf(need)) stateFailure('agent.read_denied')
         const source = r.read(args.agent)
         if (!source || source.privacy !== 'standard' || source.permissions.shared_with_agents !== true) stateFailure('agent.read_denied')
-        const home = r.stateHome(source.id)
-        let result
-        if (kind === 'memory_read') {
-          let total = 0
-          const optional = path => {
-            try {
-              const value = stateText(home, path)
-              total += Buffer.byteLength(value)
-              if (total > SHARED_READ_CAP) stateFailure('agent.too_large')
-              return value
-            } catch (error) { if (error.code === 'ENOENT') return ''; throw error }
-          }
-          result = { memory: optional('memories/MEMORY.md'), user: optional('memories/USER.md'), 'persona (read-only)': optional('SOUL.md') }
-        } else if (kind === 'skills_list') result = stateList(home, 'skills', true)
-        else if (kind === 'skill_read') {
-          if (!safeStateParts(args.name)) stateFailure('agent.path_refused')
-          result = { text: `Written by ${source.id} for the ${source.harness} harness. Tools and paths it names may not exist for you. Adapt it into your own skill before relying on it.\n\n${stateText(home, `skills/${args.name}/SKILL.md`)}` }
-        } else if (!source.notes_dir) {
-          if (kind === 'notes_read') stateFailure('agent.notes_unavailable')
-          result = { entries: [], truncated: false }
-        } else if (kind === 'notes_list') result = stateList(home, source.notes_dir)
-        else {
-          if (!safeStateParts(args.path) || !/\.(?:md|txt)$/iu.test(args.path)) stateFailure('agent.path_refused')
-          result = { text: stateText(home, `${source.notes_dir}/${args.path}`) }
+        if (kind === 'skill_read' && !safeStateParts(args.name)) stateFailure('agent.path_refused')
+        if (kind === 'notes_read' && !source.notes_dir) stateFailure('agent.notes_unavailable')
+        if (kind === 'notes_read' && (!safeStateParts(args.path) || !/\.(?:md|txt)$/iu.test(args.path))) stateFailure('agent.path_refused')
+        const wanted = { memory_read: { texts: MEMORY_FILES }, skills_list: { folder: 'skills' }, skill_read: { texts: [`skills/${args.name}/SKILL.md`] },
+          notes_list: { folder: source.notes_dir }, notes_read: { texts: [`${source.notes_dir}/${args.path}`] } }[kind]
+        const finish = store => {
+          let result
+          if (kind === 'memory_read') {
+            let total = 0
+            const optional = path => {
+              try {
+                const value = store.text(path)
+                total += Buffer.byteLength(value)
+                if (total > SHARED_READ_CAP) stateFailure('agent.too_large')
+                return value
+              } catch (error) { if (error.code === 'ENOENT') return ''; throw error }
+            }
+            result = { memory: optional(MEMORY_FILES[0]), user: optional(MEMORY_FILES[1]), 'persona (read-only)': optional(MEMORY_FILES[2]) }
+          } else if (kind === 'skills_list') result = store.list('skills', true)
+          else if (kind === 'skill_read') {
+            result = { text: `Written by ${source.id} for the ${source.harness} harness. Tools and paths it names may not exist for you. Adapt it into your own skill before relying on it.\n\n${store.text(wanted.texts[0])}` }
+          } else if (!source.notes_dir) {
+            result = { entries: [], truncated: false }
+          } else if (kind === 'notes_list') result = store.list(source.notes_dir)
+          else result = { text: store.text(wanted.texts[0]) }
+          audit(source.id, granted.scope, true)
+          return textResult({ source: { id: source.id, label: source.label, harness: source.harness }, ...result })
         }
-        audit(source.id, granted.scope, true)
-        return textResult({ source: { id: source.id, label: source.label, harness: source.harness }, ...result })
-      } catch (error) {
-        // Log no arguments, paths, content or filesystem errors (which may reveal host paths).
-        audit(typeof args?.agent === 'string' && /^[a-z][a-z0-9-]{0,30}$/u.test(args.agent) ? args.agent : '', '', false)
-        const code = /^agent\.[a-z_]+$/u.test(error.message) ? error.message : 'agent.state_unavailable'
-        return { content: [{ type: 'text', text: code }], isError: true }
-      }
+        const store = openStateStore(r, source.id, wanted)
+        return typeof store.then === 'function' ? store.then(finish).catch(refused) : finish(store)
+      } catch (error) { return refused(error) }
     },
   }
 }

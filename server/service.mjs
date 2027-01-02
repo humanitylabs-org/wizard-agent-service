@@ -102,7 +102,7 @@ import { createFollowThroughFinder, requireHttpContinuation, hermesRunHasAgent, 
 import { createMediaFiles } from './media-files.mjs'
 import { PAGES_FOLDER, PagesError, createPages, servePage } from './pages.mjs'
 import { serveOldReport } from './reports-redirect.mjs'
-import { ThreadAppSnapshots, appsDelta, createAgentBridge, createGatewayGrants, GATEWAY_MAIN_AGENT, gatewayToken, renderDelta, renderKernel, SHARED_AGENT_TOOLS } from './agent-bridge.mjs'
+import { ThreadAppSnapshots, appsDelta, createAgentBridge, createGatewayGrants, GATEWAY_MAIN_AGENT, gatewayToken, renderDelta, renderKernel, SHARED_AGENT_TOOLS, openStateStore } from './agent-bridge.mjs'
 import { LockedRunBridge } from './locked-run-bridge.mjs'
 import { RunEventLog } from './run-event-log.mjs'
 import { MessagingReplies, FILES_ERROR, isMessagingRunId, readMessagingSession } from './messaging-replies.mjs'
@@ -162,6 +162,8 @@ import { createSessionStateReads, sessionStateOf } from './session-state-reads.m
 import { createHermesStateHealth } from './hermes-state-health.mjs'
 import { createMainProviderAttach } from './main-provider-attach.mjs'
 import { createPrivateFirst, PRIVATE_FIRST_SWITCH } from './private-first.mjs'
+import { ACCESS_LEVELS_SWITCH, createAccessLevels } from './access-levels.mjs'
+import { createRepairs, isRepairId } from './repairs.mjs'
 import { createPrivateMode, isPersonalDataApp } from './private-mode.mjs'
 import { createResultReader, readerFacts } from './result-reader.mjs'
 import { routingNames, nameRule, chooseAgent, privateLabelBlock } from './private-routing.mjs'
@@ -3524,6 +3526,14 @@ function buildWizardServer(options, lifetime) {
     transcribeAudio: options.sttConfigured === false ? null : (url, start, seconds, signal) => youTubeAudioTranscriber({ sttOrigin, fetchImpl, modelInfo: () => sttModelInfo(), readingOf: speechText, spawnImpl: spawn, sealWav })(url, start, seconds, signal),
     log: (line) => process.stdout.write(`[screen-context] ${line}\n`),
   })
+  // Access levels (issue 1089, access-levels.mjs): the owner's switch, or the box's env choice while it is being set up.
+  const accessLevelsSwitchOn = createChannelsSwitch({ id: ACCESS_LEVELS_SWITCH, readLook: () => pages?.read('wizard-look', 'look.json')?.text, ttlMs: 0 })
+  const accessLevelsOn = () => channelPart(options.accessLevels, accessLevelsSwitchOn)
+  const levelOf = (agentId) => gatewayAgents?.read?.(agentId)?.access
+  const repairs = createRepairs({ on: accessLevelsOn, mayUse: (agentId) => levelOf(agentId) === 'machine-access', path: bridgeOsHome ? join(bridgeOsHome, 'repairs.json') : '',
+    run: (repair) => { if (!agentRuntime?.repair) throw Object.assign(new Error('runtime_unavailable'), { code: 'runtime_unavailable' }); return agentRuntime.repair(repair) } })
+  // A level without apps has no gateway tools either: none at all, or the repairs alone.
+  const closedTools = (agentId) => ({ 'no-app-access': { list: () => [], call: () => undefined }, 'machine-access': repairs }[levelOf(agentId)])
   const builtinTools = (agentId) => [...(catchUpTools(agentId)?.list() || []), ...(onboarding?.list(agentId) || []), ...(followUps?.list(agentId) || []), ...(reachOut?.list(agentId) || []), ...(spacesTools?.list(agentId) || []), ...deviceTools.list(agentId), ...phoneTools.list(agentId), ...boxTools.list(), ...secretRequests.list(agentId), ...diskTools.list(), ...driveTools.list(agentId), ...zoneTools.list(), ...(transcribeTools?.list(agentId) || [])]
   // System capability registry (issue 463, capabilities.mjs), on for everyone: the wizard_capabilities tool, the
   // generated kernel index line and the routed run note.
@@ -3568,8 +3578,9 @@ function buildWizardServer(options, lifetime) {
   const bridge = appsJsonPath && options.agentBridge !== false
     ? createAgentBridge({
       builtins: {
-        list: (agentId) => [...builtinTools(agentId), ...capabilities.list(agentId)],
-        call: async (name, args, agentId) => (await catchUpTools(agentId)?.call(name, args)) ?? (await capabilities.call(name, args, agentId)) ?? (await transcribeTools?.call(name, args, agentId)) ?? (await deviceTools.call(name, args, agentId)) ?? (await phoneTools.call(name, args, agentId)) ?? (await boxTools.call(name, args, agentId)) ?? (await secretRequests.call(name, args, agentId)) ?? diskTools.call(name, args, agentId) ?? driveTools.call(name, args, agentId) ?? zoneTools.call(name, args, agentId) ?? (await supervisorTools?.call(name, args, agentId)) ?? (await followUps?.call(name, args, agentId)) ?? (await reachOut?.call(name, args, agentId)) ?? (await spacesTools?.call(name, args, agentId)) ?? onboarding?.call(name, args, agentId),
+        closed: (agentId) => Boolean(closedTools(agentId)),
+        list: (agentId) => closedTools(agentId)?.list(agentId) ?? [...builtinTools(agentId), ...capabilities.list(agentId)],
+        call: async (name, args, agentId) => closedTools(agentId) ? closedTools(agentId).call(name, args, agentId) : (await catchUpTools(agentId)?.call(name, args)) ?? (await capabilities.call(name, args, agentId)) ?? (await transcribeTools?.call(name, args, agentId)) ?? (await deviceTools.call(name, args, agentId)) ?? (await phoneTools.call(name, args, agentId)) ?? (await boxTools.call(name, args, agentId)) ?? (await secretRequests.call(name, args, agentId)) ?? diskTools.call(name, args, agentId) ?? driveTools.call(name, args, agentId) ?? zoneTools.call(name, args, agentId) ?? (await supervisorTools?.call(name, args, agentId)) ?? (await followUps?.call(name, args, agentId)) ?? (await reachOut?.call(name, args, agentId)) ?? (await spacesTools?.call(name, args, agentId)) ?? onboarding?.call(name, args, agentId),
       },
       toolFile: [diskFile, driveFile],
       capabilities: (agentId) => capabilities.jobs(agentId),
@@ -3644,6 +3655,7 @@ function buildWizardServer(options, lifetime) {
     return Boolean(bridge && bridge.agentFor(request) === GATEWAY_MAIN_AGENT)
   }
   const agents = options.agents !== false && agentsDir ? createAgentRegistry({
+    claudeSubscription: accessLevelsOn,
     privateFirstAgent: () => (privateFirst?.on() ? privateFirst.privateAgentId() : null),
     mainHome: options.hermesHome || process.env.HERMES_HOME || join(homedir(), '.hermes'),
     // An injected fetch (tests, fixtures) does its own addressing.
@@ -3659,6 +3671,7 @@ function buildWizardServer(options, lifetime) {
     gatewayUrl: options.agentGatewayUrl || '',
     standardChatsUrl: options.standardChatsUrl || '',
     isolation: options.agentIsolation === 'restricted' ? 'restricted' : '',
+    accountsRetryMs: options.accountsRetryMs,
     onAppsChanged: () => bridge?.appsChanged(),
     beforeRestrictedStart: id => agentSockets.ensure(id),
     importCapabilities: () => ({ socket_prepare: true, heavy_enabled: options.agentHeavy === 'on',
@@ -3684,7 +3697,7 @@ function buildWizardServer(options, lifetime) {
   }) : null
   if (agents && bridge) {
     gatewayAgents = agents
-    transcribeTools = transcribeTool({ homeOf: id => agents.stateHome(id), allowed: id => agents.read(id)?.privacy !== 'private', sttOrigin, fetchImpl, modelInfo: () => sttModelInfo(), readingOf: speechText, enabled: () => options.sttConfigured !== false, log: line => process.stdout.write(`[transcribe] ${line}\n`) })
+    transcribeTools = transcribeTool({ homeOf: id => agents.stateHome(id), allowed: id => { const agent = agents.read(id); return agent?.privacy !== 'private' && agent?.runtime?.isolation !== 'level' }, sttOrigin, fetchImpl, modelInfo: () => sttModelInfo(), readingOf: speechText, enabled: () => options.sttConfigured !== false, log: line => process.stdout.write(`[transcribe] ${line}\n`) })
     bridge.appsChanged()
   }
   // Switch WIZARD_MAIN_PROVIDER_ATTACH (issue 428): a provider sign-in joins the box's pool only; the main agent
@@ -3710,6 +3723,13 @@ function buildWizardServer(options, lifetime) {
     log: line => process.stdout.write(`[private-first] ${line}\n`),
     setDefaultAgent: (id) => privateFirstSetDefault(id),
     retryMs: options.privateFirstRetryMs,
+  }) : null
+  const accessLevels = agents ? createAccessLevels({
+    on: accessLevelsOn, registry: agents, runtime: () => agentRuntime, mainOptions: () => hermesJson('/api/model/options'),
+    attach: () => (mainProviderAttachOn() ? mainProviderAttachStore : null),
+    suggested: (ai) => connectedProviderModels(appsJsonPath, ai, {
+      address: options.aiConnectionAddress || (options.appsMcpAddress === 'internal' ? 'internal' : 'local'), fetchImpl, limit: 24 }),
+    log: line => process.stdout.write(`[access-levels] ${line}\n`),
   }) : null
   // Issue 979: a closing Service stops its private-agent build retries before its writer lease goes.
   if (privateFirst) lifetime.own(async () => privateFirst.close(), () => privateFirst.close())
@@ -8528,7 +8548,8 @@ function buildWizardServer(options, lifetime) {
     const stores = ownStores(agents, agent, { mainId: MAIN_AGENT_ID, notebooks: () => (agents ? noteSources(agents) : []) })
     if (!stores) return { notes: [], threads: [] }
     await new Promise((resolve) => setImmediate(resolve))
-    const notes = noteSnippets(stores.home, stores.folder, key)
+    const notebook = stores.home && agents.stateReader(stores.agent) ? await openStateStore(agents, stores.agent, { folder: stores.folder, all: true }).catch(() => null) : stores.home
+    const notes = noteSnippets(notebook, stores.folder, key)
     const exclude = [session, String(session || '').split(':').slice(1).join(':'), String(session || '').split('/').pop()]
     return { agent: stores.agent, notes, threads: threadSnippets(stores.db, key, { exclude, skip }) }
   }
@@ -10211,6 +10232,32 @@ function buildWizardServer(options, lifetime) {
         }
         if (request.method !== 'GET') { sendJson(response, 405, { error: 'method_not_allowed' }); return }
         sendJson(response, 200, privateFirst.state(), { 'Cache-Control': 'no-store' })
+        return
+      }
+      const repairId = url.pathname.startsWith('/wizard/v1/repairs/') ? url.pathname.slice('/wizard/v1/repairs/'.length) : ''
+      if (url.pathname === '/wizard/v1/access-levels' || repairId) {
+        // Access levels and their repairs (issue 1089): GET reads, POST is the owner's own pick or answer. His own page
+        // only, the same rules as /wizard/v1/private-first.
+        if (repairId ? !isRepairId(repairId) : !accessLevels) { sendJson(response, 404, { error: 'not_found' }); return }
+        if (!ownerLike(principal)) { sendJson(response, 403, { error: 'owner_required' }); return }
+        if (requireAccess && !await accessVerified(request, accessVerifier)) { sendJson(response, 403, { error: 'access_required' }); return }
+        if (request.headers['sec-fetch-site'] === 'cross-site') { sendJson(response, 403, { error: 'cross_origin_request' }); return }
+        if (!['GET', 'POST'].includes(request.method)) { sendJson(response, 405, { error: 'method_not_allowed' }); return }
+        try {
+          let value = null
+          if (request.method === 'POST') {
+            const refused = setupWriteRefusal(request, tailnetIngress)
+            if (refused) { sendJson(response, refused, { error: refused === 415 ? 'json_required' : 'cross_origin_request' }); return }
+            value = parseJsonBody(await readBoundedBody(request, 4 * 1024))
+            if (!value || typeof value !== 'object' || Array.isArray(value)) { sendJson(response, 400, { error: 'invalid body' }); return }
+          }
+          const answer = repairId ? (value ? repairs.answer(repairId, value.approve) : repairs.view(repairId))
+            : value ? await accessLevels.choose(value) : await accessLevels.state()
+          sendJson(response, 200, answer, { 'Cache-Control': 'no-store' })
+        } catch (error) {
+          const status = Number.isInteger(error?.status) ? error.status : 502
+          sendJson(response, status, { ok: false, error: error?.code || error?.error || 'access_levels_failed' })
+        }
         return
       }
       if (url.pathname === '/wizard/v1/private-mode' || url.pathname.startsWith('/wizard/v1/private-mode/') || url.pathname === '/wizard/v1/privacy-check') {

@@ -11,7 +11,7 @@
 // thread it is, bounded in time (LOCAL_MS), and nothing is stored or logged. With the switch off nothing here runs.
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { stateList, stateText } from './agent-bridge.mjs'
+import { homeStore } from './agent-bridge.mjs'
 import { withHistory } from './standard-chats.mjs'
 import { visibleAssistantReply, visibleUserRequest } from './session-truth.mjs'
 
@@ -75,16 +75,17 @@ const titleOf = (path, text) => {
  */
 export function noteSnippets(home, folder, key, { budgetMs = LOCAL_MS, now = Date.now } = {}) {
   if (!home || !key) return []
+  const store = typeof home === 'string' ? homeStore(home) : home   // or an opened one (openStateStore)
   const word = new RegExp(`(^|[^\\p{L}\\p{N}])${escape(key)}`, 'iu')
   const ends = now() + budgetMs
   let entries = []
-  try { entries = stateList(home, folder || 'wiki').entries || [] } catch { return [] }
+  try { entries = store.list(folder || 'wiki').entries || [] } catch { return [] }
   const found = []
   for (const path of entries) {
     if (now() > ends) break
     if (!/\.(?:md|txt)$/iu.test(path)) continue
     let text = ''
-    try { text = stateText(home, `${folder || 'wiki'}/${path}`) } catch { continue }
+    try { text = store.text(`${folder || 'wiki'}/${path}`) } catch { continue }
     const title = titleOf(path, text)
     const body = text.replace(/^---\n[\s\S]*?\n---\n/u, '')
     const headings = body.split('\n').filter((line) => /^#{1,6}\s/u.test(line)).join('\n')

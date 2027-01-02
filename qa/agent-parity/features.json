@@ -36,6 +36,14 @@
       "rule": "The Claude app's evidence (claude-connection#45) is the main Hermes' own sign-ins; a routed agent may hold others, so its failed send is never judged or resent on them and keeps its ordinary sign-in diagnosis."
     },
     {
+      "id": "repairs-machine-access-only",
+      "kinds": [
+        "main",
+        "host-profile"
+      ],
+      "rule": "The fixed repair commands belong to the Machine Access level (issue 1089), which is always an agent of its own: the main agent and a host profile never list the tool and their call is refused."
+    },
+    {
       "id": "external-drive-main-only",
       "kinds": [
         "host-profile",
@@ -194,6 +202,19 @@
       "source_refs": ["server/owner-clock.mjs", "server/scheduler.mjs", "server/service.mjs"],
       "reference_tests": ["tests/owner-clock.test.ts", "qa/agent-parity/server-checks.mjs"],
       "policy_exemptions": []
+    },
+    {
+      "id": "access-level-repair-tool",
+      "description": "Access levels (issue 1089; switch wizard/access-levels, off by default): the gateway tool wizard_repair runs a fixed list of repair commands for the Machine Access agent alone. Looking answers at once; a change is a card line that runs only after the owner's Approve. A Machine Access agent has no other tool, and a No App Access agent has none.",
+      "layer": "server",
+      "fixture": "access-level-repair-tool",
+      "how_to_test": "Through each kind's own gateway credential and transport with the switch on: no kind lists the tool and a call is refused. The container and restricted agent are then put on Machine Access, where the tool is the only one and a restart answers with a card and runs nothing, and on No App Access, where there is none. tests/access-levels.test.ts covers the owner's side; ops/agent-runtime/test_agent_access.py the accounts, mounts and networks.",
+      "source_refs": ["server/access-levels.mjs", "server/repairs.mjs", "server/service.mjs", "ops/agent-runtime/agent_access.py"],
+      "reference_tests": ["tests/access-levels.test.ts", "qa/agent-parity/server-checks.mjs"],
+      "policy_exemptions": [
+        {"kind":"main","policy":"repairs-machine-access-only","assertion":"access-level-repair-tool"},
+        {"kind":"host-profile","policy":"repairs-machine-access-only","assertion":"access-level-repair-tool"}
+      ]
     },
     {
       "id": "external-drive-tool",

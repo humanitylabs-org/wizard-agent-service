@@ -218,6 +218,61 @@ class MainDeliveryTest(unittest.TestCase):
         self.assertEqual(caught.exception.code, "main_container_ambiguous")
         self.assertFalse([c for c in calls if c[0] == "exec"])
 
+    # Issue 1089: the default assistant's AI, through stock Hermes's own writer.
+    PICK = {"provider": "openai-codex", "model": "gpt-6-sol"}
+
+    def hermes_that_sets(self, answer: str) -> Path:
+        home = host_hermes(self.root)
+        cli = home / "hermes-agent" / "hermes_cli"
+        (cli / "web_routers").mkdir(parents=True)
+        for package in (cli, cli / "web_routers"):
+            (package / "__init__.py").write_text("")
+        (cli / "web_models.py").write_text("import types\nclass ModelAssignment(types.SimpleNamespace): pass\n")
+        (cli / "web_routers" / "models.py").write_text(
+            "import json, os, pathlib\nasync def set_model_assignment(body):\n"
+            "    pathlib.Path(os.environ['HERMES_HOME'], 'picked.json').write_text(json.dumps(vars(body)))\n"
+            f"    return {answer}\n")
+        return home
+
+    def test_a_host_hermes_takes_the_picked_ai(self):
+        home = self.hermes_that_sets("{'ok': True}")
+        with mock.patch.object(ar, "docker", no_docker):
+            self.assertEqual(ar.MainAgent(alongside(self.root / ".wizard-os", home)).set_model(self.PICK), {"ok": True})
+        picked = json.loads((home / "picked.json").read_text())
+        self.assertEqual((picked["scope"], picked["provider"], picked["model"]), ("main", "openai-codex", "gpt-6-sol"))
+
+    def test_a_hermes_that_refuses_is_no_success(self):
+        home = self.hermes_that_sets("{'ok': False}")
+        with self.assertRaisesRegex(ar.RuntimeFailure, "main_model_not_set"):
+            ar.MainAgent(alongside(self.root / ".wizard-os", home)).set_model(self.PICK)
+
+    def test_another_accounts_hermes_is_left_alone(self):
+        home = self.hermes_that_sets("{'ok': True}")
+        main = ar.MainAgent(alongside(self.root / ".wizard-os", home))
+        with mock.patch.object(ar.os, "getuid", lambda: home.stat().st_uid + 1), self.assertRaisesRegex(ar.RuntimeFailure, "main_hermes_other_user"):
+            main.set_model(self.PICK)
+        self.assertFalse((home / "picked.json").exists())
+
+    def test_the_engine_container_is_written_as_its_stores_owner(self):
+        calls = []
+
+        def fake(args, **kwargs):
+            calls.append((args, kwargs.get("input_text")))
+            return subprocess.CompletedProcess(args, 0, "1000:1000\n" if "stat" in args else "model_set\n", "")
+        with mock.patch.object(ar, "docker", fake):
+            self.assertEqual(ar.MainAgent(None, container="main-hermes").set_model(self.PICK), {"ok": True})
+            self.assertEqual(calls[-1][0][:5], ["exec", "-i", "-u", "1000:1000", "main-hermes"])
+            self.assertEqual(json.loads(calls[-1][1]), self.PICK)
+        with mock.patch.object(ar, "docker", lambda args, **k: subprocess.CompletedProcess(args, 1, "", "refused")), \
+                self.assertRaisesRegex(ar.RuntimeFailure, "main_model_not_set"):
+            ar.MainAgent(None, container="main-hermes").set_model(self.PICK)
+
+    def test_an_odd_pick_runs_nothing(self):
+        with mock.patch.object(ar, "docker", no_docker):
+            for pick in (None, {}, {"provider": "x"}, {**self.PICK, "scope": "all"}, {**self.PICK, "model": "a b"}, {**self.PICK, "model": "-x"}, {**self.PICK, "model": 3}):
+                with self.assertRaisesRegex(ar.RuntimeFailure, "invalid_payload"):
+                    ar.MainAgent(None, container="main-hermes").set_model(pick)
+
     def test_http_route_delivers_to_the_host_main_agent(self):
         home = host_hermes(self.root)
         agents = ar.Agents(alongside(self.root / ".wizard-os", home), None)

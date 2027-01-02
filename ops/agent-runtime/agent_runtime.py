@@ -20,6 +20,8 @@ Drivers:
              Runtipi, then Runtipi's lifecycle API for start/stop. `--home-mount alongside` adds a Runtipi
              user-config override so the container mounts <agents-dir>/<id>/home (alongside boxes keep agents in
              ~/.wizard-os/agents, outside Runtipi's app-data).
+    level    an agent with an access level, and every extra agent of a box with separate Linux accounts (issue 1089,
+             agent_access.py): its own account, network and home, whatever model it uses.
     compose  plain `docker compose -p agent-<id>` (test boxes without Runtipi).
 
 Errors are short symbolic codes; secrets are never returned or logged.
@@ -29,7 +31,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import fcntl
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import hmac
 import io
 import ipaddress
@@ -56,6 +58,7 @@ import socket
 import socketserver
 from pathlib import Path
 import hermes_lock
+from agent_access import Access, LevelDriver, Repairs, keep_image, needs_level
 from box_status import BoxError, BoxStatus
 from incognito_runtime import IncognitoManager
 from usb_phone import PhoneError, UsbPhone
@@ -110,15 +113,9 @@ def has_builder_mount(volumes) -> bool:
 
 
 def agent_lock(agent_id: str) -> threading.Lock:
-    """One lifecycle lock per restricted agent: a slow or stuck agent never holds up the others."""
+    """One lifecycle lock per agent: a slow or stuck agent never holds up the others."""
     with _AGENT_LOCKS_GUARD:
         return _AGENT_LOCKS.setdefault(agent_id, threading.Lock())
-
-
-def lifecycle_lock(chosen, restricted_driver, agent_id: str) -> threading.Lock:
-    """Restricted agents share no state between lifecycle actions, so they lock per agent; every other driver
-    keeps the global lock (RuntipiDriver._install patches process-wide wam.private functions)."""
-    return agent_lock(agent_id) if restricted_driver is not None and chosen is restricted_driver else LOCK
 
 
 class RuntimeFailure(Exception):
@@ -317,9 +314,9 @@ class Agents:
         """Where the Service writes a restricted agent's managed files (.env, config.yaml); synced into its home."""
         return self.root / agent_id / "managed"
 
-    def add_provider_keys(self, agent: dict) -> None:
+    def add_provider_keys(self, agent: dict, folder: Path | None = None) -> None:
         """The Service writes .env without provider keys; add the ones this agent's provider needs."""
-        env_path = (self.managed(agent["id"]) if restricted(agent) else self.home(agent["id"])) / ".env"
+        env_path = (folder or (self.managed(agent["id"]) if restricted(agent) else self.home(agent["id"]))) / ".env"
         try:
             lines = env_path.read_text().splitlines()
         except PermissionError:
@@ -550,6 +547,13 @@ def wizard_md(agent: dict) -> str:
 
 # ---------------------------------------------------------------- drivers
 
+def refuse_level(agent: dict) -> None:
+    """The last line of ComposeDriver and RuntipiDriver, which start an agent as the account that owns Docker (issue
+    1089): `Runs` never sends them such an agent, and no later caller can."""
+    if needs_level(agent):
+        raise RuntimeFailure("access_level_required", 409)
+
+
 class ComposeDriver:
     def __init__(self, agents: Agents, image: str, proxy_image: str, builder_dir: Path | None = None):
         self.agents, self.image, self.proxy_image = agents, image, proxy_image
@@ -569,6 +573,7 @@ class ComposeDriver:
         return path
 
     def apply(self, agent: dict) -> dict:
+        refuse_level(agent)
         self.agents.add_provider_keys(agent)
         path = self._file(agent)
         project = self.project(agent["id"])
@@ -579,6 +584,7 @@ class ComposeDriver:
         return {"ok": True, "driver": "compose", "project": project}
 
     def start(self, agent: dict) -> dict:
+        refuse_level(agent)
         self.agents.add_provider_keys(agent)
         docker(["compose", "-p", self.project(agent["id"]), "-f", str(self._file(agent)), "up", "-d"], timeout=1800)
         return {"ok": True}
@@ -919,7 +925,7 @@ class RuntipiDriver:
 
     def __init__(self, agents: Agents, image: str, proxy_image: str, wam_path: Path, home_mount: str):
         self.agents, self.image, self.proxy_image = agents, image, proxy_image
-        self.home_mount = home_mount
+        self.home_mount, self.wam_path = home_mount, wam_path
         self.builder_dir = None   # None: wam's own home/builder (issue 810)
         sys.path.insert(0, str(wam_path))
         from wam import cli, private  # noqa: PLC0415  (wam is Miguel's; imported, never edited)
@@ -1230,6 +1236,7 @@ class RuntipiDriver:
         return agent["runtime"]["app_id"] in self.cli.installed_ids(rt)
 
     def apply(self, agent: dict) -> dict:
+        refuse_level(agent)
         self.agents.add_provider_keys(agent)
         rt = self.cli.Config().runtipi()
         if not self._installed(rt, agent):
@@ -1276,6 +1283,7 @@ class RuntipiDriver:
             raise RuntimeFailure(f"stop_{stopped.get('status') or 'unknown'}"[:60])
 
     def start(self, agent: dict) -> dict:
+        refuse_level(agent)
         self.agents.add_provider_keys(agent)
         rt = self.cli.Config().runtipi()
         rt.req("POST", f"/app-lifecycle/{self.urn(agent)}/start", {}, timeout=300)
@@ -1290,26 +1298,37 @@ class RuntipiDriver:
         status = rt.wait_status(self.urn(agent), {"stopped"}, timeout=300)
         return {"ok": status == "stopped", "status": status}
 
-    def reconcile_builder_mounts(self, lock: threading.Lock = LOCK) -> dict:
+    def remove(self, agent: dict) -> bool:
+        """Takes the agent's app out of Runtipi, so nothing (Runtipi after a reboot, `wam`, a repair) can start this
+        agent there again. The agent's home is no part of the app and stays. False when there was no app."""
+        c = self.cli.Config()
+        rt = c.runtipi()
+        if not self._installed(rt, agent):
+            return False
+        if ((rt.app(self.urn(agent)) or {}).get("app") or {}).get("status") != "stopped":
+            self._stopped(agent)   # first: an app that can't be removed must not keep running either
+        keep_image(self.agents, agent["id"], str((self._recipe_service(agent, service_names(agent)[0]) or {}).get("image") or ""))
+        try:
+            self.cli.uninstall(c, agent["runtime"]["app_id"], force=True)
+        except SystemExit as error:
+            sys.stderr.write(f"[agent-runtime] wam uninstall refused: {str(error)[:300]}\n")
+        if self._installed(rt, agent):
+            raise RuntimeFailure("old_app_not_removed", 503)
+        return True
+
+    def reconcile_builder_mounts(self, runs: Runs | None = None) -> dict:
         """Issue 810: agents installed before this helper had the system-skills mount get it once, when the helper
         starts (an update brings a new helper). The Agent Service may have updated first, so its config change alone
         can't be relied on to apply it. A running agent is restarted once; a stopped one only gets the override.
         Returns {agent id: outcome}; 'retry' means Runtipi did not answer yet."""
         done: dict = {}
+        runs = runs or Runs(self.agents, self)
         builder = self._builder_source()
-        try:
-            ids = sorted(p.name for p in self.agents.root.iterdir() if p.is_dir() and ID_RE.match(p.name))
-        except OSError:
-            return done
-        for agent_id in ids:
+        for agent_id in runs.run_by(self):
             try:
-                agent = self.agents.read(agent_id)
-            except RuntimeFailure:
-                continue
-            if restricted(agent) or agent.get("imported") or agent["runtime"].get("admission") == "importing":
-                continue
-            try:
-                with lock:
+                with runs.held(agent_id, "start") as (agent, chosen):
+                    if chosen is not self:   # moved to an access level meanwhile
+                        continue
                     rt = self.cli.Config().runtipi()
                     if not self._installed(rt, agent):
                         continue
@@ -1340,40 +1359,33 @@ class RuntipiDriver:
             sys.stderr.write(f"[agent-runtime] system skills mount: {json.dumps(done, sort_keys=True)}\n")
         return done
 
-    def reconcile_in_background(self, tries: int = 10, wait_s: float = 60.0) -> threading.Thread:
+    def reconcile_in_background(self, runs: Runs, tries: int = 10, wait_s: float = 60.0) -> threading.Thread:
         def run():
             for attempt in range(tries):
-                if "retry" not in self.reconcile_builder_mounts().values():
+                if "retry" not in {*runs.retire_apps().values(), *self.reconcile_builder_mounts(runs).values()}:
                     return
                 time.sleep(wait_s)
         thread = threading.Thread(target=run, name="builder-mounts", daemon=True)
         thread.start()
         return thread
 
-    def reconcile_claude_logins(self, lock: threading.Lock = LOCK) -> dict:
+    def reconcile_claude_logins(self, runs: Runs | None = None) -> dict:
         """Issue 969: every standard Claude agent uses the /claude the running Claude engine mounts. `wam alongside`
         (or `--off`) moves the engine's sign-in after agents were installed, and nothing re-applies them, so they kept
         an orphaned copy of the login that expired. Checked when the helper starts and every few minutes: an agent
         whose override disagrees gets the right one, and a running agent is restarted once to pick it up.
         Returns {agent id: outcome} for the agents it changed; 'retry' means Runtipi did not answer yet."""
         done: dict = {}
+        runs = runs or Runs(self.agents, self)
         source = self._claude_engine_source()
         if not source:
             return done   # no single running engine: nothing to follow, change nothing
-        try:
-            ids = sorted(p.name for p in self.agents.root.iterdir() if p.is_dir() and ID_RE.match(p.name))
-        except OSError:
-            return done
-        for agent_id in ids:
+        for agent_id in runs.run_by(self):
             try:
-                agent = self.agents.read(agent_id)
-            except RuntimeFailure:
-                continue
-            if restricted(agent) or agent.get("imported") or agent["runtime"].get("admission") == "importing":
-                continue
-            want = self.claude_login_mount(agent, source)
-            try:
-                with lock:
+                with runs.held(agent_id, "start") as (agent, chosen):
+                    if chosen is not self:   # moved to an access level meanwhile
+                        continue
+                    want = self.claude_login_mount(agent, source)
                     rt = self.cli.Config().runtipi()
                     if not self._installed(rt, agent):
                         continue
@@ -1418,11 +1430,12 @@ class RuntipiDriver:
             return f"{found[0].get('Source')}:{CLAUDE_TARGET}"
         return "" if found[0].get("Name") == CLAUDE_LOGIN_VOLUME else None
 
-    def watch_claude_logins(self, every_s: float = 300.0) -> threading.Thread:
+    def watch_claude_logins(self, runs: Runs, every_s: float = 300.0) -> threading.Thread:
         def run():
             while True:
                 try:
-                    self.reconcile_claude_logins()
+                    self.reconcile_claude_logins(runs)
+                    runs.refresh_levels()
                 except Exception as error:  # noqa: BLE001  (keep watching)
                     sys.stderr.write(f"[agent-runtime] claude login check failed: {str(error)[:200]}\n")
                 time.sleep(every_s)
@@ -1451,7 +1464,8 @@ def runtime_home(driver, agent: dict) -> Path:
 def read_index(driver, agent: dict, *, ids: bool = False) -> dict:
     home = runtime_home(driver, agent)
     try:
-        if not restricted(agent):
+        uid, image = driver.reader(agent) if isinstance(driver, LevelDriver) else (AGENT_UID, SIDECAR_IMAGE)
+        if not restricted(agent) and not isinstance(driver, LevelDriver):
             return index_snapshot(home, ids)
         # Restricted homes belong to 10000:10000 and are 0700. Never chmod them
         # or read as the helper owner/root. Reuse the home-sync sidecar image,
@@ -1460,10 +1474,10 @@ def read_index(driver, agent: dict, *, ids: bool = False) -> dict:
         script = Path(__file__).with_name('offline_index.py').read_text()
         try:
             run = docker(["run", "--rm", "--name", name, "--network", "none", "--read-only",
-                          "--user", f"{AGENT_UID}:{AGENT_UID}", "--cap-drop", "ALL",
+                          "--user", f"{uid}:{uid}", "--cap-drop", "ALL",
                           "--security-opt", "no-new-privileges:true", "--pids-limit", "32", "--memory", "128m",
                           "--mount", f"type=bind,src={home},dst=/opt/data,readonly",
-                          "--entrypoint", "python3", SIDECAR_IMAGE, "-c", script,
+                          "--entrypoint", "python3", image, "-c", script,
                           "/opt/data", "ids" if ids else "stat"], timeout=30)
         except subprocess.TimeoutExpired:
             docker(["rm", "-f", name], timeout=10, check=False)
@@ -1542,19 +1556,23 @@ def offline_census(driver, agent: dict) -> dict:
     return {**after, "ids": index['ids']}
 
 
-def same_hermes_images() -> set[str]:
-    """Local image IDs of the approved lock's replaced engine images that carry the locked Hermes itself.
+def same_hermes_refs() -> list[str]:
+    """The approved lock's replaced engine images that carry the locked Hermes itself.
 
     Such a lock move changed only the image's add-ons (wizard-app-store#115: the Claude plugin), so an agent on
     one keeps its start and config changes. Any other Hermes stays behind the promotion gate.
     """
     lock = hermes_lock.load()
     if lock['state'] != 'approved':
-        return set()
+        return []
     rows = lock.get('previous') or []
-    refs = [row['runtime_image'] for row in (rows if isinstance(rows, list) else [rows])
+    return [row['runtime_image'] for row in (rows if isinstance(rows, list) else [rows])
             if all(row['hermes'].get(k) == lock['hermes'][k] for k in ('tag', 'commit', 'image'))]
-    ids = (docker(['image', 'inspect', '--format', '{{.Id}}', ref], timeout=60, check=False).stdout.strip() for ref in refs)
+
+
+def same_hermes_images() -> set[str]:
+    """Their local image IDs."""
+    ids = (docker(['image', 'inspect', '--format', '{{.Id}}', ref], timeout=60, check=False).stdout.strip() for ref in same_hermes_refs())
     return {i for i in ids if re.fullmatch(r'sha256:[0-9a-f]{64}', i)}
 
 
@@ -1582,7 +1600,7 @@ def guard_image_change(driver, agent):
 
 
 def lifecycle_action(driver, agent: dict, action: str) -> dict:
-    """Called only under lifecycle_lock; a stop returns its seal atomically."""
+    """Called only by Runs.act, under the agent's locks; a stop returns its seal atomically."""
     if isinstance(driver, ImportDriver):
         # Imports have no compose generation. Absence in a compose label lookup
         # MUST NOT mint a false stopped seal for an actually running import.
@@ -1596,7 +1614,7 @@ def lifecycle_action(driver, agent: dict, action: str) -> dict:
         return inspect_runtime(driver, agent)[0]
     if action == 'census':
         return offline_census(driver, agent)
-    if action in ('apply', 'start') and not agent.get('imported') and isinstance(driver, (ComposeDriver, RuntipiDriver, RestrictedDriver)):
+    if action in ('apply', 'start') and not agent.get('imported') and isinstance(driver, (ComposeDriver, RuntipiDriver, RestrictedDriver)):   # a LevelDriver keeps an agent's image itself
         guard_image_change(driver, agent)
     result = getattr(driver, action)(agent)
     if action == 'stop' and result.get('ok') is not False:
@@ -1696,6 +1714,25 @@ def deliver(driver, agent: dict, payload: dict, *, container: str = "", user: st
 MAIN_ENGINE_SERVICES = ("hermes-agent-engine", "hermes-agent")   # a fresh box's hermes-agent app (Runtipi)
 HERMES_LAUNCHERS = (".local/bin/hermes", ".local/share/pipx/venvs/hermes-agent/bin/hermes",
                     ".local/pipx/venvs/hermes-agent/bin/hermes", ".local/share/uv/tools/hermes-agent/bin/hermes")
+
+
+def hermes_uid(cid: str) -> int | None:
+    """The account Hermes runs as in this container, asked of the container itself."""
+    run = docker(["exec", cid, "id", "-u", "hermes"], timeout=30, check=False) if cid else None
+    return int(run.stdout) if run and not run.returncode and run.stdout.strip().isdigit() else None
+
+
+SET_MODEL_SCRIPT = r'''
+import asyncio, json, sys
+p = json.load(sys.stdin)
+sys.path.insert(0, p.get("hermes_src") or "/opt/hermes")
+from hermes_cli.web_models import ModelAssignment
+from hermes_cli.web_routers.models import set_model_assignment
+done = asyncio.run(set_model_assignment(ModelAssignment(scope="main", provider=p["provider"], model=p["model"], confirm_expensive_model=True)))
+if not isinstance(done, dict) or done.get("ok", True) is False:
+    raise SystemExit("refused")
+print("model_set")
+'''
 
 
 class MainAgent:
@@ -1883,6 +1920,42 @@ class MainAgent:
         if not cid:
             raise RuntimeFailure("main_delivery_unavailable", 503)
         return deliver(driver, main, payload, container=cid, user=self.store_owner(cid))
+
+    def data_folder(self) -> str:
+        """The host folder that is this box's main Hermes home, '' when it can't be told (issue 1089)."""
+        home = self.host_home()
+        if home:
+            return str(home)
+        cid = self.container or self.engine_container()
+        run = docker(["inspect", "--format", '{{range .Mounts}}{{if eq .Destination "/opt/data"}}{{.Source}}{{end}}{{end}}', cid],
+                     timeout=30, check=False) if cid else None
+        return run.stdout.strip() if run and not run.returncode else ""
+
+    def engine_uid(self) -> int | None:
+        """The account the main Hermes container runs as (HERMES_UID); None for a host Hermes or none at all."""
+        return hermes_uid("" if self.host_home() else self.container or self.engine_container())
+
+    def set_model(self, payload) -> dict:
+        """The main agent's model for new chats, through stock Hermes's own writer (issue 1089)."""
+        if not isinstance(payload, dict) or set(payload) != {"provider", "model"} \
+                or not all(isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,119}", v) for v in payload.values()):
+            raise RuntimeFailure("invalid_payload", 400)
+        home = self.host_home()
+        if home and not self.container:
+            if home.stat().st_uid != os.getuid():
+                raise RuntimeFailure("main_hermes_other_user", 409)
+            run = subprocess.run(self.command(self.host_runner(home), SET_MODEL_SCRIPT), capture_output=True, text=True, timeout=120,
+                                 input=json.dumps({**payload, "hermes_src": str(home / "hermes-agent")}),
+                                 env={**os.environ, "HERMES_HOME": str(home)}, cwd=str(home))
+        else:
+            cid = self.container or self.engine_container()
+            if not cid:
+                raise RuntimeFailure("main_agent_unavailable", 503)
+            run = docker(["exec", "-i", "-u", self.store_owner(cid), cid, "/opt/hermes/.venv/bin/python", "-c", SET_MODEL_SCRIPT],
+                         input_text=json.dumps(payload), timeout=120, check=False)
+        if run.returncode or not run.stdout.strip().endswith("model_set"):
+            raise RuntimeFailure("main_model_not_set", 502)
+        return {"ok": True}
 
     @staticmethod
     def store_owner(cid: str) -> str:
@@ -2220,6 +2293,88 @@ def fetch(driver, agent: dict, payload: dict) -> dict:
     return json.loads(result.stdout.strip().splitlines()[-1])
 
 
+# Issue 1089: a level agent's home is another account's, so the Agent Service reads the pages its owner or a grant opens
+# (memory, skills, notes) through here, as the agent. Names come back as they are; the Service applies its own path
+# rules to them (server/agent-bridge.mjs safeStateParts) before it asks and before it answers.
+STATE_SCRIPT = r'''
+import json, os, stat, sys
+CAP, FILES, TOTAL = 64 * 1024, 200, 4 * 1024 * 1024
+p = json.load(sys.stdin)
+home = os.open("/opt/data", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+def opened(parts, flags):
+    fd = os.dup(home)
+    for n, part in enumerate(parts):
+        nxt = os.open(part, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | (flags if n == len(parts) - 1 else os.O_DIRECTORY), dir_fd=fd)
+        os.close(fd)
+        fd = nxt
+    return fd
+def text(parts):
+    with os.fdopen(opened(parts, 0), "rb") as f:
+        info = os.fstat(f.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise SystemExit("path_refused")
+        data = f.read(CAP + 1)
+    if len(data) > CAP:
+        raise SystemExit("too_large")
+    if b"\0" in data:
+        raise SystemExit("path_refused")
+    return data.decode("utf-8", "replace")
+parts = p["path"].split("/")
+if not p.get("list"):
+    try:
+        print(json.dumps({"text": text(parts)}))
+    except OSError as error:
+        raise SystemExit("missing" if isinstance(error, FileNotFoundError) else "path_refused")
+    raise SystemExit
+entries, texts, seen, total, cut = [], {}, 0, 0, False
+def walk(at, depth):
+    global seen, total, cut
+    if depth > 10 or seen >= FILES:
+        cut = True
+        return
+    try:
+        fd = opened(at, os.O_DIRECTORY)
+    except OSError:
+        return
+    with os.scandir(fd) as rows:
+        rows = sorted(((r.name, r.is_dir(follow_symlinks=False), r.is_file(follow_symlinks=False)) for _, r in zip(range(FILES + 1), rows)))
+    os.close(fd)
+    for name, folder, file in rows:
+        seen += 1
+        if seen > FILES:
+            cut = True
+            return
+        if folder:
+            walk(at + [name], depth + 1)
+        elif file:
+            entries.append("/".join(at + [name]))
+            if p.get("texts") and total < TOTAL and name.lower().endswith((".md", ".txt")):
+                try:
+                    texts[entries[-1]] = text(at + [name])
+                    total += len(texts[entries[-1]])
+                except (OSError, SystemExit):
+                    pass
+walk(parts, 0)
+print(json.dumps({"entries": entries, "truncated": cut, "texts": texts}))
+'''
+STATE_PATH = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.-]{0,199}(?:/[A-Za-z0-9][A-Za-z0-9 _.-]{0,199}){0,12}")
+
+
+def read_state(driver, agent: dict, payload: dict) -> dict:
+    path = payload.get("path")
+    if not isinstance(path, str) or len(path) > 300 or not STATE_PATH.fullmatch(path):
+        raise RuntimeFailure("invalid_path", 400)
+    if not isinstance(driver, LevelDriver):   # every other home is read where it is, or not at all
+        raise RuntimeFailure("state_unavailable", 409)
+    cid = container_for(driver.project(agent["id"]), service_names(agent)[0])
+    result = docker(["exec", "-i", "-u", "hermes", cid, "/opt/hermes/.venv/bin/python", "-c", STATE_SCRIPT],
+                    input_text=json.dumps({"path": path, "list": payload.get("list") is True, "texts": payload.get("texts") is True}), timeout=30, check=False)
+    if result.returncode:
+        reason = (result.stderr.strip().splitlines() or [""])[-1]
+        raise RuntimeFailure(reason if reason in ("missing", "too_large", "path_refused") else "state_unavailable", 404 if reason == "missing" else 409)
+    return json.loads(result.stdout.strip().splitlines()[-1])
+
+
 # ---------------------------------------------------------------- HTTP
 
 class ImportDriver:
@@ -2247,8 +2402,17 @@ class ImportDriver:
         return self._action(agent, 'apply')
 
 
-def driver_for(agent: dict, driver, restricted_driver):
-    """A restricted agent runs only in the restricted runtime; it never falls back to the default driver."""
+def driver_for(agent: dict, driver, restricted_driver, level_driver=None, action: str = ""):
+    """A restricted agent runs only in the restricted runtime; it never falls back to the default driver. Nor does an
+    agent with an access level, or any extra agent of a box with separate accounts (issue 1089)."""
+    if needs_level(agent):
+        if agent.get("imported"):   # it runs as this helper's own account, which there owns Docker and the app data
+            if action in ("apply", "start"):
+                raise RuntimeFailure("access_import_unsupported", 409)
+        elif level_driver is None:
+            raise RuntimeFailure("level_runtime_unavailable", 503)
+        else:
+            return level_driver
     if restricted(agent):
         if restricted_driver is None:
             raise RuntimeFailure("restricted_runtime_unavailable", 503)
@@ -2258,17 +2422,138 @@ def driver_for(agent: dict, driver, restricted_driver):
     return driver
 
 
+class Runs:
+    """The one place that starts, stops or re-applies an extra agent (issue 1089): the HTTP API and the helper's own
+    restarts (system skills, Claude's sign-in) all come through `held`. It reads the record under the agent's lock and
+    picks the driver from it, so an agent that moved to an access level is never started the old way, whoever asks."""
+
+    def __init__(self, agents: Agents, driver, restricted_driver=None, level_driver=None):
+        self.agents, self.driver, self.restricted_driver, self.level_driver = agents, driver, restricted_driver, level_driver
+
+    def driver_for(self, agent: dict, action: str = ""):
+        return driver_for(agent, self.driver, self.restricted_driver, self.level_driver, action)
+
+    @contextmanager
+    def held(self, agent_id: str, action: str):
+        """(record, driver) under the agent's lock. Restricted and level agents share no state between agents; every
+        other driver also takes the global lock (RuntipiDriver._install patches process-wide wam.private functions)."""
+        with agent_lock(agent_id), import_process_lock(self.agents, agent_id):
+            agent = self.agents.read(agent_id)
+            chosen = self.driver_for(agent, action)
+            own = chosen is self.level_driver or (self.restricted_driver is not None and chosen is self.restricted_driver)
+            with nullcontext() if own else LOCK:
+                yield agent, chosen
+
+    def act(self, agent_id: str, action: str) -> dict:
+        with self.held(agent_id, action) as (agent, chosen):
+            return lifecycle_action(chosen, agent, action)
+
+    def records(self) -> list[dict]:
+        found = []
+        try:
+            ids = sorted(p.name for p in self.agents.root.iterdir() if p.is_dir() and ID_RE.match(p.name))
+        except OSError:
+            return found
+        for agent_id in ids:
+            try:
+                found.append(self.agents.read(agent_id))
+            except RuntimeFailure:
+                continue
+        return found
+
+    def run_by(self, driver) -> list[str]:
+        """The installed agents whose record names `driver` now. `held` decides again under the lock."""
+        found = []
+        for agent in self.records():
+            if restricted(agent) or agent.get("imported") or agent["runtime"].get("admission") == "importing":
+                continue
+            try:
+                if self.driver_for(agent) is driver:
+                    found.append(agent["id"])
+            except RuntimeFailure:
+                continue
+        return found
+
+    def app_ids(self) -> set[str]:
+        """The Runtipi app ids that are agents: only this class starts those."""
+        return {agent["runtime"].get("app_id") for agent in self.records()}
+
+    def retire(self, agent: dict) -> bool:
+        """A level agent's app from before it had a level leaves Runtipi. Called with the agent's lock held."""
+        if not isinstance(self.driver, RuntipiDriver):
+            return False
+        with LOCK:
+            return self.driver.remove(agent)
+
+    def retire_apps(self) -> dict:
+        """The same for every level agent at once, also a stopped one that nothing will apply, and an imported agent,
+        which can't run here (driver_for), is stopped. {agent id: outcome}."""
+        done: dict = {}
+        if self.level_driver is None:
+            return done
+        for agent in self.records():
+            if agent.get("imported") and needs_level(agent):
+                found = docker(["ps", "-q", "--filter", f"label=wizard.import.id={agent['id']}"], timeout=30, check=False).stdout.split()
+                if found:
+                    docker(["stop", *found], timeout=120, check=False)
+                    done[agent["id"]] = "stopped"
+        for agent_id in self.run_by(self.level_driver):
+            try:
+                with self.held(agent_id, "stop") as (agent, chosen):
+                    if chosen is self.level_driver and self.retire(agent):
+                        done[agent_id] = "removed"
+            except Exception as error:  # noqa: BLE001  (Runtipi not up yet after a reboot: try again later)
+                sys.stderr.write(f"[agent-runtime] old app of {agent_id}: {str(error)[:200]}\n")
+                done[agent_id] = "retry"
+        if done:
+            sys.stderr.write(f"[agent-runtime] old apps of agents with an access level: {json.dumps(done, sort_keys=True)}\n")
+        return done
+
+    def refresh_levels(self) -> dict:
+        """RuntipiDriver's two reconciles for the level agents: a running one whose compose file would differ now (a
+        sign-in that moved, a newer sidecar or proxy, the system skills) is applied again, once."""
+        done: dict = {}
+        for agent_id in self.run_by(self.level_driver) if self.level_driver else []:
+            try:
+                with self.held(agent_id, "start") as (agent, chosen):
+                    if chosen is self.level_driver and chosen.outdated(agent):
+                        lifecycle_action(chosen, agent, "apply")
+                        done[agent_id] = "restarted"
+            except RuntimeFailure as failure:
+                if failure.code != "agent_not_running":
+                    done[agent_id] = f"failed:{failure.code}"
+            except Exception as error:  # noqa: BLE001  (one odd agent never stops the others; asked again in a few minutes)
+                sys.stderr.write(f"[agent-runtime] level agent {agent_id}: {str(error)[:200]}\n")
+                done[agent_id] = "retry"
+        if done:
+            sys.stderr.write(f"[agent-runtime] level agents brought up to date: {json.dumps(done, sort_keys=True)}\n")
+        return done
+
+
 def make_handler(token: str, agents: Agents, driver, main_container: str = "", restricted_driver=None, incognito_manager=None,
-                 main_agent: MainAgent | None = None):
+                 main_agent: MainAgent | None = None, runs: Runs | None = None):
     # Production constructs/reaps the manager before serving. Non-Incognito helper clients and
     # lightweight handler fixtures must not gain a Docker dependency or background reaper.
     manager_lock = threading.Lock()
+    runs = runs or Runs(agents, driver, restricted_driver)
+    level_driver = runs.level_driver
     phone = UsbPhone()
     try:
         wam = driver.cli.Config()
         box = BoxStatus(docker_cmd, home=wam.home, disk=wam.runtipi_root, port=wam.port)
     except (Exception, SystemExit):  # noqa: BLE001  (no App Manager, or its settings can't be read: the usual places)
         box = BoxStatus(docker_cmd)
+    access = Access(RuntimeFailure, rootless_docker)
+    repairs = Repairs(getattr(driver, "wam_path", None), lambda: driver.cli.installed_ids(driver.cli.Config().runtipi()), RuntimeFailure,
+                      agents=runs.app_ids, retire=runs.retire_apps)
+
+    def access_action(action, payload):   # issue 1089, agent_access.py
+        main = main_agent or MainAgent(getattr(agents, "root", None), main_container)
+        if action == "status" and payload == {}:
+            return access.status(main.engine_uid, lambda: level_driver.running() if level_driver else [])
+        if action == "main-model":
+            return main.set_model(payload)
+        raise RuntimeFailure("not_found", 404)
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "wizard-agent-runtime"
@@ -2301,7 +2586,7 @@ def make_handler(token: str, agents: Agents, driver, main_container: str = "", r
             body = BoundedReader(self.rfile, length)
             try:
                 agent = agents.read(agent_id)
-                chosen = driver_for(agent, driver, restricted_driver)
+                chosen = runs.driver_for(agent)
                 meta = {"filename": self.headers.get("X-Wizard-Filename", ""), "sha256": self.headers.get("X-Wizard-Sha256", "")}
                 result, code = place_stream(chosen, agent, meta, body, length), 200
             except RuntimeFailure as error:
@@ -2373,7 +2658,13 @@ def make_handler(token: str, agents: Agents, driver, main_container: str = "", r
             if self.path.startswith("/box/"):   # issue 1063: what this box runs, read-only, box_status.py
                 self._action("box", box.handle, BoxError, self.path.removeprefix("/box/"))
                 return
-            m = re.fullmatch(r"/agents/([a-z][a-z0-9-]{0,30})/(apply|start|stop|deliver|place|place-stream|fetch|inspect|census|incognito/start|incognito/stop|incognito/lease)", self.path)
+            if self.path.startswith("/access/"):   # issue 1089: the accounts behind the access levels
+                self._action("access", access_action, RuntimeFailure, self.path.removeprefix("/access/"))
+                return
+            if self.path.startswith("/repair/"):   # issue 1089: one fixed repair command the owner approved
+                self._action("repair", repairs.handle, RuntimeFailure, self.path.removeprefix("/repair/"))
+                return
+            m = re.fullmatch(r"/agents/([a-z][a-z0-9-]{0,30})/(apply|start|stop|deliver|place|place-stream|fetch|state|inspect|census|incognito/start|incognito/stop|incognito/lease)", self.path)
             if not m:
                 self._json(404, {"error": "not_found"})
                 return
@@ -2410,7 +2701,7 @@ def make_handler(token: str, agents: Agents, driver, main_container: str = "", r
                         agent = agents.read(agent_id)
                         # The manager needs the real restricted driver's project lookup
                         # for a read-only seed exec, never a normal-runtime fallback.
-                        chosen = driver_for(agent, driver, restricted_driver)
+                        chosen = runs.driver_for(agent)
                         if chosen is not driver:
                             raise RuntimeFailure("incognito_unsupported_runtime", 409)
                         result = incognito.start(agent, sid)
@@ -2421,7 +2712,7 @@ def make_handler(token: str, agents: Agents, driver, main_container: str = "", r
                     self._json(200, result)
                     return
                 agent = agents.read(agent_id)
-                chosen = driver_for(agent, driver, restricted_driver)
+                chosen = runs.driver_for(agent)
                 if action == "place":
                     if not isinstance(payload, dict):
                         raise RuntimeFailure("invalid_payload", 400)
@@ -2432,13 +2723,15 @@ def make_handler(token: str, agents: Agents, driver, main_container: str = "", r
                         raise RuntimeFailure("invalid_payload", 400)
                     self._json(200, fetch(chosen, agent, payload))
                     return
+                if action == "state":
+                    if not isinstance(payload, dict):
+                        raise RuntimeFailure("invalid_payload", 400)
+                    self._json(200, read_state(chosen, agent, payload))
+                    return
                 if action == "deliver":
                     self._json(200, deliver(chosen, agent, payload))
                     return
-                with lifecycle_lock(chosen, restricted_driver, agent_id), import_process_lock(agents, agent_id):
-                    agent = agents.read(agent_id)
-                    result = lifecycle_action(chosen, agent, action)
-                self._json(200, result)
+                self._json(200, runs.act(agent_id, action))
             except RuntimeFailure as error:
                 self._json(error.status, {"error": error.code})
             except Exception as error:  # noqa: BLE001
@@ -2447,6 +2740,15 @@ def make_handler(token: str, agents: Agents, driver, main_container: str = "", r
 
     Handler.incognito_manager = incognito_manager
     return Handler
+
+
+def runs_for(driver, restricted_driver, main_agent: MainAgent) -> Runs:
+    """Every way this box runs an extra agent, the access levels (issue 1089) included."""
+    runs = Runs(driver.agents, driver, restricted_driver)
+    runs.level_driver = LevelDriver(sys.modules[__name__], driver.agents, driver.image, driver.proxy_image, Access(RuntimeFailure, rootless_docker),
+                                    main_agent, before=runs.retire,
+                                    builder_dir=driver._builder_source if isinstance(driver, RuntipiDriver) else driver.builder_dir)
+    return runs
 
 
 class UnixHTTPServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
@@ -2554,7 +2856,8 @@ def main(argv: list[str] | None = None) -> int:
     incognito = IncognitoManager(driver, docker=docker, failure=RuntimeFailure, image=DEFAULT_IMAGE,
         proxy_image=DEFAULT_PROXY_IMAGE, container_for=container_for, owner=args.incognito_owner)
     main_agent = MainAgent(agents.root, args.main_container, args.main_hermes_home, args.main_hermes_python)
-    handler = make_handler(token, agents, driver, args.main_container, restricted_driver, incognito, main_agent)
+    runs = runs_for(driver, restricted_driver, main_agent)
+    handler = make_handler(token, agents, driver, args.main_container, restricted_driver, incognito, main_agent, runs)
     server = None
     def terminate(signum, frame):
         raise SystemExit(0)
@@ -2563,8 +2866,8 @@ def main(argv: list[str] | None = None) -> int:
         server, where = serve(args.port, args.socket, handler)
         sys.stderr.write(f"[agent-runtime] {args.driver} driver on {where}, agents in {agents.root}\n")
         if isinstance(driver, RuntipiDriver):
-            driver.reconcile_in_background()   # issue 810: earlier agents get the system-skills mount once
-            driver.watch_claude_logins()       # issue 969: agents follow the Claude app's sign-in after `wam alongside`
+            driver.reconcile_in_background(runs)   # issues 810, 1089: the system-skills mount once; no app left of a level agent
+            driver.watch_claude_logins(runs)       # issue 969: agents follow the Claude app's sign-in after `wam alongside`
         server.serve_forever()
     finally:
         incognito.close()
