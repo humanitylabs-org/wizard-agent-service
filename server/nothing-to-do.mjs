@@ -28,7 +28,7 @@ const LATER = /\b(?:starts?|begins?|resumes?|continues?|follows)(?: \w+){0,2}? (
 
 // Something only the owner can give, named without a verb. Checked for the "waiting" and "later" phrases, which do not
 // say by themselves that he has nothing to do.
-const OWNER_GIVES = /\b(?:you|your|yours|owner|owner's|user|user's|approv\w*|permission|consent|decision|choice|cho(?:ose|sen)|pick(?:ed)?|go-ahead|okay|ok|reply|answer|confirmation|confirmed|accepted|signature|signed|paid|payment|pass(?:word|code|key)|pin|code|credentials?|access|log-?ins?|log(?:ged)? in|sign(?:ed)?[ -]?in|scanned|pair(?:ed|ing)?|plugged|installed|tested|tried|restarted|reviewed|opened|connected|reconnected|switched|turned|enabled|allowed|granted|sent|filled|chosen|renewed|unlock(?:ed)?|touch id|face id|qr)\b/iu
+const OWNER_GIVES = /\b(?:you|your|yours|owner|owner's|user|user's|approv\w*|permission|consent|decision|choice|cho(?:ose|sen)|pick(?:ed)?|go-ahead|okay|ok|reply|answer|confirmation|confirmed|accepted|signature|signed|paid|payment|pass(?:word|code|key)|pin|code|credentials?|access|log-?ins?|log(?:ged)? in|sign(?:ed)?[ -]?in|scanned|pair(?:ed|ing)?|plugged|installed|tested|tried|restarted|reviewed|opened|connected|reconnected|switched|turned|enabled|allowed|granted|sent|filled|chosen|renewed|details?|address|number|name|photos?|unlock(?:ed)?|touch id|face id|qr)\b/iu
 // ... unless the sentence says whose it is ("Waiting for Glenn's answer", "Waiting on Miguel to approve").
 const SOMEONE_ELSES = /\b([Ww]ait(?:ing|s) (?:on|for)) (?!You|Your)\p{Lu}[\p{L}-]+(?:'s (?:approval|decision|choice|go-ahead|okay|ok|reply|answer|confirmation|signature)| to (?!be )\w+)/gu
 
@@ -48,7 +48,7 @@ const WANTS = new RegExp([
   '\\b(?:needed|required|must|should|has to|have to|needs (?:a|an|to)|missing|next step|last step|(?:step|thing) (?:left|remains|remaining))\\b',
   `\\b(?:is|are|was|remains|left|have|time|try|remember|want) to ${STEP}\\b`,
   `(?<!\\b(?:will|'ll|can't|not) )\\b${STEP} (?:your|it|them)\\b`,
-  '\\b(?:expired|declined|locked out|signed out|logged out|access denied)\\b',
+  '\\b(?:expired|failed|declined|locked out|signed out|logged out|access denied)\\b',
   '(?:^|\\W)(?:[a-z]|\\d)\\)? or (?:[a-z]|\\d)(?=$|\\W)',
 ].join('|'), 'iu')
 // Many of those words are nouns too: "Update goes out tonight" is news, "Update the app" is a step.
@@ -57,14 +57,17 @@ const LEAD = '(?:(?:please|just|only|simply|then|now|next|so|and|but|or|first|in
 const STEP_FIRST = new RegExp(`^${LEAD}${STEP}\\b${NEWS}`, 'iu')
 const CLAUSES = /(?:[.:](?=\s|$)|[;!?,()\n–—]| - )\s*|\s(?=(?:but|just|only|then|so|otherwise|and|instead|unless|until)\s)/u
 
+// "Nothing else needed, just a yes", "Nothing to do but the photo upload": what follows is the one thing he does owe.
+const ONE_THING_LEFT = /\u0000[\s,;:.–—-]*(?:but|just|only|save for|bar)\b/iu
+
 const asksForSomething = text => WANTS.test(text) || text.split(CLAUSES).some(clause => STEP_FIRST.test(clause.trim()))
 
 /** Does this ask tell the owner there is nothing for him to do (or that the work waits on something else)? */
 export function nothingToDo(ask) {
   const text = String(ask ?? '').replace(/[’‘]/gu, "'").replace(/\s+/gu, ' ').trim()
   if (!text || text.endsWith('…')) return false // a clipped ask may have lost the step it ends with
-  const rest = text.replace(NOTHING, ' ')
-  if (rest !== text) return !asksForSomething(rest.trim())
+  const rest = text.replace(NOTHING, ' \u0000 ')
+  if (rest !== text) return !ONE_THING_LEFT.test(rest) && !asksForSomething(rest.replaceAll('\u0000', '').trim())
   if (!WAITING.test(text) && !WAITING_NAME.test(text) && !LATER.test(text)) return false
   const others = text.replace(SOMEONE_ELSES, '$1 them')
   return !OWNER_GIVES.test(others) && !asksForSomething(others)

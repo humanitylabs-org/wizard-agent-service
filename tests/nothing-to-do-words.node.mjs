@@ -104,7 +104,14 @@ Nothing to do yet; only the signature is missing
 Waiting for the build. The phone needs a restart
 Waiting for the update to be installed on the phone
 Waiting for the build to be tested on a real phone
-Waiting for the server to be restarted`.split('\n')
+Waiting for the server to be restarted
+Nothing else needed, just a yes
+Nothing needed but a yes from you
+Nothing to do but the photo upload
+Nothing to do. Only the contract signature
+Card on file failed. No other action needed
+Waiting for the bank details
+Waiting for the server address`.split('\n')
 
 for (const ask of NOTHING) test(`an update: ${ask}`, () => assert.equal(nothingToDo(ask), true))
 for (const ask of STEPS) test(`still a step: ${ask}`, () => assert.equal(nothingToDo(ask), false))
