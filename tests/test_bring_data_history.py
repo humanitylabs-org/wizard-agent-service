@@ -837,6 +837,16 @@ class StoppedImportTests(unittest.TestCase):
         self.assertTrue(all(r['started_at'] for r in seen))
         self.assertEqual(self.entry(scan['import_id'])['state'], 'imported')
         self.assertNotIn('step', self.entry(scan['import_id']))
+        # A store copied whole, or filled without the fact plugin: the next part still shows what came in.
+        bd.history_facts = lambda args: {'facts_added': 2}
+        skills, later = bd.skill_documents, []
+        self.addCleanup(setattr, bd, 'skill_documents', skills)
+        bd.skill_documents = lambda args: later.append(self.entry(args['import_id'])) or {}
+        real_steps = bd._history_steps
+        self.addCleanup(setattr, bd, '_history_steps', real_steps)
+        bd._history_steps = lambda *a: sorted(real_steps(*a), key=lambda step: step[0] == 'skills')  # skills after facts
+        call('import', import_id=scan['import_id'], skills='all', facts=True)
+        self.assertEqual([(r['step'], r['facts_added']) for r in later], [('skills', 2)])
 
     def test_running_out_of_memory_in_python_is_marked_with_that_reason(self):
         big_history_zip(self.base, sessions=3, per=2, size=50)

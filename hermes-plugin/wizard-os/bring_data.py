@@ -2085,6 +2085,7 @@ def _merge_facts(target: Path, facts: list[dict], import_id: str = "") -> list[s
                 con.execute("INSERT INTO facts (content, category, tags, trust_score) VALUES (?, ?, ?, ?)",
                             (fact["content"], fact["category"], fact["tags"], fact["trust"]))
                 added.append(fact["content"])
+                now["facts"] = len(added)
             except sqlite3.IntegrityError:
                 continue
         con.commit()
@@ -2330,6 +2331,8 @@ def run_import(args: dict) -> dict:
                 now["step"] = name
                 try:
                     done[name] = step()
+                    if name == "facts":  # a store copied whole never counted one by one
+                        now["facts"] = done[name].get("facts_added") or 0
                     if isinstance(done[name], dict) and done[name].get("file_error"):
                         errors[name] = done[name]["file_error"]
                 except (ValueError, OSError, ImportError, zipfile.BadZipFile, json.JSONDecodeError,
