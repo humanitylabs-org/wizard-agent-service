@@ -61,6 +61,10 @@ memory stays flat whatever the history's size (a 1.1 GB state.db with 8,802 chat
 chats the engine checks the container's memory (cgroup v2/v1, else the machine); above 90% of the limit the scan or
 import stops with a plain message saying how many chats came in, and those stay (Undo finds them).
 
+A zipped `state.db` or `memory_store.db` is copied to a temp file before it is read, so it can be as large as the free
+disk allows (no fixed size); without room the scan says how much is needed. The Importer's guide makes that zip from a
+running Hermes with only the chats and messages read here (wizard-importer issue 36: 10.1 GB in, 2.5 GB slimmed).
+
 Not yet: ChatGPT/Claude conversations as Hermes sessions for `session_search`, Hermes holographic
 fact-store rows, and streaming very large ChatGPT/Claude exports (a conversations file is read whole).
 
