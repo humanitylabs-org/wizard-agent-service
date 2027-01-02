@@ -241,7 +241,7 @@ class OneWayToStart(Box):
         old.agents, old.cli, old.image, old.proxy_image = self.driver.agents, self.tipi, "hermes", ar.DEFAULT_PROXY_IMAGE
         old.home_mount, old.builder_dir, old.wam_path = "stock", self.root / "bundle", self.root
         old._claude_engine_source = lambda: {"type": "bind", "source": "/srv/claude-login"}
-        old._running_claude_mount = lambda agent: None
+        old._mounts = lambda agent, service: None
         self.old, self.runs = old, ar.runs_for(old, None, types.SimpleNamespace(data_folder=lambda: ""))
 
     def test_no_restart_of_the_helper_starts_it_the_old_way(self):

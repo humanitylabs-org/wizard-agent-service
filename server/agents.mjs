@@ -113,8 +113,8 @@ export function tinfoilRow(advertised = []) {
 export const LOCAL = { id: 'local', label: 'This box (local model)', confidential: true, models: [] }
 // Providers that the AI Accounts app signs in. Offered for standard agents only.
 const AI_ACCOUNTS = new Map([['anthropic', 'Claude (AI Accounts)'], ['openai-codex', 'ChatGPT (AI Accounts)']])
-// An agent container reaches Claude through the box's one Claude sign-in (the Claude app's shared login volume,
-// mounted at /claude by the agent runtime) and the Hermes image's Claude Code subscription provider; it never gets
+// An agent container reaches Claude through the box's one Claude sign-in (its own read-only copy of the Claude app's
+// current access token, kept at /run/claude-login by the agent runtime) and the Hermes image's Claude Code subscription provider; it never gets
 // an Anthropic API key. Model ids use that provider's catalogue spelling (claude-fable-5-1, not claude-fable-5.1).
 export const CLAUDE_AGENT_PROVIDER = 'claude-subscription-directsdk-experimental'
 export const claudeModelId = (id) => (/^claude-/u.test(id) ? id.replace(/\./gu, '-') : id)

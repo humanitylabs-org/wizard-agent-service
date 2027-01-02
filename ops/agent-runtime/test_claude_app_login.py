@@ -38,7 +38,7 @@ class ClaudeLoginTest(unittest.TestCase):
             elif 'label=com.docker.compose.service=claude-init' in args:
                 output = 'fixture-seeder' if self.seeder else ''
         if args[0] == 'inspect':
-            mount = {'Type': self.kind, 'Name': ar.CLAUDE_LOGIN_VOLUME,
+            mount = {'Type': self.kind, 'Name': 'wizard-ai-accounts-claude',
                      'Source': '/srv/app-data/core/wizard-claude/data/claude', 'Destination': '/claude'}
             self.assertIn('--format', args)
             self.assertNotIn('.Config.Env', args[args.index('--format') + 1])
@@ -116,7 +116,7 @@ class ClaudeLoginTest(unittest.TestCase):
         with mock.patch.object(ar, 'docker', side_effect=subprocess.TimeoutExpired('docker', 30)):
             self.assertIsNone(self.driver.claude_source(self.agent))
             self.assertEqual(self.driver.claude_status(self.agent)['status_detail'], 'claude_login_missing')
-        with mock.patch.object(self.driver, 'claude_source', return_value={'type':'volume','source':ar.CLAUDE_LOGIN_VOLUME}), \
+        with mock.patch.object(self.driver, 'claude_source', return_value={'type':'volume','source':'wizard-ai-accounts-claude'}), \
                 mock.patch.object(ar, 'docker', side_effect=subprocess.TimeoutExpired('docker',30)):
             self.assertEqual(self.driver.claude_status(self.agent)['status_detail'], 'claude_login_missing')
 

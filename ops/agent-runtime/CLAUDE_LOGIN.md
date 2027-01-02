@@ -46,23 +46,26 @@ DirectSDK plugin remains unchanged and launches the official Claude CLI. There
 is no token gateway. The app's official Claude Code login/test/auto-renew flow
 remains the only refresh-capable actor **for this restricted consumer path**.
 
-Important finding: this was not already true box-wide. Current nonrestricted
-`compose_doc()` grants the complete login at `/claude` **RW**. The DirectSDK plugin
-itself never reads/refreshes credentials, but forwards this directory to Claude
-Code, which can refresh and rewrite `.credentials.json`. Standard legacy consumers
-therefore remain refresh-capable; changing them or the app is outside this PR.
-The read-only/access-only projection deliberately does not copy that co-ownership.
+## Standard agents (issue 1092)
 
-Standard (nonrestricted) agents follow the same running engine (issue 969). The
-package recipe mounts the app's `wizard-ai-accounts-claude` volume at `/claude`;
-when the engine binds a folder instead (`wam alongside`: the host's `~/.claude`,
-or an app-owned share), the Runtipi driver's owner override binds that same
-folder at `/claude`, and removes it again when the engine is back on its volume.
-`RuntipiDriver.reconcile_claude_logins()` checks this when the helper starts and
-every five minutes and restarts a running agent once when its source changed, so
-agents never keep an orphaned copy of a single-use refresh token. Private or
-non-Claude agents never get the bind. An unreadable engine (app stopped) changes
-nothing.
+A standard agent gets the same copy, never the app's folder. `add_claude_login()` puts two things in its compose
+document: a read-only mount of its own tmpfs at `/run/claude-login` (with `CLAUDE_SUBSCRIPTION_DIRECTSDK_CONFIG_DIR`),
+and a second service, `<app id>-claude-login`, that fills it. That service is the one access-level agents have
+(`agent_access.claude_login()`): the agent's own image, no network, the app's folder read-only, the vendored
+`claude-init.py` to read and check. So the Claude app is the only thing on the box that renews the sign-in, and no
+agent can read another one's chats or change the sign-in of everyone.
+
+The Runtipi driver writes it in the owner override, not in the package recipe, because the folder moves: it is the
+app's `wizard-ai-accounts-claude` volume, or the host's `~/.claude` after `wam alongside` (issue 969). The override's
+`x-wizard-agent-claude-login` block names what is ours, so the App Manager doesn't retire it as a hand-written change
+(wizard-app-manager `wam/hand_overrides.py`).
+
+Agents installed before had the folder at `/claude`, read-write, in their installed recipe (or a bind of the host's
+folder in the override). A compose override can't take a mount away, so `_clean_recipes()` takes it out of the
+installed recipe too, also for an agent that no longer uses Claude. `RuntipiDriver.reconcile_claude_logins()` checks
+all of this when the helper starts and every five minutes, and restarts a running agent once when something changed.
+While the Claude engine can't be read (app stopped or missing) it changes nothing on a Claude agent; an agent that
+never had a copy starts without a sign-in and gets it on the next check.
 
 ## Missing/disconnected login and lifecycle
 

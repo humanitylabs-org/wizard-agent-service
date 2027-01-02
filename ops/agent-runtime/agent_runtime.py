@@ -29,6 +29,7 @@ Errors are short symbolic codes; secrets are never returned or logged.
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import fcntl
 from contextlib import contextmanager, nullcontext
@@ -58,7 +59,7 @@ import socket
 import socketserver
 from pathlib import Path
 import hermes_lock
-from agent_access import Access, LevelDriver, Repairs, keep_image, needs_level
+from agent_access import Access, LevelDriver, Repairs, claude_login, keep_image, needs_level
 from box_status import BoxError, BoxStatus
 from incognito_runtime import IncognitoManager
 from usb_phone import PhoneError, UsbPhone
@@ -370,12 +371,19 @@ def service_names(agent: dict) -> tuple[str, str]:
     return app_id, f"{app_id}-tinfoil"
 
 
-CLAUDE_LOGIN_VOLUME = "wizard-ai-accounts-claude"   # the Claude app's shared login (wizard-claude compose)
 def uses_claude_login(agent: dict) -> bool:
     return agent.get("privacy") == "standard" and (agent.get("model") or {}).get("provider") == "anthropic"
 
 
-CLAUDE_TARGET = "/claude"
+CLAUDE_TARGET = "/claude"                # the app's whole login folder; agents had it read-write before issue 1092
+CLAUDE_LOGIN = "/run/claude-login"       # the agent's own read-only copy of the current access token
+CLAUDE_ENV = "CLAUDE_SUBSCRIPTION_DIRECTSDK_CONFIG_DIR"
+CLAUDE_MARK = "x-wizard-agent-claude-login"   # names what this helper wrote in an override (wam/hand_overrides.py reads it)
+WAM_CLAUDE_MARK = "x-wizard-claude-login"     # wam's own note of a /claude bind (wam/claude_login.py)
+
+
+def claude_login_service(main: str) -> str:
+    return f"{main}-claude-login"
 
 
 def load_claude_source(runtime_dir: Path):
@@ -388,10 +396,11 @@ def load_claude_source(runtime_dir: Path):
     return module
 
 
-def engine_claude_source(module) -> dict | None:
+def engine_claude_source(module, any_folder: bool = False) -> dict | None:
     """The running Claude engine's exact /claude mount, resolved by the vendored claude_source.py (`module`): the
     app's own volume, or the folder it binds (alongside: the host's ~/.claude, wam claude_login.py). None when no
-    single engine runs or Docker can't say. Only mount metadata is read, never the app's env or a token."""
+    single engine runs or Docker can't say. Only mount metadata is read, never the app's env or a token. `any_folder`:
+    the owner's Claude folder may have a name of its own (CLAUDE_CONFIG_DIR), which the vendored resolver refuses."""
     try:
         ids = docker(["ps", "-q", "--filter", "label=com.docker.compose.service=" + module.ENGINE_SERVICE],
                      timeout=30).stdout.split()
@@ -402,8 +411,20 @@ def engine_claude_source(module) -> dict | None:
                '{{json (index .Config.Labels "com.docker.compose.service")}}}},'
                '"State":{"Running":{{json .State.Running}}},"Mounts":{{json .Mounts}}}')
         records = docker(["inspect", "--format", fmt, *ids], timeout=30).stdout.splitlines()
-        return module.resolve([json.loads(line) for line in records])
+        engines = [json.loads(line) for line in records]
+        found = module.resolve(engines)
+        if found or not any_folder or len(engines) != 1:
+            return found
+        binds = [m.get("Source") or "" for m in engines[0]["Mounts"] if m.get("Destination") == CLAUDE_TARGET and m.get("Type") == "bind"]
+        return {"type": "bind", "source": binds[0]} if len(binds) == 1 and len(Path(binds[0]).parts) > 1 and Path(binds[0]).is_absolute() else None
     except (RuntimeFailure, subprocess.TimeoutExpired, ValueError, TypeError):
+        return None
+
+
+def running_claude_source() -> dict | None:
+    try:
+        return engine_claude_source(load_claude_source(RESTRICTED_DIR), any_folder=True)
+    except (RuntimeFailure, OSError):
         return None
 
 
@@ -414,10 +435,64 @@ def volume_target(entry) -> str:
     return parts[1] if len(parts) >= 2 else ""
 
 
-def claude_mount_of(volumes) -> str:
-    """The override's own /claude entry for an agent ("" when it has none: the recipe's volume applies)."""
-    found = [v for v in (volumes if isinstance(volumes, list) else []) if volume_target(v) == CLAUDE_TARGET]
-    return str(found[-1]) if found else ""
+def is_claude_volume(key: str) -> bool:
+    return key in ("claude-login", "claude-app-login") or key.startswith("claude-login-")
+
+
+def add_claude_login(doc: dict, main: str, image: str, found: dict, uid: int, gid: int) -> None:
+    """Issue 1092: give `main` in this compose document its own copy of the Claude app's sign-in, kept by a second
+    service, as restricted and level agents have it. Never the app's folder: that holds the renewal token."""
+    login, service, volumes = claude_login(sys.modules[__name__], image, found, uid, gid)
+    mount, name = f"{login}:{CLAUDE_LOGIN}:ro", claude_login_service(main)
+    agent = doc["services"].setdefault(main, {})
+    agent.setdefault("volumes", []).append(mount)
+    agent.setdefault("environment", {})[CLAUDE_ENV] = CLAUDE_LOGIN
+    waits = agent.setdefault("depends_on", [])
+    if isinstance(waits, dict):
+        waits[name] = {"condition": "service_started"}
+    else:
+        waits.append(name)
+    # It has nothing to finish, so it never holds up a stop. The image declares /opt/data a volume: without a tmpfs there
+    # every stop and start of the app would leave another unused volume on the box.
+    doc["services"][name] = {**service, "stop_grace_period": "1s", "tmpfs": ["/opt/data"]}
+    doc.setdefault("volumes", {}).update(volumes)
+    doc[CLAUDE_MARK] = {"service": main, "environment": [CLAUDE_ENV], "volumes": [mount], "seeder": name,
+                        "logins": sorted(volumes)}
+
+
+def strip_claude_login(doc: dict, main: str) -> None:
+    """Take out what add_claude_login put in, and the app's folder at /claude from before it."""
+    services, name = doc.get("services") or {}, claude_login_service(main)
+    agent = services.get(main)
+    if isinstance(agent, dict):
+        if isinstance(agent.get("volumes"), list):
+            agent["volumes"] = [v for v in agent["volumes"] if volume_target(v) not in (CLAUDE_TARGET, CLAUDE_LOGIN)]
+        if isinstance(agent.get("environment"), dict):
+            agent["environment"].pop(CLAUDE_ENV, None)
+        waits = agent.get("depends_on")
+        if isinstance(waits, (list, dict)) and name in waits:
+            agent["depends_on"] = {k: v for k, v in waits.items() if k != name} if isinstance(waits, dict) else [w for w in waits if w != name]
+        for key in ("volumes", "environment", "depends_on"):
+            if agent.get(key) in ([], {}):
+                del agent[key]
+    services.pop(name, None)
+    if isinstance(doc.get("volumes"), dict):
+        doc["volumes"] = {k: v for k, v in doc["volumes"].items() if not is_claude_volume(k)}
+        if not doc["volumes"]:
+            del doc["volumes"]
+    doc.pop(CLAUDE_MARK, None)
+    doc.pop(WAM_CLAUDE_MARK, None)
+
+
+def claude_parts(doc: dict, main: str) -> dict:
+    """The Claude sign-in in a compose document, to compare. Without the image: that moves with the agent's own."""
+    services, name = doc.get("services") or {}, claude_login_service(main)
+    agent, top = services.get(main) or {}, doc.get("volumes") or {}
+    volumes, env = agent.get("volumes"), agent.get("environment")
+    return {"mounts": [v for v in (volumes if isinstance(volumes, list) else []) if volume_target(v) in (CLAUDE_TARGET, CLAUDE_LOGIN)],
+            "env": env.get(CLAUDE_ENV) if isinstance(env, dict) else None, "waits": name in (agent.get("depends_on") or []),
+            "service": {k: v for k, v in (services.get(name) or {}).items() if k != "image"},
+            "volumes": {k: v for k, v in top.items() if is_claude_volume(k)}}
 
 
 def tinfoil_proxy_service(proxy_image: str, host: str) -> dict:
@@ -465,9 +540,11 @@ def is_proxy_image(image) -> bool:
 
 
 def compose_doc(agent: dict, *, image: str, proxy_image: str, home_source: str, uid: int, gid: int, ports: bool,
-                builder: Path | None = None) -> str:
+                builder: Path | None = None, claude: dict | None = None) -> str:
     """Miguel's hermes-agent package shape (stock image, HERMES_HOME at /opt/data), API server instead of the
-    dashboard, plus the Tinfoil attestation proxy as a sidecar the agent reaches by service name."""
+    dashboard, plus the Tinfoil attestation proxy as a sidecar the agent reaches by service name. `claude` is the
+    Claude app's login folder (engine_claude_source), for a standard agent on Claude only; RuntipiDriver puts that in
+    the owner override instead, because the folder can move after the install."""
     main, proxy = service_names(agent)
     hermes = {
         "image": image,
@@ -479,13 +556,6 @@ def compose_doc(agent: dict, *, image: str, proxy_image: str, home_source: str, 
         "x-runtipi": {"is_main": True, "internal_port": 8642},
     }
     services = {main: hermes}
-    doc_volumes = {}
-    if uses_claude_login(agent):
-        # The box's one Claude sign-in (the Claude app's volume). Only a standard agent on Claude gets it: a private
-        # agent never sees a public provider's login.
-        hermes["volumes"].append("claude-login:/claude")   # the top-level key below, named after the real volume
-        hermes["environment"]["CLAUDE_SUBSCRIPTION_DIRECTSDK_CONFIG_DIR"] = "/claude"
-        doc_volumes["claude-login"] = {"name": CLAUDE_LOGIN_VOLUME, "external": True}
     if (agent.get("model") or {}).get("provider") == "tinfoil":
         hermes["depends_on"] = [proxy]
         services[proxy] = tinfoil_proxy_service(proxy_image, proxy)
@@ -495,8 +565,8 @@ def compose_doc(agent: dict, *, image: str, proxy_image: str, home_source: str, 
     if ports:
         hermes["ports"] = [f"127.0.0.1:{agent['runtime']['port']}:8642"]
     doc = {"services": services, "x-runtipi": {"schema_version": 2, "overrides": []}}
-    if doc_volumes:
-        doc["volumes"] = doc_volumes
+    if claude and uses_claude_login(agent):   # a private agent never sees a public provider's login
+        add_claude_login(doc, main, image, claude, uid, gid)
     return json.dumps(doc, indent=2) + "\n"   # JSON is valid YAML; no PyYAML dependency
 
 
@@ -569,7 +639,8 @@ class ComposeDriver:
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         path.write_text(compose_doc(agent, image=self.image, proxy_image=self.proxy_image, home_source=str(home),
                                     uid=st.st_uid, gid=st.st_gid, ports=True,
-                                    builder=builder_source(self.builder_dir) if getattr(self, "builder_dir", None) else None))
+                                    builder=builder_source(self.builder_dir) if getattr(self, "builder_dir", None) else None,
+                                    claude=running_claude_source() if uses_claude_login(agent) else None))
         return path
 
     def apply(self, agent: dict) -> dict:
@@ -956,7 +1027,7 @@ class RuntipiDriver:
         """`service` as the installed recipe (Runtipi's apps/<store>/<app>/docker-compose.yml) defines it, or None."""
         try:
             root = Path(self.cli.Config().runtipi_root)
-            text = (root / "apps" / STORE / agent["runtime"]["app_id"] / "docker-compose.yml").read_text()
+            text = self._recipe_text(root / "apps" / STORE / agent["runtime"]["app_id"] / "docker-compose.yml")
             loads, _ = _override_codec(text)
             services = (loads(text) or {}).get("services") or {}
             found = services.get(service) if isinstance(services, dict) else None
@@ -991,36 +1062,84 @@ class RuntipiDriver:
         return builder_source(given)
 
     def _claude_engine_source(self) -> dict | None:
-        try:
-            module = load_claude_source(RESTRICTED_DIR)
-        except (RuntimeFailure, OSError):
-            return None
-        return engine_claude_source(module)
+        return running_claude_source()
 
-    def claude_login_mount(self, agent: dict, source=False) -> str | None:
-        """Issue 969: the /claude this agent's owner override should carry. A standard Claude agent uses the box's one
-        Claude sign-in, which is whatever the running Claude engine mounts at /claude. On a fresh box that is the
-        app's volume, already in the package recipe (""): no override entry. After `wam alongside` the engine binds
-        the host's Claude folder; the agent binds the same folder, so it never keeps an orphaned copy nobody renews
-        (two copies of a single-use refresh token sign each other out). "" for every other agent too, so a bind left
-        from before never reaches a private or non-Claude agent. None: the engine can't be read (Claude app stopped
-        or missing), so the override is left as it is."""
+    def claude_source(self, agent: dict, source=False) -> dict | None:
+        """The login folder this agent's copy of the Claude sign-in comes from: whatever the running Claude engine
+        mounts at /claude (the app's volume, or the host's Claude folder after `wam alongside`, issue 969). {} for an
+        agent that must not have one. None: the engine can't be read (Claude app stopped or missing), so what the agent
+        has stays as it is."""
         if restricted(agent) or not uses_claude_login(agent):
-            return ""
-        if source is False:
-            source = self._claude_engine_source()
-        if not source:
-            return None
-        if source.get("type") == "bind":
-            return f"{source['source']}:{CLAUDE_TARGET}"
-        return ""
+            return {}
+        return (self._claude_engine_source() if source is False else source) or None
+
+    def _add_claude_login(self, doc: dict, agent: dict, found: dict) -> None:
+        main, _ = service_names(agent)
+        uid, gid = 1000, 1000   # the user _package gives the agent
+        if self.home_mount == "alongside":
+            st = self.agents.home(agent["id"]).stat()
+            uid, gid = st.st_uid, st.st_gid
+        # The image the agent itself runs, which is on this box already.
+        image = ((doc["services"].get(main) or {}).get("image") or (self._recipe_service(agent, main) or {}).get("image") or self.image)
+        add_claude_login(doc, main, image, found, uid, gid)
+
+    def _old_recipes(self, agent: dict) -> list[tuple[Path, str]]:
+        """Issue 1092: the recipes of this agent that still mount the Claude app's folder, each with its text without
+        it. An agent keeps the recipe it was installed with, and an override can't take a mount away."""
+        main, _ = service_names(agent)
+        app_id, found = agent["runtime"]["app_id"], []
+        try:
+            root = Path(self.cli.Config().runtipi_root)
+        except Exception:  # noqa: BLE001  (no wam config: no installed recipe either, as in _builder_source)
+            return found
+        for path in (root / "apps" / STORE / app_id / "docker-compose.yml", root / "repos" / STORE / "apps" / app_id / "docker-compose.yml"):
+            try:
+                text = self._recipe_text(path)
+            except FileNotFoundError:
+                continue
+            loads, dumps = _override_codec(text)
+            try:
+                doc = loads(text)
+                before = copy.deepcopy(doc)
+                strip_claude_login(doc, main)
+            except Exception:  # noqa: BLE001  (never restart an agent for a mount we can't take out)
+                raise RuntimeFailure("recipe_unreadable") from None
+            if doc != before:
+                found.append((path, dumps(doc)))
+        return found
+
+    def _clean_recipes(self, agent: dict) -> None:
+        for path, text in self._old_recipes(agent):
+            fresh = path.with_name(path.name + ".wizard-tmp")
+            try:
+                fresh.write_text(text)
+                fresh.chmod(path.stat().st_mode & 0o777)
+                fresh.replace(path)
+            except OSError:
+                self._in_runtipi('cat > "$1.wizard-tmp" && mv "$1.wizard-tmp" "$1"', path, text)
+
+    def _recipe_text(self, path: Path) -> str:
+        try:
+            return path.read_text()
+        except PermissionError:
+            return self._in_runtipi('cat "$1"', path)
+
+    def _in_runtipi(self, script: str, path: Path, text: str = "") -> str:
+        """`script` on one of Runtipi's own files ($1), as root in its container, like _stock_recipe."""
+        inside = Path("/data") / path.relative_to(Path(self.cli.Config().runtipi_root))
+        run = subprocess.run(docker_cmd(["exec", "-i", "runtipi", "sh", "-c", script, "_", str(inside)]),
+                             input=text, capture_output=True, text=True, timeout=60)
+        if run.returncode:
+            sys.stderr.write(f"[agent-runtime] could not reach {path}: {(run.stderr or '').strip()[:200]}\n")
+            raise RuntimeFailure("recipe_unreachable")
+        return run.stdout
 
     def _override(self, agent: dict, rt, claude_source=False) -> None:
         doc = {"services": {}}
         main, _ = service_names(agent)
-        claude = self.claude_login_mount(agent, claude_source)
-        if claude:
-            doc["services"][main] = {"volumes": [claude]}
+        claude = self.claude_source(agent, claude_source)
+        if claude is not None:
+            self._clean_recipes(agent)
         if self.home_mount == "alongside":
             home = self.agents.home(agent["id"])
             st = home.stat()
@@ -1044,7 +1163,7 @@ class RuntipiDriver:
                 and recipe_search.get("image") != self.proxy_image:
             # Issue 1019: an installed recipe keeps the tinfoil-proxy it was packaged with; move only its image.
             doc["services"][f"{main}-search"] = {"image": self.proxy_image}
-        if doc["services"] or claude == "":
+        if doc["services"] or claude is not None:
             # Merge into the app's override, never replace it: wam keeps its own blocks there (e.g. the app
             # network's `networks: !override`, YAML with compose tags), and the owner may have lines of his own.
             before = rt.req("GET", f"/user-config/{self.urn(agent)}") or {}
@@ -1057,14 +1176,12 @@ class RuntipiDriver:
                 services = merged.get("services")
                 if services is None:
                     services = merged["services"] = {}
-                stripped = False
-                if claude == "" and isinstance(services.get(main), dict) and isinstance(services[main].get("volumes"), list):
-                    # Issue 969: the engine is back on its own volume (or this agent must not see the login): drop
-                    # the bind this helper wrote, so the recipe's volume applies again.
-                    kept = [v for v in services[main]["volumes"] if volume_target(v) != CLAUDE_TARGET]
-                    stripped = len(kept) != len(services[main]["volumes"])
-                    services[main]["volumes"] = kept
-                if not doc["services"] and not stripped:
+                old = copy.deepcopy(merged)
+                if claude is not None:
+                    strip_claude_login(merged, main)
+                if claude:
+                    self._add_claude_login(merged, agent, claude)
+                if not doc["services"] and merged == old:
                     return
                 search_name = f"{main}-search"
                 if search_name in services and search_name in doc["services"] and services[search_name] != doc["services"][search_name]:
@@ -1370,34 +1487,37 @@ class RuntipiDriver:
         return thread
 
     def reconcile_claude_logins(self, runs: Runs | None = None) -> dict:
-        """Issue 969: every standard Claude agent uses the /claude the running Claude engine mounts. `wam alongside`
-        (or `--off`) moves the engine's sign-in after agents were installed, and nothing re-applies them, so they kept
-        an orphaned copy of the login that expired. Checked when the helper starts and every few minutes: an agent
-        whose override disagrees gets the right one, and a running agent is restarted once to pick it up.
+        """Every standard Claude agent has its own copy of the sign-in the running Claude engine uses, and no agent has
+        the app's folder (issue 1092). Checked when the helper starts and every few minutes: that carries over agents
+        installed before, and follows `wam alongside` (or `--off`) when it moves the engine's sign-in (issue 969). An
+        agent that disagrees is set right, and a running one restarted once to pick it up.
         Returns {agent id: outcome} for the agents it changed; 'retry' means Runtipi did not answer yet."""
         done: dict = {}
         runs = runs or Runs(self.agents, self)
         source = self._claude_engine_source()
-        if not source:
-            return done   # no single running engine: nothing to follow, change nothing
         for agent_id in runs.run_by(self):
             try:
                 with runs.held(agent_id, "start") as (agent, chosen):
                     if chosen is not self:   # moved to an access level meanwhile
                         continue
-                    want = self.claude_login_mount(agent, source)
+                    want = self.claude_source(agent, source)
+                    if want is None:
+                        continue   # no single running engine: nothing to follow, change nothing
                     rt = self.cli.Config().runtipi()
                     if not self._installed(rt, agent):
                         continue
                     text = (rt.req("GET", f"/user-config/{self.urn(agent)}") or {}).get("dockerCompose") or ""
                     loads, _ = _override_codec(text)
-                    services = ((loads(text) if text.strip() else {}) or {}).get("services") or {}
+                    have = (loads(text) if text.strip() else {}) or {}
                     main, _ = service_names(agent)
-                    if claude_mount_of((services.get(main) or {}).get("volumes")) == want:
-                        # The override is right, but a restart that failed after it was saved leaves the running
-                        # agent on the old login: compare what the running container really mounts.
-                        if self._running_claude_mount(agent) in (None, want):
-                            continue
+                    wanted: dict = {"services": {}}
+                    if want:
+                        self._add_claude_login(wanted, agent, want)
+                    # The files can be right while a restart that failed after they were saved leaves the running agent
+                    # on the old mounts: compare what the containers really mount too.
+                    if claude_parts(have, main) == claude_parts(wanted, main) and not self._old_recipes(agent) \
+                            and not self._runs_on_old_login(agent, want):
+                        continue
                     status = ((rt.app(self.urn(agent)) or {}).get("app") or {}).get("status")
                     self._override(agent, rt, source)
                     if status == "running":
@@ -1411,24 +1531,28 @@ class RuntipiDriver:
             sys.stderr.write(f"[agent-runtime] claude login follows the Claude app: {json.dumps(done, sort_keys=True)}\n")
         return done
 
-    def _running_claude_mount(self, agent: dict) -> str | None:
-        """What the agent's running container mounts at /claude, in claude_login_mount's form ("" for the app's
-        volume), or None when no container runs or Docker can't say."""
-        main, _ = service_names(agent)
+    def _mounts(self, agent: dict, service: str) -> dict | None:
+        """{target: volume name or host folder} of a running container of this agent's app, None when there isn't
+        exactly one or Docker can't say."""
         try:
             ids = docker(["ps", "-q", "--filter", f"label=com.docker.compose.project={self.project(agent['id'])}",
-                          "--filter", f"label=com.docker.compose.service={main}"], timeout=30).stdout.split()
+                          "--filter", f"label=com.docker.compose.service={service}"], timeout=30).stdout.split()
             if len(ids) != 1:
                 return None
             mounts = json.loads(docker(["inspect", "--format", "{{json .Mounts}}", ids[0]], timeout=30).stdout or "[]")
-        except (RuntimeFailure, subprocess.TimeoutExpired, ValueError, TypeError):
+            return {m["Destination"]: m.get("Name") if m.get("Type") == "volume" else m.get("Source") for m in mounts}
+        except (RuntimeFailure, subprocess.TimeoutExpired, ValueError, TypeError, KeyError):
             return None
-        found = [m for m in mounts if isinstance(m, dict) and m.get("Destination") == CLAUDE_TARGET]
-        if not found:
-            return None
-        if found[0].get("Type") == "bind":
-            return f"{found[0].get('Source')}:{CLAUDE_TARGET}"
-        return "" if found[0].get("Name") == CLAUDE_LOGIN_VOLUME else None
+
+    def _runs_on_old_login(self, agent: dict, want: dict) -> bool:
+        main, _ = service_names(agent)
+        mounts = self._mounts(agent, main)
+        if mounts is None:
+            return False
+        if CLAUDE_TARGET in mounts or (CLAUDE_LOGIN in mounts) != bool(want):
+            return True
+        source = (self._mounts(agent, claude_login_service(main)) or {}).get("/claude-app") if want else None
+        return source is not None and source != want["source"]
 
     def watch_claude_logins(self, runs: Runs, every_s: float = 300.0) -> threading.Thread:
         def run():

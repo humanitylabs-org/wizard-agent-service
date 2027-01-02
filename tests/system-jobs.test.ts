@@ -271,4 +271,24 @@ describe('owner-facing API and shared notification authority', () => {
     await notifier.send({ title: 'Test', message: 'Check maintenance', agent: 'main' })
     expect(called).toEqual([['bell__notify', { title: 'Test', message: 'Check maintenance' }, 'hermes']])
   })
+  it('sends a notice with its key and takes it back, also with a notifications app from before keys (notifications issue 73)', async () => {
+    const fail = (text: string) => ({ isError: true, content: [{ type: 'text', text }] })
+    const calls: any[] = []
+    let answer: (tool: string, args: any) => any = () => ({})
+    const bridge = { apps: () => [{ id: 'bell', prefix: 'bell', jobs: ['notifications'], status: 'running' }], callTool: async (tool: string, args: any) => { calls.push([tool, args]); return answer(tool, args) } }
+    const notifier = scheduleNotifier({ bridge, appsJsonPath: join(root, 'absent') })
+    await notifier.send({ message: 'Behind', resolveKey: 'k' })
+    expect(await notifier.resolve({ key: 'k', note: 'Over' })).toEqual({ app: 'bell', supported: true })
+    expect(calls.splice(0)).toEqual([['bell__notify', { message: 'Behind', resolve_key: 'k' }], ['bell__notifications_resolve', { key: 'k', note: 'Over' }]])
+    answer = (tool, args) => tool.endsWith('_resolve') ? fail('Bell could not run notifications_resolve: unknown tool notifications_resolve.')
+      : 'resolve_key' in args ? fail("TypeError: notify() got an unexpected keyword argument 'resolve_key'") : {}
+    await notifier.send({ message: 'Behind', resolveKey: 'k' })
+    expect(calls.splice(0).map(c => c[1])).toEqual([{ message: 'Behind', resolve_key: 'k' }, { message: 'Behind' }])
+    expect(await notifier.resolve({ key: 'k' })).toEqual({ app: 'bell', supported: false })
+    answer = () => fail('Bell could not run it: it is not reachable.')
+    await expect(notifier.resolve({ key: 'k' })).rejects.toThrow(/resolve failed/)
+    calls.splice(0)
+    await expect(notifier.send({ message: 'Behind', resolveKey: 'k' })).rejects.toThrow(/notify failed/)
+    expect(calls).toHaveLength(1)
+  })
 })
