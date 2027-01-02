@@ -145,6 +145,37 @@ def keep_image(agents, agent_id: str, image: str) -> None:
         path.write_text(image)
 
 
+def sidecar(image: str, user: str, command: list[str], **more) -> dict:
+    return {"image": image, "entrypoint": [PYTHON], "command": command, "user": user, "restart": "unless-stopped",
+            "read_only": True, "cap_drop": ["ALL"], "security_opt": ["no-new-privileges:true"], "pids_limit": 128,
+            "mem_limit": "256m", **more}
+
+
+def login_volume(uid: int, gid: int) -> dict:
+    return {"driver": "local", "driver_opts": {"type": "tmpfs", "device": "tmpfs",
+                                               "o": f"size=4m,uid={uid},gid={gid},mode=0700,nosuid,nodev,noexec"}}
+
+
+def seeder(image: str, mode: str, args: list[str], volume: str, uid: int, gid: int, source: dict) -> dict:
+    return sidecar(image, "0:0", inline((HERE / "agent_signin.py").read_text(), mode, *args), network_mode="none",
+                   cap_add=["CHOWN", "FOWNER", "DAC_OVERRIDE"],
+                   environment={"AGENT_UID": str(uid), "AGENT_GID": str(gid)}, volumes=[source, f"{volume}:/run/login"])
+
+
+def claude_login(rt, image: str, found: dict, uid: int, gid: int) -> tuple[str, dict, dict]:
+    """(volume, service, top-level volumes) that keep a copy of the Claude app's current access token in a tmpfs of the
+    agent's own. `found` is the running Claude engine's login folder (rt.engine_claude_source), read-only here."""
+    module = rt.load_claude_source(rt.RESTRICTED_DIR)
+    source, volumes = module.mount_spec(found), {}
+    if found["type"] == "volume":
+        source["source"] = "claude-app-login"
+        volumes["claude-app-login"] = {"external": True, "name": found["source"]}
+    login = f"claude-login-{uid}"
+    volumes[login] = login_volume(uid, gid)
+    vendored = (rt.RESTRICTED_DIR / "sidecars" / "claude-init.py").read_text()
+    return login, seeder(image, "claude-login", [vendored], login, uid, gid, source), volumes
+
+
 class LevelDriver:
     """One compose project per agent on its own network. The Agent Service talks to it over a Unix socket in the
     agent's folder, through the restricted runtime's reviewed edge (restricted-agent/sidecars/edge.py), so neither
@@ -180,9 +211,7 @@ class LevelDriver:
     # ------------------------------------------------ the compose file
 
     def _sidecar(self, user: str, command: list[str], **more) -> dict:
-        return {"image": self.image, "entrypoint": [PYTHON], "command": command, "user": user, "restart": "unless-stopped",
-                "read_only": True, "cap_drop": ["ALL"], "security_opt": ["no-new-privileges:true"], "pids_limit": 128,
-                "mem_limit": "256m", **more}
+        return sidecar(self.image, user, command, **more)
 
     def document(self, agent: dict) -> dict:
         """The level decides everything about the agent's own service except `/run/claude-login`, Claude's sign-in."""
@@ -234,43 +263,26 @@ class LevelDriver:
                              networks={"own": {"aliases": direct}, "uplink": {}}, sysctls={"net.ipv4.ip_unprivileged_port_start": "0"},
                              environment={"EGRESS_ALLOWLIST_HOSTS": " ".join(direct), "EGRESS_DENY": " ".join(own_addresses(self.rt.RuntimeFailure))})
 
-    @staticmethod
-    def _login_volume(uid: int, gid: int) -> dict:
-        return {"driver": "local", "driver_opts": {"type": "tmpfs", "device": "tmpfs",
-                                                   "o": f"size=4m,uid={uid},gid={gid},mode=0700,nosuid,nodev,noexec"}}
-
-    def _seeder(self, mode: str, args: list[str], volume: str, uid: int, gid: int, source: dict) -> dict:
-        return self._sidecar("0:0", inline((HERE / "agent_signin.py").read_text(), mode, *args), network_mode="none",
-                             cap_add=["CHOWN", "FOWNER", "DAC_OVERRIDE"],
-                             environment={"AGENT_UID": str(uid), "AGENT_GID": str(gid)}, volumes=[source, f"{volume}:/run/login"])
-
     def _claude(self, services: dict, service: dict, volumes: dict, uid: int, gid: int) -> None:
-        module = self.rt.load_claude_source(self.rt.RESTRICTED_DIR)
-        found = self.rt.engine_claude_source(module)
+        found = self.rt.engine_claude_source(self.rt.load_claude_source(self.rt.RESTRICTED_DIR))
         if not found:
             return   # the Claude app is stopped or missing; apply() says so
-        source = module.mount_spec(found)
-        if found["type"] == "volume":
-            source["source"] = "claude-app-login"
-            volumes["claude-app-login"] = {"external": True, "name": found["source"]}
-        login = f"claude-login-{uid}"
-        volumes[login] = self._login_volume(uid, gid)
-        vendored = (self.rt.RESTRICTED_DIR / "sidecars" / "claude-init.py").read_text()
-        services["claude-login"] = self._seeder("claude-login", [vendored], login, uid, gid, source)
-        service["volumes"].append(f"{login}:/run/claude-login:ro")
-        service["environment"]["CLAUDE_SUBSCRIPTION_DIRECTSDK_CONFIG_DIR"] = "/run/claude-login"
+        login, services["claude-login"], own = claude_login(self.rt, self.image, found, uid, gid)
+        volumes.update(own)
+        service["volumes"].append(f"{login}:{self.rt.CLAUDE_LOGIN}:ro")
+        service["environment"][self.rt.CLAUDE_ENV] = self.rt.CLAUDE_LOGIN
         service["depends_on"] = ["claude-login"]
 
     def _chatgpt(self, services: dict, volumes: dict) -> None:
         # On the agent's own network only (RELAY_NAME leads there), never at an address a user of this box can open.
         services["chatgpt"] = self._sidecar(f"{NOBODY}:{NOBODY}", inline((HERE / "agent_signin.py").read_text(), "chatgpt"),
                                             networks={"own": {"aliases": [RELAY_NAME]}, "uplink": {}}, volumes=["chatgpt-login:/run/login:ro"])
-        volumes["chatgpt-login"] = self._login_volume(NOBODY, NOBODY)
+        volumes["chatgpt-login"] = login_volume(NOBODY, NOBODY)
         home = self.main.data_folder()
         if not home:
             return   # no main Hermes to take the sign-in from: the relay answers that ChatGPT is signed out
         source = {"type": "bind", "source": home, "target": "/main-hermes", "read_only": True, "bind": {"create_host_path": False}}
-        services["chatgpt-login"] = self._seeder("chatgpt-login", [], "chatgpt-login", NOBODY, NOBODY, source)
+        services["chatgpt-login"] = seeder(self.image, "chatgpt-login", [], "chatgpt-login", NOBODY, NOBODY, source)
         services["chatgpt"]["depends_on"] = ["chatgpt-login"]
 
     def _builder(self):
