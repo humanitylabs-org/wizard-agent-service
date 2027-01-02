@@ -12,6 +12,7 @@
 
 import { privateRouter } from './agent-alerts.mjs'
 import { normalizeStatus, parseStatusObject, stripStatus } from './thread-status.mjs'
+import { nothingToDoStatus } from './nothing-to-do.mjs'
 import { routerFetch } from './tinfoil-route.mjs'
 
 export const READER_KINDS = new Set(['needs_you', 'result', 'fyi'])
@@ -33,7 +34,8 @@ you do nothing yourself. The agent's own status line is only a hint: when the re
 kind is one of:
 - needs_you: the task cannot move on until the owner does one specific thing: choose, decide, approve, reply, sign in,
   pay, or fix something only he can. A reply that asks him a question or offers him choices is needs_you. A task that
-  failed in a way only he can fix is needs_you.
+  failed in a way only he can fix is needs_you. Work that waits on a build, a release, another person or a later step,
+  or an ask that says there is nothing to do, is fyi.
 - result: the task finished (or failed for good) and the owner should see the outcome; nothing is waiting on him.
 - fyi: a progress note or a small update with nothing for him to do and nothing important finished.
 urgent is true ONLY when it cannot wait for his next sweep: money at risk, health, safety, or a named person waiting on
@@ -122,11 +124,12 @@ export function parseReaderReply(content) {
   let value
   try { value = JSON.parse(match[0]) } catch { return null }
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
-  const kind = String(value.kind ?? '').trim().toLowerCase()
+  let kind = String(value.kind ?? '').trim().toLowerCase()
   if (!READER_KINDS.has(kind) || typeof value.urgent !== 'boolean') return null
   const ask = clip(value.ask, READER_ASK_MAX)
   if (!ask) return null
   const options = kind === 'needs_you' ? cleanOptions(value.options) : {}
+  if (kind === 'needs_you' && nothingToDoStatus({ ask: value.ask, options })) kind = 'fyi' // issue 1106
   return { kind, urgent: value.urgent, failed: value.failed === true, ask, ...(Object.keys(options).length ? { options } : {}) }
 }
 

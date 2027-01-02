@@ -16,6 +16,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { atomicStoreWrite, validAgentId } from './thread-reference.mjs'
 import { normalizeStatus, parseStatusObject } from './thread-status.mjs'
 import { demoteStatus, neverNeedsYou } from './status-never.mjs'
+import { nothingToDoStatus } from './nothing-to-do.mjs'
 import { planSweep, composeCard, cardView, yesToAllTargets, DEFAULT_LINKS } from './agent-sweep.mjs'
 import { MAX_ATTENTION_VOTES, voteRow } from './attention-votes.mjs'
 
@@ -149,6 +150,10 @@ export class AgentInboxStore {
         if (Array.isArray(parsed.attention_votes)) this.data.attention_votes = parsed.attention_votes
         // Chats the owner put in Inbox from Sent (wizard-ux issue 3383), newest first.
         if (Array.isArray(parsed.placed)) this.data.placed = parsed.placed.filter(p => p && typeof p === 'object' && THREAD_ID.test(String(p.thread_id ?? '')))
+        // Issue 1106: waiting records whose ask says there is nothing to do, filed before the words were checked.
+        for (const r of Object.values(this.data.records)) {
+          if (r?.kind === 'needs_you' && r.failed !== true && ['new', 'surfaced', 'parked'].includes(r.state) && r.last_update === r.ask && nothingToDoStatus(r)) r.kind = 'fyi'
+        }
       }
     } catch { /* an unreadable store starts empty; the original bytes stay on disk until the next write */ }
   }

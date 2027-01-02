@@ -8,6 +8,7 @@ A helper, an unanswered helper result, a heavy job or a Supervisor builder is ba
 - Background without an ask stays Working. `done` never makes an open ask.
 - `check` cannot make a pending heavy job Ready. Keep the heavy completion guard for `check`, not `done`.
 - A future-tense ask (`will`, `once`, `when the helper`, `after the helper`, `soon`) is progress while background continues.
+- A `needs_you` ask or tracker item that says the owner has nothing to do, or that the work waits on a build, a release, another person or a later step, is `fyi` (`server/nothing-to-do.mjs`, issue 1106). Any step, reply word, choice or question in the text keeps it `needs_you`. The tracker ledger files such an item as done and seen.
 - Errors, explicit stop requests and native approvals retain their existing handling.
 - Do not manufacture a new active turn from old, user-only archive history. Runtime liveness remains authoritative when no background work is present.
 - Keep helper recovery admission separate from list attention: owner-held receipts may still represent background results, but showing a badge does not authorize a continuation.
