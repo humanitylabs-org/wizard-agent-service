@@ -59,7 +59,7 @@ import socket
 import socketserver
 from pathlib import Path
 import hermes_lock
-from agent_access import Access, LevelDriver, Repairs, claude_login, keep_image, needs_level
+from agent_access import AGENT_LOCKS, Access, LevelDriver, Repairs, claude_login, keep_image, needs_level
 from box_status import BoxError, BoxStatus
 from incognito_runtime import IncognitoManager
 from usb_phone import PhoneError, UsbPhone
@@ -553,6 +553,7 @@ def compose_doc(agent: dict, *, image: str, proxy_image: str, home_source: str, 
         "restart": "unless-stopped",   # a running agent comes back after a host reboot; `compose stop` keeps it stopped
         "volumes": [f"{home_source}:/opt/data"] + ([f"{builder}:{BUILDER_MOUNT}:ro"] if builder else []),
         "environment": {"HERMES_UID": str(uid), "HERMES_GID": str(gid)},
+        **AGENT_LOCKS,
         "x-runtipi": {"is_main": True, "internal_port": 8642},
     }
     services = {main: hermes}
@@ -994,6 +995,8 @@ class RuntipiDriver:
     """Local candidate through the real App Manager path (wizard-os-platform-contracts: host-dogfood-operations,
     'installing an unpublished local candidate'): same safety check, store layout, Runtipi install, apps.json."""
 
+    relocked: frozenset[str] = frozenset()   # agents this helper already restarted (_runs_unlocked)
+
     def __init__(self, agents: Agents, image: str, proxy_image: str, wam_path: Path, home_mount: str):
         self.agents, self.image, self.proxy_image = agents, image, proxy_image
         self.home_mount, self.wam_path = home_mount, wam_path
@@ -1083,9 +1086,10 @@ class RuntipiDriver:
         image = ((doc["services"].get(main) or {}).get("image") or (self._recipe_service(agent, main) or {}).get("image") or self.image)
         add_claude_login(doc, main, image, found, uid, gid)
 
-    def _old_recipes(self, agent: dict) -> list[tuple[Path, str]]:
-        """Issue 1092: the recipes of this agent that still mount the Claude app's folder, each with its text without
-        it. An agent keeps the recipe it was installed with, and an override can't take a mount away."""
+    def _old_recipes(self, agent: dict, login: bool = True) -> list[tuple[Path, str]]:
+        """The recipes of this agent that still mount the Claude app's folder (issue 1092; only looked at with `login`)
+        or lack the container's locks (issue 1093), each with its corrected text. An agent keeps the recipe it was
+        installed with. An override can't take a mount away, and the locks in both files would be refused as doubled."""
         main, _ = service_names(agent)
         app_id, found = agent["runtime"]["app_id"], []
         try:
@@ -1101,15 +1105,17 @@ class RuntipiDriver:
             try:
                 doc = loads(text)
                 before = copy.deepcopy(doc)
-                strip_claude_login(doc, main)
-            except Exception:  # noqa: BLE001  (never restart an agent for a mount we can't take out)
+                if login:
+                    strip_claude_login(doc, main)
+                doc["services"][main].update(copy.deepcopy(AGENT_LOCKS))
+            except Exception:  # noqa: BLE001  (never restart an agent for a recipe we can't correct)
                 raise RuntimeFailure("recipe_unreadable") from None
             if doc != before:
                 found.append((path, dumps(doc)))
         return found
 
-    def _clean_recipes(self, agent: dict) -> None:
-        for path, text in self._old_recipes(agent):
+    def _clean_recipes(self, agent: dict, login: bool = True) -> None:
+        for path, text in self._old_recipes(agent, login):
             fresh = path.with_name(path.name + ".wizard-tmp")
             try:
                 fresh.write_text(text)
@@ -1138,8 +1144,7 @@ class RuntipiDriver:
         doc = {"services": {}}
         main, _ = service_names(agent)
         claude = self.claude_source(agent, claude_source)
-        if claude is not None:
-            self._clean_recipes(agent)
+        self._clean_recipes(agent, login=claude is not None)
         if self.home_mount == "alongside":
             home = self.agents.home(agent["id"])
             st = home.stat()
@@ -1489,8 +1494,9 @@ class RuntipiDriver:
     def reconcile_claude_logins(self, runs: Runs | None = None) -> dict:
         """Every standard Claude agent has its own copy of the sign-in the running Claude engine uses, and no agent has
         the app's folder (issue 1092). Checked when the helper starts and every few minutes: that carries over agents
-        installed before, and follows `wam alongside` (or `--off`) when it moves the engine's sign-in (issue 969). An
-        agent that disagrees is set right, and a running one restarted once to pick it up.
+        installed before, and follows `wam alongside` (or `--off`) when it moves the engine's sign-in (issue 969). Every
+        agent, on Claude or not, also gets the container's locks here (issue 1093). An agent that disagrees is set right,
+        and a running one restarted once to pick it up.
         Returns {agent id: outcome} for the agents it changed; 'retry' means Runtipi did not answer yet."""
         done: dict = {}
         runs = runs or Runs(self.agents, self)
@@ -1501,8 +1507,6 @@ class RuntipiDriver:
                     if chosen is not self:   # moved to an access level meanwhile
                         continue
                     want = self.claude_source(agent, source)
-                    if want is None:
-                        continue   # no single running engine: nothing to follow, change nothing
                     rt = self.cli.Config().runtipi()
                     if not self._installed(rt, agent):
                         continue
@@ -1514,15 +1518,18 @@ class RuntipiDriver:
                     if want:
                         self._add_claude_login(wanted, agent, want)
                     # The files can be right while a restart that failed after they were saved leaves the running agent
-                    # on the old mounts: compare what the containers really mount too.
-                    if claude_parts(have, main) == claude_parts(wanted, main) and not self._old_recipes(agent) \
-                            and not self._runs_on_old_login(agent, want):
+                    # on the old mounts: compare what the containers really mount too. No single running engine (None):
+                    # no sign-in to follow, so that part stays as it is.
+                    signed_in = want is None or (claude_parts(have, main) == claude_parts(wanted, main)
+                                                 and not self._runs_on_old_login(agent, want))
+                    if signed_in and not self._old_recipes(agent, login=want is not None) and not self._runs_unlocked(agent):
                         continue
                     status = ((rt.app(self.urn(agent)) or {}).get("app") or {}).get("status")
                     self._override(agent, rt, source)
                     if status == "running":
                         self._stopped(agent)
                         self.start(agent)
+                        self.relocked |= {agent_id}
                     done[agent_id] = "restarted" if status == "running" else "changed"
             except Exception as error:  # noqa: BLE001  (Runtipi not up yet, or one odd agent: never stop the others)
                 sys.stderr.write(f"[agent-runtime] claude login for {agent_id}: {str(error)[:200]}\n")
@@ -1531,18 +1538,31 @@ class RuntipiDriver:
             sys.stderr.write(f"[agent-runtime] claude login follows the Claude app: {json.dumps(done, sort_keys=True)}\n")
         return done
 
-    def _mounts(self, agent: dict, service: str) -> dict | None:
-        """{target: volume name or host folder} of a running container of this agent's app, None when there isn't
-        exactly one or Docker can't say."""
+    def _inspect(self, agent: dict, service: str, field: str):
+        """`field` of a running container of this agent's app, None when there isn't exactly one or Docker can't say."""
         try:
             ids = docker(["ps", "-q", "--filter", f"label=com.docker.compose.project={self.project(agent['id'])}",
                           "--filter", f"label=com.docker.compose.service={service}"], timeout=30).stdout.split()
             if len(ids) != 1:
                 return None
-            mounts = json.loads(docker(["inspect", "--format", "{{json .Mounts}}", ids[0]], timeout=30).stdout or "[]")
-            return {m["Destination"]: m.get("Name") if m.get("Type") == "volume" else m.get("Source") for m in mounts}
-        except (RuntimeFailure, subprocess.TimeoutExpired, ValueError, TypeError, KeyError):
+            return json.loads(docker(["inspect", "--format", "{{json %s}}" % field, ids[0]], timeout=30).stdout)
+        except (RuntimeFailure, subprocess.TimeoutExpired, ValueError, TypeError):
             return None
+
+    def _mounts(self, agent: dict, service: str) -> dict | None:
+        """{target: volume name or host folder} of that container."""
+        mounts = self._inspect(agent, service, ".Mounts")
+        if not isinstance(mounts, list):
+            return None
+        return {m["Destination"]: m.get("Name") if m.get("Type") == "volume" else m.get("Source") for m in mounts if m.get("Destination")}
+
+    def _runs_unlocked(self, agent: dict) -> bool:
+        """The recipe has the locks and the running container does not: a restart failed after the recipe was saved. Asked
+        for once per agent while this helper runs, so a Runtipi that would drop them never means a restart every few minutes."""
+        if agent["id"] in self.relocked:
+            return False
+        running = self._inspect(agent, service_names(agent)[0], ".HostConfig")
+        return isinstance(running, dict) and "ALL" not in (running.get("CapDrop") or [])
 
     def _runs_on_old_login(self, agent: dict, want: dict) -> bool:
         main, _ = service_names(agent)

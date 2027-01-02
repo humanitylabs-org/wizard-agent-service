@@ -42,6 +42,21 @@ def agent_folder(root: Path, agent_id: str, network: dict | None, isolation: str
     return agent
 
 
+class AgentLocksTest(unittest.TestCase):
+    """Issue 1093: what a standard or level agent's container may do (CONTAINER_LOCKS.md)."""
+
+    def test_every_recipe_has_exactly_the_reviewed_locks(self):
+        locks = {"cap_drop": ["ALL"], "cap_add": ["CHOWN", "DAC_OVERRIDE", "FOWNER", "KILL", "SETGID", "SETUID"],
+                 "security_opt": ["no-new-privileges:true"], "pids_limit": 2048}
+        for privacy, provider in (("standard", "anthropic"), ("standard", "openai-codex"), ("standard", "tinfoil"), ("private", "tinfoil")):
+            agent = {"id": "a", "label": "A", "privacy": privacy, "model": {"provider": provider}, "runtime": {"app_id": "agent-a", "port": 1}}
+            for ports in (False, True):
+                doc = json.loads(ar.compose_doc(agent, image="i", proxy_image="p", home_source="/h", uid=1, gid=1, ports=ports))
+                service = doc["services"]["agent-a"]
+                self.assertEqual({key: service.get(key) for key in locks}, locks)
+                self.assertFalse({"privileged", "devices", "network_mode", "pid", "ipc", "userns_mode"} & set(service))
+
+
 class ClaudeLoginMountTest(unittest.TestCase):
     """Issue 1092: an agent never gets the Claude app's own folder (the renewal token, everybody's transcripts)."""
 
@@ -1304,7 +1319,7 @@ class ClaudeLoginFollowsEngineTest(unittest.TestCase):
         driver.builder_dir = Path(d) / "no-bundle"
         driver.engine = source
         driver._claude_engine_source = lambda: driver.engine
-        driver._mounts = lambda agent, service: None
+        driver._inspect = lambda agent, service, field: None
         driver.cli = mock.Mock(); driver.cli.Config.return_value.runtipi_root = Path(d) / "runtipi"
         return driver
 
@@ -1413,8 +1428,11 @@ class ClaudeLoginFollowsEngineTest(unittest.TestCase):
                 "x-wizard-claude-login": {"folder": "/srv/owner/.claude", "services": ["agent-phil"]}})}}
             rt = self.runtipi(states, {"agent-idle": "stopped"})
             order = self.reconciling(driver, rt)
-            self.assertEqual(driver.reconcile_claude_logins(), {})   # no engine: change nothing
-            self.assertIn("/claude", recipes[0].read_text())
+            # No engine: the sign-in stays as it is, only the container's locks are added (issue 1093).
+            self.assertEqual(driver.reconcile_claude_logins(), {"phil": "restarted", "idle": "changed"})
+            self.assertIn("claude-login:/claude", json.loads(recipes[0].read_text())["services"]["agent-phil"]["volumes"])
+            self.assertEqual(driver.reconcile_claude_logins(), {})
+            order.clear()
             driver.engine = self.HOST
             self.assertEqual(driver.reconcile_claude_logins(), {"phil": "restarted", "idle": "changed"})
             self.assertEqual(order, [("stop", "phil"), ("start", "phil")])
@@ -1426,7 +1444,7 @@ class ClaudeLoginFollowsEngineTest(unittest.TestCase):
             for path in (*recipes, stored):
                 app = path.parent.name
                 self.assertEqual(json.loads(path.read_text()), {"services": {app: {
-                    "image": "installed-image", "volumes": ["/h:/opt/data"], "environment": {"HERMES_UID": "1000"}}},
+                    "image": "installed-image", "volumes": ["/h:/opt/data"], "environment": {"HERMES_UID": "1000"}, **ar.AGENT_LOCKS}},
                     "x-runtipi": {"schema_version": 2}})
             order.clear()
             self.assertEqual(driver.reconcile_claude_logins(), {})   # once only
@@ -1491,7 +1509,7 @@ class ClaudeLoginFollowsEngineTest(unittest.TestCase):
                   {"Type": "bind", "Source": "/srv/owner/.claude", "Destination": "/claude-app"}]
         with tempfile.TemporaryDirectory() as d:
             driver, agent = self.driver(d, None), self.agent(d)
-            del driver._mounts
+            del driver._inspect
             for ids, expected in (("one\n", {"/a": "v", "/claude-app": "/srv/owner/.claude"}), ("", None), ("one\ntwo\n", None)):
                 answers = {"ps": ids, "inspect": json.dumps(mounts)}
                 with mock.patch.object(ar, "docker", lambda args, **kw: subprocess.CompletedProcess(args, 0, answers[args[0]], "")):
@@ -1518,6 +1536,36 @@ class ClaudeLoginFollowsEngineTest(unittest.TestCase):
                 mounts.update({"agent-phil": main, "agent-phil-claude-login": seeder})
                 self.assertEqual(driver.reconcile_claude_logins(), outcome)
             self.assertEqual(order, [("stop", "phil"), ("start", "phil")] * 3)
+
+    def test_an_installed_agent_gets_the_containers_locks_once(self):
+        """Issue 1093: also an agent that has nothing to do with Claude, and also one whose restart had failed."""
+        with tempfile.TemporaryDirectory() as d:
+            driver = self.driver(d, None)
+            recipes = []
+            for agent_id, provider in (("gpt", "openai-codex"), ("idle", "openai-codex")):
+                agent = self.agent(d, agent_id, provider=provider)
+                path = Path(d) / "runtipi" / "apps/wizardapps" / f"agent-{agent_id}" / "docker-compose.yml"
+                path.parent.mkdir(parents=True)
+                doc = json.loads(ar.compose_doc(agent, image="i", proxy_image="p", home_source="/h", uid=1, gid=1, ports=False))
+                for key in ar.AGENT_LOCKS:
+                    del doc["services"][f"agent-{agent_id}"][key]
+                path.write_text(json.dumps(doc)); recipes.append(path)
+            order = self.reconciling(driver, self.runtipi({}, {"agent-idle": "stopped"}))
+            works = driver._stopped
+            driver._stopped = mock.Mock(side_effect=ar.RuntimeFailure("stop_unknown"))
+            self.assertEqual(driver.reconcile_claude_logins(), {"gpt": "retry", "idle": "changed"})
+            for path in recipes:
+                service = json.loads(path.read_text())["services"][path.parent.name]
+                self.assertEqual({key: service.get(key) for key in ar.AGENT_LOCKS}, ar.AGENT_LOCKS)
+            driver._stopped = works
+            host = {"CapDrop": None}
+            driver._inspect = lambda agent, service, field: host if field == ".HostConfig" and service == "agent-gpt" else None
+            self.assertEqual(driver.reconcile_claude_logins(), {"gpt": "restarted"})
+            self.assertEqual(driver.reconcile_claude_logins(), {})   # never every few minutes, whatever Runtipi made of it
+            self.assertEqual(order, [("stop", "gpt"), ("start", "gpt")])
+            driver.relocked = frozenset()
+            host["CapDrop"] = ["ALL"]
+            self.assertEqual(driver.reconcile_claude_logins(), {})
 
     def test_every_kind_uses_the_engines_login(self):
         """Parity (claude-login-follows-app): container and restricted agents copy the same engine mount; main and host
