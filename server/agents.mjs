@@ -1324,7 +1324,10 @@ export function createAgentRegistry(options = {}) {
     if (!runtime) return { ok: false, error: 'runtime_unavailable' }
     // Issue 979: an agent the owner stopped is never started again by a retry.
     if (serviceState(id).desired === 'stopped') return { ok: false, error: 'agent_stopped' }
-    return applyNew(id)
+    const outcome = await applyNew(id)
+    // Its container was just made anew and Hermes needs a moment: starting, not failed (issue 1089).
+    if (outcome.ok) writeServiceState(id, { started_at: now() })
+    return outcome
   }
   /** False when the owner stopped this agent (a retried build must leave it stopped). */
   const wantsRunning = (id) => serviceState(id).desired !== 'stopped'

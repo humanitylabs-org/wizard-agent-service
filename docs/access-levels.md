@@ -53,7 +53,7 @@ start. No repair command takes an agent's app id.
 An agent keeps the Hermes image it ran on, also as an app before (`agents/<id>/runtime/image`), until a reviewed promotion.
 The helper compares each running agent with the compose file it would get now, when it starts and every five minutes, and
 applies it once when a sign-in moved, a sidecar or proxy is newer, or the system skills came (`outdated`). On the Service's
-side an apply that failed leaves `.harness-apply-pending`: a timer, the same pick and the next start try it again.
+side an apply that failed leaves `.harness-apply-pending`: a timer, the same pick and the next start try it again. The same pick also starts an agent that stopped answering.
 
 Without that file a level agent runs as the image's own user, 10000. `kept_by` in the state says what is true now, read from
 the running container: `account`, `container` (no Linux account of its own) or `shared` (the main agent, as the box owner).
