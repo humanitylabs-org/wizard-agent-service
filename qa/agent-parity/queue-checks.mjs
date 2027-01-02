@@ -133,6 +133,14 @@ async function foldWaitingOwnerTurns(s) {
     // A steer into the running turn still goes to that turn, as today.
     const steer = await s.request(`/v1/runs/${first.run_id}/steer`, post({ input: 'Synthetic steer while working' }))
     assert.ok([200, 202].includes(steer.status), `${s.kind}: steer into the running turn`)
+    // wizard-ux#3461: once Hermes has stored the steer (in its wrapper), the thread shows those words once, not also as the Service's copy.
+    const steerRows = async () => (await (await s.request(`/api/sessions/${sid}/messages?view=wizard`)).json()).data.filter(m => m.role === 'user' && String(m.content).includes('Synthetic steer while working'))
+    const waiting = await steerRows()
+    assert.ok(waiting.length <= 1 && waiting.every(m => m.wizard_queue?.status === 'steered'), `${s.kind}: a steer not yet read shows at most once`)
+    if (s.kind === 'main') assert.equal(waiting.length, 1, 'main: another device sees the steer before the agent reads it')
+    s.sessions.get(sid).messages.push({ role: 'user', display_kind: 'steer', timestamp: Date.now() / 1000, content: '[OUT-OF-BAND USER MESSAGE — a direct message from the user]\nSynthetic steer while working\n[/OUT-OF-BAND USER MESSAGE]' })
+    const read = await steerRows()
+    assert.ok(read.length === 1 && read[0].display_kind === 'steer' && !read[0].wizard_queue, `${s.kind}: a steer Hermes has taken in shows once, as Hermes' own row`)
     const words = ['Tapped Turn it on · Synthetic switch\n[WIZARD_TAPS_V1]{"taps":[{"group":"Synthetic switch","button":"on","label":"Turn it on"}]}',
       'Tapped Drop it · Synthetic sound\n[WIZARD_TAPS_V1]{"taps":[{"group":"Synthetic sound","button":"drop","label":"Drop it"}]}',
       'Synthetic typed afterthought']

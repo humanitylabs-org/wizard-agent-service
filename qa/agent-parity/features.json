@@ -1714,7 +1714,7 @@
       "id": "steer",
       "description": "Send steering text into an admitted run",
       "layer": "server",
-      "how_to_test": "Send steering text into an admitted run; assert it reaches the same run and agent. In history the accepted words show once: the Service's `steered` copy until Hermes stores the steer, then only Hermes' own row (wizard-ux#3461).",
+      "how_to_test": "Send steering text into an admitted run; assert it reaches the same run and agent.",
       "source_refs": [
         "server/agents-http.mjs"
       ],
@@ -2056,7 +2056,7 @@
       "id": "fold-waiting-owner-turns",
       "description": "Owner messages that wait behind a running turn in one thread reach the agent as ONE follow-up turn (issue 804, on for everyone): in order, each with its own words and [WIZARD_TAPS_V1] line; every folded message's run id reads and streams that one turn, and the thread history still shows each message as its own bubble. A single waiting message, service sends and a steer into the running turn are unchanged.",
       "layer": "server",
-      "how_to_test": "Start a turn in a thread, steer it, then send two tap answers and one typed message; finish the turn and verify exactly one more upstream /v1/runs carrying all three in order with two taps lines, every folded run id reading running then completed under its own id, no further turn, view=wizard history listing the three owner messages once each in order, and a later single waiting message sent with its words unchanged. The three waiting messages are admitted under one frozen clock (issue 1012) and must still arrive in the order sent.",
+      "how_to_test": "Start a turn in a thread, steer it (its words show once in history when Hermes has stored the steer in its out-of-band wrapper, wizard-ux#3461), then send two tap answers and one typed message; finish the turn and verify exactly one more upstream /v1/runs carrying all three in order with two taps lines, every folded run id reading running then completed under its own id, no further turn, view=wizard history listing the three owner messages once each in order, and a later single waiting message sent with its words unchanged. The three waiting messages are admitted under one frozen clock (issue 1012) and must still arrive in the order sent.",
       "source_refs": [
         "server/run-queue.mjs",
         "server/routed-run-queue.mjs",

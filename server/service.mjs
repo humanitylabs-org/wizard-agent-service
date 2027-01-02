@@ -1314,9 +1314,8 @@ const sameInFlightText = (left, right) => Boolean(left) && Boolean(right)
 // newline (wizard-ux issue 3461: the wrapped row never matched, so the thread showed the steer twice until the run ended).
 const STEER_ROW = /^\s*\[OUT-OF-BAND USER MESSAGE[^\]\n]*\]\s*([\s\S]*?)\s*\[\/OUT-OF-BAND USER MESSAGE\]\s*$/
 const steerRowText = (text) => STEER_ROW.exec(text)?.[1] ?? ''
-// Whole lines only, except a long steer: like sameTurnText it is known by its opening words.
-const steerTakenIn = (input, taken) => Boolean(input) && Boolean(taken)
-  && (input.length >= 60 ? `\n${taken}`.includes(`\n${input.slice(0, 60)}`) : `\n${taken}\n`.includes(`\n${input}\n`))
+// Whole lines only, so "yes" is never found inside "yes please"; the queue keeps the exact words it passed on.
+const steerTakenIn = (input, taken) => Boolean(input) && `\n${taken}\n`.includes(`\n${input}\n`)
 // 9 Nov 2026: a reply Hermes refused or never started (gateway restart, a thread another app owns, three resends that
 // never started) also has no row, so James's message vanished once the phone's own copy expired, leaving only
 // "Reply not sent". The newest row of each resend chain that failed stays in the thread too, marked `failed`.
