@@ -6,7 +6,8 @@ stricter ones of their own (`restricted-agent/README.md`, `hermes_import.py`).
 
 Agents installed before get them too. `RuntipiDriver.reconcile_claude_logins()` (at the helper's start, then every five
 minutes) puts them in the installed recipe and restarts a running agent once; a stopped one has them at its next start.
-An agent of the compose driver gets them at its next apply or start, a running level agent from `Runs.refresh_levels()`.
+A running level agent gets them from `Runs.refresh_levels()` in the same check. With `--driver compose` nothing checks:
+there an agent gets them at its next apply or start.
 
 | Lock | Why |
 |---|---|

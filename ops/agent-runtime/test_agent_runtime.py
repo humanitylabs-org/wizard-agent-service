@@ -1319,7 +1319,7 @@ class ClaudeLoginFollowsEngineTest(unittest.TestCase):
         driver.builder_dir = Path(d) / "no-bundle"
         driver.engine = source
         driver._claude_engine_source = lambda: driver.engine
-        driver._inspect = lambda agent, service, field: None
+        driver._mounts = lambda agent, service: None
         driver.cli = mock.Mock(); driver.cli.Config.return_value.runtipi_root = Path(d) / "runtipi"
         return driver
 
@@ -1355,7 +1355,7 @@ class ClaudeLoginFollowsEngineTest(unittest.TestCase):
         driver.cli.Config.return_value.runtipi.return_value = rt
         driver._installed = lambda rt_, a: True
         driver._stopped = lambda a: order.append(("stop", a["id"]))
-        driver.start = lambda a: (order.append(("start", a["id"])), {"ok": True})[1]
+        driver.start = lambda a: (order.append(("start", a["id"])), driver._restart_note(a).unlink(), {"ok": True})[2]
         return order
 
     def override(self, states, app):
@@ -1509,7 +1509,7 @@ class ClaudeLoginFollowsEngineTest(unittest.TestCase):
                   {"Type": "bind", "Source": "/srv/owner/.claude", "Destination": "/claude-app"}]
         with tempfile.TemporaryDirectory() as d:
             driver, agent = self.driver(d, None), self.agent(d)
-            del driver._inspect
+            del driver._mounts
             for ids, expected in (("one\n", {"/a": "v", "/claude-app": "/srv/owner/.claude"}), ("", None), ("one\ntwo\n", None)):
                 answers = {"ps": ids, "inspect": json.dumps(mounts)}
                 with mock.patch.object(ar, "docker", lambda args, **kw: subprocess.CompletedProcess(args, 0, answers[args[0]], "")):
@@ -1538,7 +1538,7 @@ class ClaudeLoginFollowsEngineTest(unittest.TestCase):
             self.assertEqual(order, [("stop", "phil"), ("start", "phil")] * 3)
 
     def test_an_installed_agent_gets_the_containers_locks_once(self):
-        """Issue 1093: also an agent that has nothing to do with Claude, and also one whose restart had failed."""
+        """Issue 1093: also an agent that has nothing to do with Claude."""
         with tempfile.TemporaryDirectory() as d:
             driver = self.driver(d, None)
             recipes = []
@@ -1551,21 +1551,44 @@ class ClaudeLoginFollowsEngineTest(unittest.TestCase):
                     del doc["services"][f"agent-{agent_id}"][key]
                 path.write_text(json.dumps(doc)); recipes.append(path)
             order = self.reconciling(driver, self.runtipi({}, {"agent-idle": "stopped"}))
-            works = driver._stopped
-            driver._stopped = mock.Mock(side_effect=ar.RuntimeFailure("stop_unknown"))
-            self.assertEqual(driver.reconcile_claude_logins(), {"gpt": "retry", "idle": "changed"})
+            self.assertEqual(driver.reconcile_claude_logins(), {"gpt": "restarted", "idle": "changed"})
             for path in recipes:
                 service = json.loads(path.read_text())["services"][path.parent.name]
                 self.assertEqual({key: service.get(key) for key in ar.AGENT_LOCKS}, ar.AGENT_LOCKS)
-            driver._stopped = works
-            host = {"CapDrop": None}
-            driver._inspect = lambda agent, service, field: host if field == ".HostConfig" and service == "agent-gpt" else None
-            self.assertEqual(driver.reconcile_claude_logins(), {"gpt": "restarted"})
-            self.assertEqual(driver.reconcile_claude_logins(), {})   # never every few minutes, whatever Runtipi made of it
-            self.assertEqual(order, [("stop", "gpt"), ("start", "gpt")])
-            driver.relocked = frozenset()
-            host["CapDrop"] = ["ALL"]
             self.assertEqual(driver.reconcile_claude_logins(), {})
+            self.assertEqual(order, [("stop", "gpt"), ("start", "gpt")])
+
+    def test_a_restart_that_was_cut_off_is_finished_unless_the_owner_stopped_the_agent(self):
+        """Issue 1093: the files are right after the first try, so only the note can say the agent should run."""
+        with tempfile.TemporaryDirectory() as d:
+            driver, agent = self.driver(d, None), self.agent(d, "gpt", provider="openai-codex")
+            recipe, status, fails = self.old_recipe(d, "agent-gpt"), {"agent-gpt": "running"}, {"stop": 0, "start": 0}
+            rt = self.runtipi({}, status)
+            answer = rt.req.side_effect
+            def req(method, path, payload=None, timeout=0):
+                action = path.rsplit("/", 1)[-1]
+                if action in fails:
+                    if fails[action]:
+                        fails[action] -= 1
+                        raise OSError("Runtipi does not answer")
+                    status["agent-gpt"] = {"stop": "stopped", "start": "running"}[action]
+                return answer(method, path, payload)
+            rt.req.side_effect, rt.wait_status.side_effect = req, lambda urn, want, timeout=0: status["agent-gpt"]
+            driver.cli.Config.return_value.runtipi.return_value = rt
+            driver._installed = lambda rt_, a: True
+            driver.agents.add_provider_keys = mock.Mock()
+            for failing in ("stop", "start"):
+                status["agent-gpt"], fails[failing] = "running", 1
+                self.old_recipe(d, "agent-gpt")
+                self.assertEqual(driver.reconcile_claude_logins(), {"gpt": "retry"})
+                self.assertEqual(json.loads(recipe.read_text())["services"]["agent-gpt"]["cap_drop"], ["ALL"])
+                self.assertEqual(driver.reconcile_claude_logins(), {"gpt": "restarted"}, failing)
+                self.assertEqual((status["agent-gpt"], driver.reconcile_claude_logins()), ("running", {}))
+            fails["start"] = 1
+            self.old_recipe(d, "agent-gpt")
+            self.assertEqual(driver.reconcile_claude_logins(), {"gpt": "retry"})
+            driver.stop(agent)
+            self.assertEqual((driver.reconcile_claude_logins(), status["agent-gpt"]), ({}, "stopped"))
 
     def test_every_kind_uses_the_engines_login(self):
         """Parity (claude-login-follows-app): container and restricted agents copy the same engine mount; main and host

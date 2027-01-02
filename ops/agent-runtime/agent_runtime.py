@@ -995,8 +995,6 @@ class RuntipiDriver:
     """Local candidate through the real App Manager path (wizard-os-platform-contracts: host-dogfood-operations,
     'installing an unpublished local candidate'): same safety check, store layout, Runtipi install, apps.json."""
 
-    relocked: frozenset[str] = frozenset()   # agents this helper already restarted (_runs_unlocked)
-
     def __init__(self, agents: Agents, image: str, proxy_image: str, wam_path: Path, home_mount: str):
         self.agents, self.image, self.proxy_image = agents, image, proxy_image
         self.home_mount, self.wam_path = home_mount, wam_path
@@ -1404,6 +1402,25 @@ class RuntipiDriver:
         if stopped.get("status") != "stopped":
             raise RuntimeFailure(f"stop_{stopped.get('status') or 'unknown'}"[:60])
 
+    def _restart_note(self, agent: dict) -> Path:
+        return self.agents.root / agent["id"] / "runtime" / "restarting"
+
+    def _note_restart(self, agent: dict) -> None:
+        note = self._restart_note(agent)
+        note.parent.mkdir(mode=0o700, exist_ok=True)
+        note.touch()
+
+    def _restart(self, agent: dict) -> None:
+        """Our own restart of a running agent. Until it is up again a note in its folder says so, and
+        reconcile_claude_logins tries again: a start that failed, or this helper ending in between, would leave it
+        stopped for good (issue 1093). A start that works or a stop the owner asked for ends that."""
+        self._note_restart(agent)
+        try:
+            self._stopped(agent)
+        finally:
+            self._note_restart(agent)   # stop() took it away
+        self.start(agent)
+
     def start(self, agent: dict) -> dict:
         refuse_level(agent)
         self.agents.add_provider_keys(agent)
@@ -1412,12 +1429,14 @@ class RuntipiDriver:
         status = rt.wait_status(self.urn(agent), {"running"}, timeout=600)
         if status != "running":
             raise RuntimeFailure(f"start_{status}"[:60])
+        self._restart_note(agent).unlink(missing_ok=True)
         return {"ok": True, "status": status}
 
     def stop(self, agent: dict) -> dict:
         rt = self.cli.Config().runtipi()
         rt.req("POST", f"/app-lifecycle/{self.urn(agent)}/stop", {}, timeout=300)
         status = rt.wait_status(self.urn(agent), {"stopped"}, timeout=300)
+        self._restart_note(agent).unlink(missing_ok=True)
         return {"ok": status == "stopped", "status": status}
 
     def remove(self, agent: dict) -> bool:
@@ -1469,8 +1488,7 @@ class RuntipiDriver:
                     status = ((rt.app(self.urn(agent)) or {}).get("app") or {}).get("status")
                     self._override(agent, rt)
                     if status == "running":
-                        self._stopped(agent)
-                        self.start(agent)
+                        self._restart(agent)
                     done[agent_id] = "restarted" if status == "running" else "added"
             except RuntimeFailure as failure:
                 done[agent_id] = f"failed:{failure.code}"
@@ -1520,49 +1538,38 @@ class RuntipiDriver:
                     # The files can be right while a restart that failed after they were saved leaves the running agent
                     # on the old mounts: compare what the containers really mount too. No single running engine (None):
                     # no sign-in to follow, so that part stays as it is.
+                    interrupted = self._restart_note(agent).exists()
                     signed_in = want is None or (claude_parts(have, main) == claude_parts(wanted, main)
                                                  and not self._runs_on_old_login(agent, want))
-                    if signed_in and not self._old_recipes(agent, login=want is not None) and not self._runs_unlocked(agent):
+                    if signed_in and not self._old_recipes(agent, login=want is not None) and not interrupted:
                         continue
                     status = ((rt.app(self.urn(agent)) or {}).get("app") or {}).get("status")
+                    runs_now = status == "running" or interrupted
+                    if runs_now:
+                        self._note_restart(agent)
                     self._override(agent, rt, source)
-                    if status == "running":
-                        self._stopped(agent)
-                        self.start(agent)
-                        self.relocked |= {agent_id}
-                    done[agent_id] = "restarted" if status == "running" else "changed"
+                    if runs_now:
+                        self._restart(agent)
+                    done[agent_id] = "restarted" if runs_now else "changed"
             except Exception as error:  # noqa: BLE001  (Runtipi not up yet, or one odd agent: never stop the others)
-                sys.stderr.write(f"[agent-runtime] claude login for {agent_id}: {str(error)[:200]}\n")
+                sys.stderr.write(f"[agent-runtime] bringing {agent_id} up to date: {str(error)[:200]}\n")
                 done[agent_id] = "retry"
         if done:
             sys.stderr.write(f"[agent-runtime] agents brought up to date: {json.dumps(done, sort_keys=True)}\n")
         return done
 
-    def _inspect(self, agent: dict, service: str, field: str):
-        """`field` of a running container of this agent's app, None when there isn't exactly one or Docker can't say."""
+    def _mounts(self, agent: dict, service: str) -> dict | None:
+        """{target: volume name or host folder} of a running container of this agent's app, None when there isn't
+        exactly one or Docker can't say."""
         try:
             ids = docker(["ps", "-q", "--filter", f"label=com.docker.compose.project={self.project(agent['id'])}",
                           "--filter", f"label=com.docker.compose.service={service}"], timeout=30).stdout.split()
             if len(ids) != 1:
                 return None
-            return json.loads(docker(["inspect", "--format", "{{json %s}}" % field, ids[0]], timeout=30).stdout)
-        except (RuntimeFailure, subprocess.TimeoutExpired, ValueError, TypeError):
+            mounts = json.loads(docker(["inspect", "--format", "{{json .Mounts}}", ids[0]], timeout=30).stdout or "[]")
+            return {m["Destination"]: m.get("Name") if m.get("Type") == "volume" else m.get("Source") for m in mounts}
+        except (RuntimeFailure, subprocess.TimeoutExpired, ValueError, TypeError, KeyError):
             return None
-
-    def _mounts(self, agent: dict, service: str) -> dict | None:
-        """{target: volume name or host folder} of that container."""
-        mounts = self._inspect(agent, service, ".Mounts")
-        if not isinstance(mounts, list):
-            return None
-        return {m["Destination"]: m.get("Name") if m.get("Type") == "volume" else m.get("Source") for m in mounts if m.get("Destination")}
-
-    def _runs_unlocked(self, agent: dict) -> bool:
-        """The recipe has the locks and the running container does not: a restart failed after the recipe was saved. Asked
-        for once per agent while this helper runs, so a Runtipi that would drop them never means a restart every few minutes."""
-        if agent["id"] in self.relocked:
-            return False
-        running = self._inspect(agent, service_names(agent)[0], ".HostConfig")
-        return isinstance(running, dict) and "ALL" not in (running.get("CapDrop") or [])
 
     def _runs_on_old_login(self, agent: dict, want: dict) -> bool:
         main, _ = service_names(agent)
