@@ -165,7 +165,7 @@ import { createPrivateFirst, PRIVATE_FIRST_SWITCH } from './private-first.mjs'
 import { ACCESS_LEVELS_SWITCH, createAccessLevels } from './access-levels.mjs'
 import { SEPARATE_HISTORY_SWITCH, createHistoryStores } from './history-stores.mjs'
 import { createRepairs, isRepairId } from './repairs.mjs'
-import { createPrivateMode, isPersonalDataApp } from './private-mode.mjs'
+import { createPrivateMode, isPersonalDataApp, providerCompany } from './private-mode.mjs'
 import { createResultReader, readerFacts } from './result-reader.mjs'
 import { routingNames, nameRule, chooseAgent, privateLabelBlock } from './private-routing.mjs'
 import { FIRST_CHAT_NOTE } from './first-chat.mjs'
@@ -10324,13 +10324,15 @@ function buildWizardServer(options, lifetime) {
         if (requireAccess && !await accessVerified(request, accessVerifier)) { sendJson(response, 403, { error: 'access_required' }); return }
         if (request.headers['sec-fetch-site'] === 'cross-site') { sendJson(response, 403, { error: 'cross_origin_request' }); return }
         if (request.method !== (historyRoute[1] ? 'POST' : 'GET')) { sendJson(response, 405, { error: 'method_not_allowed' }); return }
+        // Before a private history opens to an agent that isn't, the owner reads which company would get what it reads.
+        const withCompanies = async (answer) => ({ ...answer, agents: await Promise.all(answer.agents.map(async (agent) => agent.private ? agent : { ...agent, company: providerCompany(await agentProviderOf(agent.id)) })) })
         try {
-          if (!historyRoute[1]) { sendJson(response, 200, historyStores.state(), { 'Cache-Control': 'no-store' }); return }
+          if (!historyRoute[1]) { sendJson(response, 200, await withCompanies(historyStores.state()), { 'Cache-Control': 'no-store' }); return }
           const refused = setupWriteRefusal(request, tailnetIngress)
           if (refused) { sendJson(response, refused, { error: refused === 415 ? 'json_required' : 'cross_origin_request' }); return }
           const value = parseJsonBody(await readBoundedBody(request, 4 * 1024))
           if (!value || typeof value !== 'object' || Array.isArray(value)) { sendJson(response, 400, { error: 'invalid body' }); return }
-          sendJson(response, 200, historyStores.grant(historyRoute[1], value), { 'Cache-Control': 'no-store' })
+          sendJson(response, 200, await withCompanies(historyStores.grant(historyRoute[1], value)), { 'Cache-Control': 'no-store' })
         } catch (error) { sendJson(response, Number.isInteger(error?.status) ? error.status : 500, { error: error?.code || 'history_stores_failed' }) }
         return
       }

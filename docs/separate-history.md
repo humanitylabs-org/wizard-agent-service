@@ -25,7 +25,8 @@ agent that may read one also gets a line in its run note, so it searches before 
   its place only when it is whole. Parts that did not come in can be brought in again on their own.
 - **The owner** lets another agent in, or takes that back: `GET /wizard/v1/history-stores` and
   `POST /wizard/v1/history-stores/<id>/readers {agent, read}`, his own page only. The shell has one sheet for it, opened from
-  the Importer and from an agent's settings. A removed agent loses it, also when a new agent gets the same id.
+  the Importer and from an agent's settings. Before a private history opens to an agent that isn't private, it names the
+  company that would get what the agent reads (`agents[].company`). A removed agent loses it, also when a new agent gets the same id.
 - **Undo** in the Importer removes that one history and puts the backup back in Files. An agent can't undo it in a chat.
 
 ## Worth knowing
