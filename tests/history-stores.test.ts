@@ -71,9 +71,14 @@ it('keeps a history whole: a part brought in again replaces only itself, a stopp
   await bring(A, [item('fact', 'f', 'Fresh fact words')])
   expect(search('words').results.map((r: any) => r.excerpt).sort()).toEqual(['Fresh fact words', 'Old chat words'])
   expect(search('fresh', 'scout').results).toHaveLength(1) // the owner's choice stays
+  await h.engine.begin({ import_id: A, agent: 'private', parts: ['chat', 'fact'] }) // the facts fail this time, half way
+  h.engine.add({ import_id: A, items: [item('chat', 'c', 'Newer chat words'), item('fact', 'g', 'Half a fact words')] })
+  h.engine.finish({ import_id: A, failed: ['fact'] })
+  expect(search('words').results.map((r: any) => r.excerpt).sort()).toEqual(['Fresh fact words', 'Newer chat words'])
+  expect(open(search('fresh').results[0].id).text).toBe('Fresh fact words')
   await h.engine.begin({ import_id: A, agent: 'private', parts: ['chat'] })
   h = make() // the Service stopped here
-  expect(search('old').results).toHaveLength(1)
+  expect(search('newer').results).toHaveLength(1)
   expect(() => h.engine.add({ import_id: A, items: [item('chat', 'x', 'y')] })).toThrowError()
   await expect(h.engine.begin({ import_id: A, agent: 'hermes', parts: [] })).rejects.toMatchObject({ code: 'other_agent' })
   expect(statSync(join(root, 'stores', A, 'history.db')).mode & 0o777).toBe(0o400)

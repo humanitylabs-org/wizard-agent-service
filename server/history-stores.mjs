@@ -73,6 +73,11 @@ export function createHistoryStores({ root, on, agents, mainId, filesRoot = '', 
 
   // ---- the import engine's side: write one history, never read one ----
 
+  function clear(db, kind) {
+    db.prepare('DELETE FROM main.texts WHERE rowid IN (SELECT p.text_id FROM main.pieces p JOIN main.docs d ON d.id = p.doc WHERE d.kind = ?)').run(kind)
+    db.prepare('DELETE FROM main.pieces WHERE doc IN (SELECT id FROM main.docs WHERE kind = ?)').run(kind)
+    db.prepare('DELETE FROM main.docs WHERE kind = ?').run(kind)
+  }
   function closeStaging(id) {
     const item = open.get(id)
     open.delete(id)
@@ -97,11 +102,7 @@ export function createHistoryStores({ root, on, agents, mainId, filesRoot = '', 
       CREATE TABLE IF NOT EXISTS pieces (doc INTEGER NOT NULL, seq INTEGER NOT NULL, text_id INTEGER NOT NULL, PRIMARY KEY (doc, seq)) WITHOUT ROWID;
       CREATE VIRTUAL TABLE IF NOT EXISTS texts USING fts5 (title, body, doc UNINDEXED, seq UNINDEXED, tokenize = 'porter unicode61 remove_diacritics 2');`)
     chmodSync(path, 0o600)
-    for (const kind of KINDS.filter((k) => parts.includes(k))) {
-      db.prepare('DELETE FROM texts WHERE rowid IN (SELECT p.text_id FROM pieces p JOIN docs d ON d.id = p.doc WHERE d.kind = ?)').run(kind)
-      db.prepare('DELETE FROM pieces WHERE doc IN (SELECT id FROM docs WHERE kind = ?)').run(kind)
-      db.prepare('DELETE FROM docs WHERE kind = ?').run(kind)
-    }
+    for (const kind of KINDS.filter((k) => parts.includes(k))) clear(db, kind)
     open.set(id, { db, agent: { id: agentId, made: made(agentId) }, source: line(source, 40) || 'Hermes' })
     return { ok: true }
   }
@@ -129,9 +130,27 @@ export function createHistoryStores({ root, on, agents, mainId, filesRoot = '', 
     } catch (error) { db.exec('ROLLBACK'); throw error }
     return { ok: true }
   }
-  function finish({ import_id: id }) {
+  /** A kind that failed this time and was there before is put back as it was. */
+  function putBack(db, id, kind) {
+    db.prepare('ATTACH DATABASE ? AS old').run(join(dir(id), 'history.db'))
+    try {
+      const docs = db.prepare('SELECT id, key, title, date, parts FROM old.docs WHERE kind = ?').all(kind)
+      if (!docs.length) return
+      clear(db, kind)
+      db.exec('BEGIN')
+      for (const doc of docs) {
+        const { lastInsertRowid: now_ } = db.prepare('INSERT INTO main.docs (kind, key, title, date, parts) VALUES (?, ?, ?, ?, ?)').run(kind, doc.key, doc.title, doc.date, doc.parts)
+        for (const one of db.prepare('SELECT p.seq, t.title, t.body FROM old.pieces p JOIN old.texts t ON t.rowid = p.text_id WHERE p.doc = ? ORDER BY p.seq').all(doc.id)) {
+          db.prepare('INSERT INTO main.pieces (doc, seq, text_id) VALUES (?, ?, ?)').run(now_, one.seq, db.prepare('INSERT INTO main.texts (title, body, doc, seq) VALUES (?, ?, ?, ?)').run(one.title, one.body, now_, one.seq).lastInsertRowid)
+        }
+      }
+      db.exec('COMMIT')
+    } finally { db.exec('DETACH DATABASE old') }
+  }
+  function finish({ import_id: id, failed = [] }) {
     const item = open.get(id)
     if (!item) throw historyError(409, 'not_started', 'This import stopped part way. Bring it in again.')
+    if (store(id)) for (const kind of KINDS.filter((k) => failed.includes(k))) putBack(item.db, id, kind)
     const counts = Object.fromEntries(KINDS.map((kind) => [kind, item.db.prepare('SELECT COUNT(*) AS n FROM docs WHERE kind = ?').get(kind).n]))
     const dates = item.db.prepare("SELECT MIN(date) AS first, MAX(date) AS last FROM docs WHERE kind = 'chat' AND date <> ''").get()
     closeStaging(id)

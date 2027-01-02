@@ -3341,7 +3341,8 @@ def _run_separate(import_id: str, args: dict, agent: dict) -> dict:
                         sqlite3.DatabaseError) as error:
                     errors[name] = _plain(error)
                     send.items, send.size = [], 0
-            sealed = _history_call("finish", {"import_id": import_id}) if set(done) - {"schedules"} or "chats" in errors else {}
+            failed = [kind for name, kinds, _s in steps if name in errors for kind in kinds]
+            sealed = _history_call("finish", {"import_id": import_id, "failed": failed}) if set(done) - {"schedules"} or "chats" in errors else {}
             if not sealed:
                 _history_call("abort", {"import_id": import_id})
         except BaseException as error:
