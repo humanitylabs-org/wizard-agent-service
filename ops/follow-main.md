@@ -42,6 +42,8 @@ The Agent Service reads that file (`WIZARD_FOLLOW_MAIN_STATUS` overrides the pat
   - `heavy-busy`: the deploy waits for the heavy queue to go idle (`heavy_since`, `heavy_job`). An older host step
     that filed this as a `deploy` failure ("heavy queue not idle") is read as `heavy-busy` too.
 - At most one notice per cause until the box is current again, never one per merge.
+- Each notice is sent with the key `follow-main:<cause>`. Once the box is current again the Service takes those notices
+  back, and the Notifications app moves them to Archive (notifications#73; its switch "Agent checks alerts first").
 
 On a box whose timer never ran, health has no `follow_main` field and no notice is sent.
 
