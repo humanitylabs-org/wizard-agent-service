@@ -132,6 +132,16 @@ class Access:
                 "agents": {agent["id"]: real(level_of(agent), uid) for agent, uid in (running() if seen else [])}}
 
 
+# What every standard and level agent's container is held to (issue 1093; why each line: CONTAINER_LOCKS.md). Hermes itself
+# runs without any of these powers: they are for the image's start-up, which begins as root, takes on HERMES_UID and leaves.
+AGENT_LOCKS = {
+    "cap_drop": ["ALL"],
+    "cap_add": ["CHOWN", "DAC_OVERRIDE", "FOWNER", "KILL", "SETGID", "SETUID"],
+    "security_opt": ["no-new-privileges:true"],
+    "pids_limit": 2048,
+}
+
+
 def inline(script: str, *args: str) -> list[str]:
     """`python -c <script> <args>` for a compose file, where `$` starts a variable."""
     return [part.replace("$", "$$") for part in ("-c", script, *args)]
@@ -234,7 +244,7 @@ class LevelDriver:
                             **{name: f"edge,chatgpt,{tinfoil},localhost,127.0.0.1" for name in ("NO_PROXY", "no_proxy")},
                             "NODE_USE_ENV_PROXY": "1"},
             "volumes": [f"{self.agents.home(agent['id'])}:/opt/data"] + ([f"{builder}:{rt.BUILDER_MOUNT}:ro"] if builder else []),
-            "security_opt": ["no-new-privileges:true"], "networks": {"own": {"aliases": ["agent"]}},
+            **AGENT_LOCKS, "networks": {"own": {"aliases": ["agent"]}},
         }
         services = {main: service, "edge": self._sidecar(
             relay_user, inline((rt.RESTRICTED_DIR / "sidecars" / "edge.py").read_text()), networks=["own"],

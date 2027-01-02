@@ -92,6 +92,7 @@ class Levels(Box):
                 seen.append((own, doc["networks"], doc["services"]["edge"]))
             self.assertEqual(seen, [seen[0]] * len(AIS), level)
             self.assertEqual(seen[0][0]["volumes"], [f"{self.root}/agents/phil/home:/opt/data"])
+            self.assertEqual({key: seen[0][0].get(key) for key in access.AGENT_LOCKS}, access.AGENT_LOCKS)   # issue 1093
             self.assertEqual(seen[0][1]["own"], {"name": "wizard-agent-phil", "internal": True, "enable_ipv6": False,
                                                  "driver_opts": {"com.docker.network.bridge.inhibit_ipv4": "true"}})
             self.assertEqual(list(seen[0][0]["networks"]), ["own"])   # the host has no address there, and `uplink` is the sidecars'
