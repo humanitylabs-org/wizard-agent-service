@@ -21,10 +21,27 @@ through too.
 
 Only a request that came straight to the box's loopback address: `Host` is `127.0.0.1`, `localhost` or `[::1]`, it did
 not come through Tailscale Serve, it carries no `Tailscale-*` or `Cf-*` header, and its principal is the owner. Anything
-else gets `403`. Cross-site requests (`Sec-Fetch-Site`) and writes with a foreign `Origin` are refused. The app gets no
-forwarding headers (`X-Forwarded-*`, `Forwarded`, `X-Real-IP`) and none of the owner's Wizard credentials
-(`X-Wizard-Owner-Proof`, `X-Wizard-Shell-Token`, `Authorization`), so it sees exactly what it sees on its own loopback
-port, which anyone on the box can already reach.
+else gets `403`. Cross-site requests (`Sec-Fetch-Site`) and writes with a foreign `Origin` are refused, except what a
+sandboxed app page loads by itself (below). The app gets no forwarding headers (`X-Forwarded-*`, `Forwarded`,
+`X-Real-IP`) and none of the owner's Wizard credentials (`X-Wizard-Owner-Proof`, `X-Wizard-Shell-Token`,
+`Authorization`). Its `Host` is its own loopback address (`127.0.0.1:<app port>`), and so is the `Origin` of a
+same-origin request: the address every app trusts (issue 1097; with the shell's address Tinfoil and the Importer
+answered `403`). So it sees exactly what it sees on its own loopback port, which anyone on the box can already reach.
+A redirect to that address is turned back into the app's Wizard path.
+
+## The shell's sandboxed app frame
+
+With the browser boundary on, the shell opens an app page in a sandboxed frame with an opaque origin. The browser then
+marks everything that page loads `Sec-Fetch-Site: cross-site`, with no `Origin` or `Origin: null`. These loads pass, as
+at the App Manager's owner edge:
+
+- a `GET`/`HEAD` of a script, style, image, video, audio, track or font;
+- the page moving its own frame to another page (`navigate` + `iframe`, Claude's sign-in does this). That answer also
+  carries `Content-Security-Policy: frame-ancestors 'self'`, so only Wizard can frame it.
+
+Another site's page can send the same requests, so they go to the app without cookies and the app still sees
+`Sec-Fetch-Site: cross-site`. `fetch()`/XHR, top-level links, writes, WebSockets and any real foreign `Origin` stay
+refused; a sandboxed page reaches its own API through the shell (`core/app-client.js`), which is same-origin.
 
 Never routed: the shell, agents, apps with an `owner_proof` (they need the owner edge), and the shell's own top-level
 paths (`/wizard/`, `/wizard-os-home/`, `/api/`, ...).
