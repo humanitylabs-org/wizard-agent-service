@@ -127,8 +127,9 @@ export function createAccessLevels({ on, registry, runtime = () => null, mainOpt
     const model = body.model ?? await startModel(ai, row, [now, current(assistant())])
     if (!row.models.includes(model)) throw refusal(400, 'unknown_model')
     if (now?.provider === row.provider && now.model === model) {
-      // Picked before, but it never started on it: the same tap tries again.
-      if (agent.id !== MAIN_AGENT_ID && !building.get(level) && registry.applyPending(agent.id) && registry.wantsRunning(agent.id)) starting(level, registry.reapply(agent.id))
+      // Picked before, but it never started on it, or it fell over since: the same tap tries again.
+      if (agent.id !== MAIN_AGENT_ID && !building.get(level) && registry.wantsRunning(agent.id)
+        && (registry.applyPending(agent.id) || (await registry.status(agent)).status === 'error')) starting(level, registry.reapply(agent.id))
       return state()
     }
     if (agent?.id === MAIN_AGENT_ID) {

@@ -131,6 +131,25 @@ describe('access levels (issue 1089)', () => {
     expect(again.calls.filter(([name]) => name === 'apply')).toHaveLength(1)
   })
 
+  it('a new AI on an agent made long ago is starting, not failed; one that fell over is started again by the same tap', async () => {
+    const b = await box(), applies = () => b.calls.filter(([name]) => name === 'apply').length
+    const service = join(b.dir, 'agents', 'no-app-access', 'service-state.json')
+    const longAgo = async () => { writeFileSync(service, JSON.stringify({ ...JSON.parse(readFileSync(service, 'utf8')), started_at: Date.now() - 3_600_000 })); await new Promise((r) => setTimeout(r, 3100)) }   // past the 3 s status cache
+    await b.pick('no-app-access', 'claude')
+    await expect.poll(() => existsSync(join(b.dir, 'agents', 'no-app-access', '.harness-apply-pending'))).toBe(false)
+    await longAgo()
+    expect((await b.state())['no-app-access'].status).toBe('error')   // nothing answers on its address here
+    await b.pick('no-app-access', 'chatgpt')
+    await expect.poll(applies).toBe(2)
+    await new Promise((r) => setTimeout(r, 100))
+    expect((await b.state())['no-app-access'].status).toBe('starting')
+    await b.pick('no-app-access', 'chatgpt')
+    expect(applies()).toBe(2)   // on its way: no second start
+    await longAgo()
+    await b.pick('no-app-access', 'chatgpt')
+    await expect.poll(applies).toBe(3)
+  }, 20_000)
+
   it('a first start or a move that failed is tried again by itself', async () => {
     const b = await box({ retry: 20 }), applies = () => b.calls.filter(([name]) => name === 'apply').length
     b.broken.on = true
