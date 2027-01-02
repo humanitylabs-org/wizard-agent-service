@@ -3673,6 +3673,8 @@
         "wizard-ux/tests/qa-auto-archive.cjs",
         "wizard-ux/web/core/poll-clock.js",
         "wizard-ux/tests/poll-clock.test.mjs",
+        "wizard-ux/web/live-streams.js",
+        "wizard-ux/tests/run-wait-asks-run.test.mjs",
         "wizard-ux/tests/qa-alert-reply-leaves.cjs"
       ],
       "fixture": null,
