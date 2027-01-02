@@ -2900,6 +2900,8 @@ export function titleClash(payload) {
   return code === 'invalid_title' || /already in use/iu.test(String(error?.message || payload?.message || ''))
 }
 
+const toolText = result => (result?.content || []).map(part => part?.text || '').join('\n')
+
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]'])
 // The notifications slot for scheduled jobs with `deliver: notification`: the slot's default app from apps.json
 // (else the only running provider), called through the agent bridge's ordinary app tool route (`notify`).
@@ -2917,14 +2919,29 @@ export function scheduleNotifier({ bridge, appsJsonPath }) {
     // 'main' is the portable spelling (scheduler jobs, host system jobs); the bridge knows the main agent as hermes.
     available: (agent = GATEWAY_MAIN_AGENT) => pick(agent === 'main' ? GATEWAY_MAIN_AGENT : agent)?.status === 'running',
     // link / about / tags are optional (the phone's chat-reply notes, wizard-ux issue 1619): `about` is the app the
-    // item is filed under (the notify tool's `app`), so a scheduled job's call stays exactly as it was.
-    send: async ({ title, message, agent = GATEWAY_MAIN_AGENT, link = '', about = '', tags = '' }) => {
+    // item is filed under (the notify tool's `app`), so a scheduled job's call stays exactly as it was. `resolveKey`
+    // names the condition the notice is about, so `resolve` can take it back (notifications issue 73).
+    send: async ({ title, message, agent = GATEWAY_MAIN_AGENT, link = '', about = '', tags = '', resolveKey = '' }) => {
       agent = agent === 'main' ? GATEWAY_MAIN_AGENT : agent
       const app = pick(agent)
       if (!app || app.status !== 'running') throw new Error('notifications slot unavailable')
-      const result = await bridge.callTool(`${app.prefix}__notify`, { message, ...(title ? { title } : {}), ...(link ? { link } : {}), ...(about ? { app: about } : {}), ...(tags ? { tags } : {}) }, agent)
+      const args = { message, ...(title ? { title } : {}), ...(link ? { link } : {}), ...(about ? { app: about } : {}), ...(tags ? { tags } : {}) }
+      let result = await bridge.callTool(`${app.prefix}__notify`, resolveKey ? { ...args, resolve_key: resolveKey } : args, agent)
+      // A notifications app from before `resolve_key` refuses the call for it, before anything is sent.
+      if (resolveKey && result?.isError && /resolve_key/u.test(toolText(result))) result = await bridge.callTool(`${app.prefix}__notify`, args, agent)
       if (!result || result.isError) throw new Error('notify failed')
       return { app: app.id }
+    },
+    // Take back what was sent with this key: its open items go to Archive with the note, without a push. An app that
+    // has no such tool keeps the item as before (nothing to retry); any other failure throws, so the caller retries.
+    resolve: async ({ key, note = '', agent = GATEWAY_MAIN_AGENT }) => {
+      agent = agent === 'main' ? GATEWAY_MAIN_AGENT : agent
+      const app = pick(agent)
+      if (!app || app.status !== 'running') throw new Error('notifications slot unavailable')
+      const result = await bridge.callTool(`${app.prefix}__notifications_resolve`, { key, ...(note ? { note } : {}) }, agent)
+      if (result?.isError && /unknown tool/iu.test(toolText(result))) return { app: app.id, supported: false }
+      if (!result || result.isError) throw new Error('resolve failed')
+      return { app: app.id, supported: true }
     },
   }
 }

@@ -60,7 +60,7 @@ describe('the behind notice', () => {
     now = T0 + 31 * 60_000; writeStatus(p, { state: 'behind', behind_by: 1, behind_since: at(T0), checked_at: at(now), cause: 'deploy', failures: 2, reason: 'the deploy stopped: refusing to deploy' })
     expect(fm.health()).toMatchObject({ state: 'behind', live: A, main: B, reason: 'the deploy stopped: refusing to deploy' })
     expect(await fm.tick()).toBeTruthy()
-    expect(n.sent).toEqual([{ agent: 'main', title: 'Wizard is behind', message: expect.stringContaining('refusing to deploy') }])
+    expect(n.sent).toEqual([{ agent: 'main', title: 'Wizard is behind', message: expect.stringContaining('refusing to deploy'), resolveKey: 'follow-main:deploy' }])
     expect(await fm.tick()).toBeNull(); expect(n.sent).toHaveLength(1)
     // A restarted Service remembers it already told the owner.
     const again = createFollowMain({ statusPath: p, notifier: n, now: () => now, log: () => undefined })
@@ -79,6 +79,34 @@ describe('the behind notice', () => {
     expect(await fm.tick()).toBeNull(); expect(n.sent).toHaveLength(2)
     writeStatus(p, { state: 'behind', behind_by: 1, behind_since: at(T0), checked_at: at(now), cause: 'prepare', failures: 2, reason: "couldn't prepare the release: npm failed" })
     await fm.tick(); expect(n.sent).toHaveLength(3)
+  })
+  it('takes its notices back once the box is current, again after a failed try or a restart, and only then (notifications issue 73)', async () => {
+    const d = home(), p = join(d, 'follow-main.json'), now = T0 + 40 * 60_000
+    const n: any = { ...notifier(), resolved: [], down: false, resolve: async (r: any) => { if (n.down) throw new Error('down'); n.resolved.push(r) } }
+    const make = () => createFollowMain({ statusPath: p, notifier: n, now: () => now, log: () => undefined })
+    const behind = (cause: string) => writeStatus(p, { state: 'behind', behind_since: at(T0), checked_at: at(now), cause, failures: 2, reason: 'x' })
+    const fm = make()
+    behind('deploy'); await fm.tick(); behind('prepare'); await fm.tick()
+    expect(n.sent.map((s: any) => s.resolveKey)).toEqual(['follow-main:deploy', 'follow-main:prepare'])
+    expect(n.resolved).toEqual([])
+    n.down = true
+    writeStatus(p, { state: 'current', live: B, checked_at: at(now) })
+    await fm.tick(); expect(n.resolved).toEqual([])
+    n.down = false
+    await make().tick() // a restarted Service still knows what is over
+    expect(n.resolved).toEqual(['deploy', 'prepare'].map(c => ({ agent: 'main', key: `follow-main:${c}`, note: 'This Wizard caught up with main (bbbbbbb).' })))
+    await make().tick(); expect(n.resolved).toHaveLength(2)
+  })
+  it('a box behind again before its old notice was taken back keeps the new notice', async () => {
+    const d = home(), p = join(d, 'follow-main.json'), now = T0 + 40 * 60_000
+    const n: any = { ...notifier(), resolved: [], down: true, resolve: async (r: any) => { if (n.down) throw new Error('down'); n.resolved.push(r.key) } }
+    const fm = createFollowMain({ statusPath: p, notifier: n, now: () => now, log: () => undefined })
+    const behind = () => writeStatus(p, { state: 'behind', behind_since: at(T0), checked_at: at(now), cause: 'deploy', failures: 2, reason: 'x' })
+    const current = () => writeStatus(p, { state: 'current', live: B, checked_at: at(now) })
+    behind(); await fm.tick(); current(); await fm.tick(); behind(); await fm.tick()
+    expect(n.sent).toHaveLength(2)
+    n.down = false; await fm.tick(); expect(n.resolved).toEqual([])
+    current(); await fm.tick(); expect(n.resolved).toEqual(['follow-main:deploy'])
   })
   it('a first deploy failure waits for its retry: the owner hears only when it fails again', async () => {
     const d = home(), p = join(d, 'follow-main.json'), n = notifier(), now = T0 + 40 * 60_000
