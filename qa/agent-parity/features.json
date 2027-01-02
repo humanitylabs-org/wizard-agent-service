@@ -217,6 +217,15 @@
       ]
     },
     {
+      "id": "separate-history",
+      "description": "Separate history (issue 1103, switch wizard/separate-history, off by default): what Bring your Wizard brings in is a read-only store of its own. The gateway tools wizard_history__search and wizard_history__read are offered to the agent it came in for and to the agents the owner let in, and every call checks again.",
+      "layer": "server",
+      "fixture": "separate-history",
+      "how_to_test": "Through each kind's own gateway credential and transport: a history brought in for main is open to main only; host-profile, container and restricted have no tool and get no text until the owner lets them in, read it then, and lose both when he takes it back. tests/separate-history.node.mjs runs the real import engine on a privacy-mode box; tests/history-stores.test.ts covers search, parts, redo, Undo and the backup.",
+      "source_refs": ["server/history-stores.mjs", "server/service.mjs"],
+      "reference_tests": ["tests/separate-history.node.mjs", "tests/history-stores.test.ts", "qa/agent-parity/server-checks.mjs"]
+    },
+    {
       "id": "external-drive-tool",
       "description": "An external USB drive for the owner's photos (wizard-os issue 1949; App Manager switch wizard/external-drive, off by default): the gateway tool wizard_external_drive is offered to the main agent only, while the App Manager keeps a fresh reading in the Service's home. It reads what the box can do, the drives and the progress, and answers an offer with a card line for the chat; it can start nothing. Only the owner's Review and PIN, which go to the App Manager, erase or copy.",
       "layer": "server",

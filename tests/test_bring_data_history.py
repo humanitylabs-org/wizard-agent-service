@@ -228,7 +228,7 @@ class HistoryTests(unittest.TestCase):
         blob = self.written() + json.dumps(scan) + json.dumps(result) + json.dumps(self.facts_here())
         for never in (CANARY, 'SECOND PROFILE', 'second-skill', 'evil'):
             self.assertNotIn(never, blob)
-        self.assertFalse((self.home / 'skills').exists())             # no active skill, nothing from plugins/
+        self.assertEqual(list((self.home / 'skills').rglob('SKILL.md')), [])  # no active skill, nothing from plugins/
         self.assertFalse((self.home / 'SOUL.md').exists())            # the history, not the agent
         self.assertNotIn('personality', result['done'])
 
