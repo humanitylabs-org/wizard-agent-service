@@ -5248,6 +5248,13 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
       if (state === 'needs_you') assert.equal(item.attention.ask, 'Choose a synthetic option')
       assert.ok(!JSON.stringify(item).includes('[WIZARD_STATUS_V1]'))
     }
+    // Issue 1106: a needs_you whose own words say there is nothing to do lists as an update, and is not carried.
+    for (const [state, ask] of [['needs_you', 'Nothing to do yet; prep starts after version 2 ships'], ['fyi', 'Version 2 is building']]) {
+      row.messages.push({ role: 'assistant', content: `Synthetic answer\n[WIZARD_STATUS_V1] ${JSON.stringify({ state, ask, subject: 'Parity QA', title: 'Parity · Status' })}[/WIZARD_STATUS_V1]`, timestamp: Date.now() / 1000 + row.messages.length })
+      const r = await s.request('/api/sessions?view=list'); assert.equal(r.status, 200)
+      const item = (await r.json()).data.find(x => x.id === row.id)
+      assert.deepEqual([item?.attention?.state, item?.attention?.ask], ['fyi', ask], `${s.kind}: nothing to do is never Needs you`)
+    }
     // Issue 888: an fyi that still lists an item as needs_you shows that item's own ask, not the older reply's sentence.
     const items = (phase, ask) => [{ id: 'parity-a', title: 'Synthetic plan', state: phase === 'needs_you' ? 'running' : 'done' }, { id: 'parity-b', title: 'Synthetic deploy', state: 'needs_you', ...(ask ? { ask } : {}) }]
     for (const [state, ask, list] of [['needs_you', 'Old synthetic status sentence', items('needs_you')], ['fyi', 'Nothing needed', items('fyi', 'Reply deploy or no')]]) {

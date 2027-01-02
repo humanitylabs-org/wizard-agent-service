@@ -13,9 +13,11 @@ import { existsSync, readFileSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { atomicStoreWrite, validAgentId } from './thread-reference.mjs'
 import { neverNeedsYou } from './status-never.mjs'
+import { nothingToDoItem } from './nothing-to-do.mjs'
 
 export const TRACKER_TWEAK = 'wizard/thread-tracker'
-export const ITEM_STATES = new Set(['running', 'needs_you', 'done', 'blocked'])
+// fyi (issue 1106): an item that says the owner has nothing to do. The ledger files it as done and already seen.
+export const ITEM_STATES = new Set(['running', 'needs_you', 'done', 'blocked', 'fyi'])
 export const MAX_ITEMS_PER_REPLY = 16
 const MAX_ITEMS_PER_THREAD = 40
 // Evicted asks leave a small mark (id -> newest reply time, plus what it said), so a history re-read of an older
@@ -45,7 +47,8 @@ export function normalizeItems(value) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
     const id = String(raw.id ?? '').trim().toLowerCase().replace(/[\s_]+/gu, '-').replace(/[^a-z0-9-]/gu, '').replace(/^-+/u, '').slice(0, 40).replace(/-+$/u, '')
     const key = String(raw.state ?? '').trim().toLowerCase().replace(/[\s-]+/gu, '_')
-    const state = ITEM_STATES.has(key) ? key : STATE_ALIASES[key] ?? ''
+    const named = ITEM_STATES.has(key) ? key : STATE_ALIASES[key] ?? ''
+    const state = named === 'needs_you' && nothingToDoItem(raw) ? 'fyi' : named
     const title = clip(raw.title, 40)
     if (!ITEM_ID.test(id) || !state || !title) continue
     const ask = clip(raw.ask || raw.summary, 280)
@@ -112,7 +115,18 @@ export class ThreadItemStore {
     try {
       const parsed = JSON.parse(readFileSync(path, 'utf8'))
       if (parsed?.schema === 1 && parsed.threads && typeof parsed.threads === 'object' && !Array.isArray(parsed.threads)) this.data = parsed
+      this.#quietNothingToDo()
     } catch { /* an unreadable ledger starts empty; the original bytes stay on disk until the next write */ }
+  }
+
+  // Issue 1106: items filed as needs_you before their words were checked. Their reply is never ingested twice, so they
+  // are put right when the ledger is read; the next write keeps it.
+  #quietNothingToDo() {
+    for (const record of Object.values(this.data.threads)) for (const item of Object.values(record?.items ?? {})) {
+      if (item?.state !== 'needs_you' || !nothingToDoItem(item)) continue
+      item.state = 'done'; delete item.try; delete item.told_at
+      item.seen_at = Math.max(item.seen_at || 0, item.updated_at || 0)
+    }
   }
 
   #save() {
@@ -130,7 +144,9 @@ export class ThreadItemStore {
   ingest(agent, thread, { items, at, messageId = null, tryIt = false, keepClosed = false }) {
     if (!validAgentId(agent || 'hermes') || !THREAD_ID.test(String(thread || ''))) return false
     const never = neverNeedsYou(this.statusNever(agent || 'hermes'))
-    const valid = normalizeItems(items).map(item => never && item.state === 'needs_you' ? { ...item, state: 'done' } : item)
+    const read = normalizeItems(items)
+    const quiet = new Set(read.filter(item => item.state === 'fyi').map(item => item.id)) // nothing to do, so nothing new to see
+    const valid = read.map(item => quiet.has(item.id) || never && item.state === 'needs_you' ? { ...item, state: 'done' } : item)
     const when = seconds(at)
     if (!valid.length || !when) return false
     const key = keyOf(agent, thread)
@@ -147,7 +163,7 @@ export class ThreadItemStore {
         if (gone && (when <= gone.at || gone.sig === signature(item))) continue
         if (!gone && when <= (current.evicted_floor || 0)) continue
         if (gone) delete current.evicted[item.id]
-        current.items[item.id] = { ...record, created_at: when, updated_at: when, seen_at: 0 }
+        current.items[item.id] = { ...record, created_at: when, updated_at: when, seen_at: quiet.has(item.id) ? when : 0 }
         changed = true
       } else if (when > old.at) {
         // Mark done (wizard-ux issue 2166): a reply from before the owner's Mark done that still lists the ask as
@@ -161,7 +177,7 @@ export class ThreadItemStore {
         if (item.state === 'needs_you' && sameOrigin && (old.lapsed_at || (keepClosed && old.owner_done_at && old.state === 'done')) && old.title === item.title && (old.ask || '') === (item.ask || '')) continue
         // A restatement of an unchanged ask is not an update: it keeps its anchor and its Seen mark.
         if (old.state === item.state && sameOrigin && old.title === item.title && (old.ask || '') === (item.ask || '')) continue
-        current.items[item.id] = { ...record, created_at: old.created_at, updated_at: when, seen_at: old.seen_at || 0 }
+        current.items[item.id] = { ...record, created_at: old.created_at, updated_at: when, seen_at: quiet.has(item.id) ? when : old.seen_at || 0 }
         changed = true
       } else if (when === old.at && mid && old.message_id !== mid) {
         current.items[item.id] = { ...old, message_id: mid }
