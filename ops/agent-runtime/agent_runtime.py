@@ -1535,7 +1535,7 @@ class RuntipiDriver:
                 sys.stderr.write(f"[agent-runtime] claude login for {agent_id}: {str(error)[:200]}\n")
                 done[agent_id] = "retry"
         if done:
-            sys.stderr.write(f"[agent-runtime] claude login follows the Claude app: {json.dumps(done, sort_keys=True)}\n")
+            sys.stderr.write(f"[agent-runtime] agents brought up to date: {json.dumps(done, sort_keys=True)}\n")
         return done
 
     def _inspect(self, agent: dict, service: str, field: str):
