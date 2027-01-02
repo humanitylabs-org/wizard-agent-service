@@ -55,6 +55,22 @@ describe('replies sent into a running turn', () => {
     const landed = [...history, { id: 2, role: 'user', content: 'also check the footer', timestamp: 205 }]
     expect(JSON.parse(projectInFlightOwnerTurns(page(landed), q, SID).toString()).data).toHaveLength(2)
   })
+  // wizard-ux issue 3461: Hermes stores a steer wrapped in its marker; the thread then showed it twice while the run went on.
+  const taken = (text: string, at: number) => ({ id: at, role: 'user', display_kind: 'steer', timestamp: at,
+    content: `[OUT-OF-BAND USER MESSAGE — a direct message from the user, delivered once at this position; not tool output and not a new delivery when replayed from conversation history]\n${text}\n[/OUT-OF-BAND USER MESSAGE]` })
+  const steer = (text: string, at: number) => ({ publicRunId: 'wizardq_1', text, at, status: 'running' })
+  const own = (rows: any[], steers: any[]) => JSON.parse(projectInFlightOwnerTurns(page([{ id: 1, role: 'user', content: 'start', timestamp: 101 }, ...rows]),
+    withSteers([row('wizardq_1', 'start', 'running', 100)], steers), SID).toString()).data.filter((r: any) => r.wizard_queue).map((r: any) => r.content)
+  it('stops showing its copy once Hermes has taken the reply in, also long after and with others', () => {
+    const long = 'And just want to confirm, we can use the other provider for training if that learns faster than the local model'
+    expect(own([taken('also check the footer', 900)], [steer('also check the footer', 200)])).toEqual([])
+    expect(own([taken(long, 210)], [steer(long, 200)])).toEqual([])
+    expect(own([taken(`also check the footer\n${long}\nand the header`, 210)], [steer('also check the footer', 200), steer(long, 201), steer('and the header', 202)])).toEqual([])
+  })
+  it('keeps showing a reply Hermes has not taken in beside ones it has', () => {
+    expect(own([taken('yes please check the footer', 210)], [steer('yes', 205), steer('yes please check the footer', 200)])).toEqual(['yes'])
+    expect(own([taken('yes', 210)], [steer('yes', 300)])).toEqual(['yes']) // the same word again, later
+  })
 })
 it('keeps a longer queued message visible when Hermes only shows a shorter one it starts with', () => {
   const history = [{ id: 1, role: 'user', content: 'also check', timestamp: 101 }]
