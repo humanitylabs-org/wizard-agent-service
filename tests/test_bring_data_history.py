@@ -180,6 +180,11 @@ class HistoryTests(unittest.TestCase):
 
         bd._scheduler_call = fake
         self.addCleanup(setattr, bd, '_scheduler_call', real)
+        # No Agent Service here (asking a Hermes on this machine for one would fill self.home): tests/separate-history.node.mjs
+        # has the real one.
+        linked = unittest.mock.patch.object(bd, '_schedule_service', return_value=('', ''))
+        linked.start()
+        self.addCleanup(linked.stop)
 
     def tearDown(self):
         for k, v in self.env.items():

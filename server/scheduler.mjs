@@ -1124,7 +1124,7 @@ export function importHermesSchedules(scheduler, { dryRun = true, threads = {} }
  * new agent lacks. Script-only and script jobs stay behind, and so do skills (old skills are reference documents
  * now, so the prompt points at them instead). Imported once per source + job id.
  */
-export function importAgentHistorySchedules(scheduler, { source, agent = 'main', jobs } = {}) {
+export function importAgentHistorySchedules(scheduler, { source, agent = 'main', jobs, separate = false } = {}) {
   if (typeof source !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(source)) throw fail('invalid source')
   if (!Array.isArray(jobs) || jobs.length > 50) throw fail('invalid jobs')
   const results = scheduler.transaction(() => jobs.map(row => {
@@ -1142,7 +1142,7 @@ export function importAgentHistorySchedules(scheduler, { source, agent = 'main',
     try {
       if (!row.prompt && !skills.length) throw fail('prompt or skill required')
       const note = skills.length ? `This job came from your earlier agent, which used the skill${skills.length > 1 ? 's' : ''} ${skills.map(n => JSON.stringify(n)).join(', ')}. `
-        + 'Old skills are reference documents in History (Files/Imported/Hermes/Skills), not active skills: read it there and use your own WizardOS version.' : ''
+        + `Old skills are reference documents in History (${separate ? 'find them with wizard_history__search' : 'Files/Imported/Hermes/Skills'}), not active skills: read it there and use your own WizardOS version.` : ''
       const job = scheduler.normalize({ name: base.name, when, ...(typeof row.timezone === 'string' ? { timezone: row.timezone } : {}), agent,
         prompt: [typeof row.prompt === 'string' ? row.prompt : '', note, HERMES_DELIVERY_NOTE].filter(Boolean).join('\n\n'), enabled: false })
       scheduler.save(job)

@@ -5100,6 +5100,26 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
       }
     } finally { rmSync(file, { force: true }) }
   },
+  'separate-history': async s => {
+    // Issue 1103: an imported history is open to the agent it came in for and to the ones the owner lets in, whatever the kind.
+    const import_id = 'abcdefabcdef', canary = 'Synthetic berth Quillon'
+    const engine = async (action, value) => { const r = await fetch(`${s.origin()}/wizard/internal/history/${action}`, { method: 'POST', headers: { Authorization: 'Bearer parity-main-gateway', 'Content-Type': 'application/json' }, body: JSON.stringify({ import_id, ...value }) }); assert.equal(r.status, 200, action); return r.json() }
+    const rpc = async (method, params = {}) => { const r = await s.agentMcp(method, params); assert.equal(r.status, 200, 'own gateway credential and transport'); return (await r.json()).result }
+    const reads = async () => {
+      const offered = (await rpc('tools/list')).tools.some(t => t.name === 'wizard_history__search')
+      const said = await rpc('tools/call', { name: 'wizard_history__search', arguments: { query: 'quillon' } }), found = JSON.stringify(said).includes(canary)
+      assert.equal(offered, found, `${s.kind}: the tool is there exactly while there is something to read`); assert.equal(said.isError === true, !found)
+      return found
+    }
+    const grant = read => fetch(`${s.origin()}/wizard/v1/history-stores/${import_id}/readers`, { method: 'POST', headers: { ...s.ownerHeaders, 'Content-Type': 'application/json' }, body: JSON.stringify({ agent: s.id, read }) })
+    assert.equal(await reads(), false, `${s.kind}: no history yet`)
+    await engine('begin', { agent: 'hermes', parts: ['fact'] })
+    await engine('add', { items: [{ kind: 'fact', key: '1', title: 'Berth', date: '2026-03-02', text: canary }] }); await engine('finish', {})
+    assert.equal(await reads(), s.kind === 'main', `${s.kind}: only the agent it came in for`)
+    if (s.kind === 'main') { assert.equal((await grant(true)).status, 409, 'main: its own history'); return }
+    assert.equal((await grant(true)).status, 200); assert.equal(await reads(), true, `${s.kind}: let in`)
+    assert.equal((await grant(false)).status, 200); assert.equal(await reads(), false, `${s.kind}: shut out again`)
+  },
   'owner-time-zone': async s => {
     // wizard-os issue 1948: every kind reads the owner's one zone; only the main (or default) agent changes it.
     const call = async args => (await (await s.agentMcp('tools/call', { name: 'wizard_time_zone', arguments: args })).json()).result

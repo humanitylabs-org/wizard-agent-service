@@ -106,6 +106,9 @@ from the copied store; undo removed every file, skill, fact, memory entry and th
 
 ## Bring your Wizard: an earlier agent's past as History (issue 544)
 
+With the owner's switch `wizard/separate-history` on, this history goes to the main agent as a read-only store of its own
+instead: see [separate-history.md](separate-history.md). The rest of this section is what happens with the switch off.
+
 Someone who already has a Hermes agent brings its past (not the agent) into WizardOS, read-only. The Importer turns
 this on per scan with `history: true` for every Hermes source except the agent's own home (on for everyone since the
 issue was approved; the Importer's `hermes-history` switch is gone). Without the flag (the "Move this agent into Wizard

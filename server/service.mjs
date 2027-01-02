@@ -163,8 +163,9 @@ import { createHermesStateHealth } from './hermes-state-health.mjs'
 import { createMainProviderAttach } from './main-provider-attach.mjs'
 import { createPrivateFirst, PRIVATE_FIRST_SWITCH } from './private-first.mjs'
 import { ACCESS_LEVELS_SWITCH, createAccessLevels } from './access-levels.mjs'
+import { SEPARATE_HISTORY_SWITCH, createHistoryStores } from './history-stores.mjs'
 import { createRepairs, isRepairId } from './repairs.mjs'
-import { createPrivateMode, isPersonalDataApp } from './private-mode.mjs'
+import { createPrivateMode, isPersonalDataApp, providerCompany } from './private-mode.mjs'
 import { createResultReader, readerFacts } from './result-reader.mjs'
 import { routingNames, nameRule, chooseAgent, privateLabelBlock } from './private-routing.mjs'
 import { FIRST_CHAT_NOTE } from './first-chat.mjs'
@@ -3555,9 +3556,19 @@ function buildWizardServer(options, lifetime) {
   const levelOf = (agentId) => gatewayAgents?.read?.(agentId)?.access
   const repairs = createRepairs({ on: accessLevelsOn, mayUse: (agentId) => levelOf(agentId) === 'machine-access', path: bridgeOsHome ? join(bridgeOsHome, 'repairs.json') : '',
     run: (repair) => { if (!agentRuntime?.repair) throw Object.assign(new Error('runtime_unavailable'), { code: 'runtime_unavailable' }); return agentRuntime.repair(repair) } })
+  // Separate history (issue 1103, history-stores.mjs): the owner's switch, or the box's env choice.
+  const separateHistorySwitchOn = createChannelsSwitch({ id: SEPARATE_HISTORY_SWITCH, readLook: () => pages?.read('wizard-look', 'look.json')?.text, ttlMs: 0 })
+  const separateHistoryOn = () => channelPart(options.separateHistory, separateHistorySwitchOn)
+  const historyStores = bridgeOsHome ? createHistoryStores({
+    root: join(bridgeOsHome, 'history-stores'), on: separateHistoryOn, agents: () => gatewayAgents, mainId: GATEWAY_MAIN_AGENT,
+    filesRoot: options.userFilesRoot || options.mediaRoot ? resolve(String(options.userFilesRoot || options.mediaRoot)) : '',
+    changed: () => bridge?.toolsChanged(), log: (line) => process.stdout.write(`[history-stores] ${line}\n`),
+  }) : null
+  if (historyStores) lifetime.own(() => historyStores.close())
+  const historyNote = (agentId) => { try { return historyStores?.runNote(agentId) || '' } catch { return '' } }
   // A level without apps has no gateway tools either: none at all, or the repairs alone.
   const closedTools = (agentId) => ({ 'no-app-access': { list: () => [], call: () => undefined }, 'machine-access': repairs }[levelOf(agentId)])
-  const builtinTools = (agentId) => [...(catchUpTools(agentId)?.list() || []), ...(onboarding?.list(agentId) || []), ...(followUps?.list(agentId) || []), ...(reachOut?.list(agentId) || []), ...(spacesTools?.list(agentId) || []), ...deviceTools.list(agentId), ...phoneTools.list(agentId), ...boxTools.list(), ...secretRequests.list(agentId), ...diskTools.list(), ...driveTools.list(agentId), ...zoneTools.list(), ...(transcribeTools?.list(agentId) || [])]
+  const builtinTools = (agentId) => [...(catchUpTools(agentId)?.list() || []), ...(onboarding?.list(agentId) || []), ...(followUps?.list(agentId) || []), ...(reachOut?.list(agentId) || []), ...(spacesTools?.list(agentId) || []), ...deviceTools.list(agentId), ...phoneTools.list(agentId), ...boxTools.list(), ...secretRequests.list(agentId), ...diskTools.list(), ...driveTools.list(agentId), ...zoneTools.list(), ...(historyStores?.tools.list(agentId) || []), ...(transcribeTools?.list(agentId) || [])]
   // System capability registry (issue 463, capabilities.mjs), on for everyone: the wizard_capabilities tool, the
   // generated kernel index line and the routed run note.
   // The shell's interface manual (wizard-ux issue 1437) is on for everyone; WIZARD_INTERFACE_MANUAL=0 keeps it out.
@@ -3603,7 +3614,7 @@ function buildWizardServer(options, lifetime) {
       builtins: {
         closed: (agentId) => Boolean(closedTools(agentId)),
         list: (agentId) => closedTools(agentId)?.list(agentId) ?? [...builtinTools(agentId), ...capabilities.list(agentId)],
-        call: async (name, args, agentId) => closedTools(agentId) ? closedTools(agentId).call(name, args, agentId) : (await catchUpTools(agentId)?.call(name, args)) ?? (await capabilities.call(name, args, agentId)) ?? (await transcribeTools?.call(name, args, agentId)) ?? (await deviceTools.call(name, args, agentId)) ?? (await phoneTools.call(name, args, agentId)) ?? (await boxTools.call(name, args, agentId)) ?? (await secretRequests.call(name, args, agentId)) ?? diskTools.call(name, args, agentId) ?? driveTools.call(name, args, agentId) ?? zoneTools.call(name, args, agentId) ?? (await supervisorTools?.call(name, args, agentId)) ?? (await followUps?.call(name, args, agentId)) ?? (await reachOut?.call(name, args, agentId)) ?? (await spacesTools?.call(name, args, agentId)) ?? onboarding?.call(name, args, agentId),
+        call: async (name, args, agentId) => closedTools(agentId) ? closedTools(agentId).call(name, args, agentId) : (await catchUpTools(agentId)?.call(name, args)) ?? (await capabilities.call(name, args, agentId)) ?? (await transcribeTools?.call(name, args, agentId)) ?? (await deviceTools.call(name, args, agentId)) ?? (await phoneTools.call(name, args, agentId)) ?? (await boxTools.call(name, args, agentId)) ?? (await secretRequests.call(name, args, agentId)) ?? diskTools.call(name, args, agentId) ?? driveTools.call(name, args, agentId) ?? zoneTools.call(name, args, agentId) ?? historyStores?.tools.call(name, args, agentId) ?? (await supervisorTools?.call(name, args, agentId)) ?? (await followUps?.call(name, args, agentId)) ?? (await reachOut?.call(name, args, agentId)) ?? (await spacesTools?.call(name, args, agentId)) ?? onboarding?.call(name, args, agentId),
       },
       toolFile: [diskFile, driveFile],
       capabilities: (agentId) => capabilities.jobs(agentId),
@@ -4110,7 +4121,7 @@ function buildWizardServer(options, lifetime) {
     try { return channelStoreNow()?.list({ agent }).channels.map(channel => channel.name).filter(name => typeof name === 'string') ?? [] } catch { return [] }
   }
   const routedPresentation = agents ? createRoutedPresentation({ registry: agents, subjects: new SubjectCatalog(options.subjectsPath || ''), spaces: spaceFiling,
-    heavyStatus, heavyNotices, postNames: channelPostNames, trackerNote: (agentId, id) => [trackerNote(agentId, id), ownerDone.noteContext(agentId, id), dailyNote(agentId, id), projectNote(agentId, id), capabilities.runNote(agentId), onboardingNote(id), firstChatNote(), buttonsNote(), quickNote()].filter(Boolean).join('\n') }) : null
+    heavyStatus, heavyNotices, postNames: channelPostNames, trackerNote: (agentId, id) => [trackerNote(agentId, id), ownerDone.noteContext(agentId, id), dailyNote(agentId, id), projectNote(agentId, id), capabilities.runNote(agentId), historyNote(agentId), onboardingNote(id), firstChatNote(), buttonsNote(), quickNote()].filter(Boolean).join('\n') }) : null
   const dismissedFailureStore = new DismissedFailureStore(options.dismissedFailureStatePath ? resolve(String(options.dismissedFailureStatePath)) : '')
   const providerFailureDismissed = record => dismissedFailureStore.isDismissedAfter(record.sessionId, record.createdAt * 1000, record.agent_id)
     || dismissedFailureStore.isDismissed(record.sessionId, record.publicRunId, record.agent_id)
@@ -6936,8 +6947,8 @@ function buildWizardServer(options, lifetime) {
   // Appended to every direct run: the thread's current title and the owner's subject list.
   const runTitleNote = (sessionId) => {
     const appNote = [appProvenanceRunNote(appCatalog()), spaceFiling.runNote('hermes', typeof sessionId === 'string' ? sessionId : '')].filter(Boolean).join('\n')
-    if (typeof sessionId !== 'string' || !sessionId) return [subjectCatalog.runNote(), appNote, trackerNote('hermes', ''), firstChatNote(), buttonsNote(), quickNote()].filter(Boolean).join('\n')
-    return [titleNote(sessionId), subjectCatalog.runNote(servedSubjects.get(sessionId) ?? ''), appNote, heavyNotices('hermes', sessionId), trackerNote('hermes', sessionId), ownerDone.noteContext('hermes', sessionId), dailyNote('hermes', sessionId), projectNote('hermes', sessionId), sweepRunNote(sessionId), catchUpRunNote(sessionId), catchUpAnswerNote(sessionId), dumpRunNote(sessionId), onboardingNote(sessionId), firstChatNote(), buttonsNote(), quickNote()].filter(Boolean).join('\n')
+    if (typeof sessionId !== 'string' || !sessionId) return [subjectCatalog.runNote(), appNote, trackerNote('hermes', ''), historyNote(GATEWAY_MAIN_AGENT), firstChatNote(), buttonsNote(), quickNote()].filter(Boolean).join('\n')
+    return [titleNote(sessionId), subjectCatalog.runNote(servedSubjects.get(sessionId) ?? ''), appNote, heavyNotices('hermes', sessionId), trackerNote('hermes', sessionId), ownerDone.noteContext('hermes', sessionId), dailyNote('hermes', sessionId), projectNote('hermes', sessionId), sweepRunNote(sessionId), catchUpRunNote(sessionId), catchUpAnswerNote(sessionId), dumpRunNote(sessionId), historyNote(GATEWAY_MAIN_AGENT), onboardingNote(sessionId), firstChatNote(), buttonsNote(), quickNote()].filter(Boolean).join('\n')
   }
   const patchHermesTitle = async (sessionId, title, { exact = false, datedAt = null } = {}) => {
     // A title another thread holds is dated, never numbered (James, 8 Nov: no #N). An exact patch never is.
@@ -8718,7 +8729,7 @@ function buildWizardServer(options, lifetime) {
           && sameSecret(String(request.headers.authorization || '').replace(/^Bearer /u, ''), options.heavyToken))
         || (['/wizard/mcp', '/wizard/standard-chats/mcp', '/wizard/v1/agent-context'].includes(url.pathname) && Boolean(bridge?.agentFor(request)))
         // The main Hermes plugins (issues 575 and 577): the heavy token or the main Hermes's own gateway key, as each route checks.
-        || (request.method === 'POST' && /^\/wizard\/internal\/(?:agents|schedules|supervisor|private-first|messaging-replies)\//u.test(url.pathname) && mainPluginCredential(request))
+        || (request.method === 'POST' && /^\/wizard\/internal\/(?:agents|schedules|supervisor|private-first|messaging-replies|history)\//u.test(url.pathname) && mainPluginCredential(request))
         // An app's door to the agent inbox (issue 569) with its own app token; the route still checks its scope.
         || (url.pathname.startsWith('/wizard/v1/agent-inbox') && agentInboxOn() && Boolean(inboxAppOf(request)))
         // An app's wake event (wizard-os issue 634) with its own app token; the route still checks the app's grants.
@@ -9789,7 +9800,7 @@ function buildWizardServer(options, lifetime) {
           const input = parseJsonBody(await readBoundedBody(request, 3 * 1024 * 1024))
           const ifMatch = String(request.headers['if-match'] || '').trim().replace(/^"|"$/gu, '')
           const version = Object.hasOwn(input || {}, 'version') ? input.version : (ifMatch || null)
-          const toolSwitches = () => `${usbPhoneOn()} ${boxStatusOn()}`
+          const toolSwitches = () => `${usbPhoneOn()} ${boxStatusOn()} ${separateHistoryOn()}`
           const before = slug === 'wizard-look' ? toolSwitches() : ''
           sendJson(response, 200, pages.save(slug, file, { text: input?.text, version: version === null ? null : String(version) }, who))
           if (slug === 'wizard-look' && toolSwitches() !== before) bridge?.toolsChanged() // open agent sessions list their tools again
@@ -10023,7 +10034,7 @@ function buildWizardServer(options, lifetime) {
               .map(({ id, name, kind, window, when, nextRun, lastRun, thread, enabled }) => ({ id, name, kind, window, when, nextRun, lastRun, thread, enabled })) })
           } else if (action === 'import-history') {
             // The Importer's "Bring your Wizard" (issue 544): an earlier agent's cron jobs the owner ticked, created paused.
-            sendJson(response, 200, importAgentHistorySchedules(scheduler, { source: value.source, agent: value.agent, jobs: value.jobs }))
+            sendJson(response, 200, importAgentHistorySchedules(scheduler, { source: value.source, agent: value.agent, jobs: value.jobs, separate: value.separate === true }))
           } else if (action === 'cancel') {
             const job = scheduler.get(String(value.schedule_id || ''))
             if (job.thread !== sessionId && value.any_thread !== true) { sendJson(response, 409, { error: 'schedule belongs to another thread; pass any_thread' }); return }
@@ -10080,6 +10091,27 @@ function buildWizardServer(options, lifetime) {
         } catch (error) {
           const status = error instanceof AgentError ? error.status : error?.status
           sendJson(response, Number.isInteger(status) ? status : 500, { ok: false, error: error?.code || error?.error || 'private_first_failed' })
+        }
+        return
+      }
+      if (url.pathname.startsWith('/wizard/internal/history/')) {
+        // Separate history (issue 1103): the import engine in the main Hermes sends a history in, lists the imports and
+        // removes one. Nothing here answers with a history's text or changes who may read it. Same credential and refusal
+        // rules as the schedule tools.
+        const act = historyStores && Object.hasOwn(historyStores.engine, url.pathname.slice('/wizard/internal/history/'.length))
+          ? historyStores.engine[url.pathname.slice('/wizard/internal/history/'.length)] : null
+        if (!act) { sendJson(response, 404, { error: 'not_found' }); return }
+        if (request.method !== 'POST') { sendJson(response, 405, { error: 'method_not_allowed' }); return }
+        if (isAgentIngress(request) || principalOf(request).kind === 'agent' || request.headers.origin || request.headers['sec-fetch-site']
+          || !mainPluginCredential(request)) { sendJson(response, 403, { error: 'history access denied' }); return }
+        try {
+          const value = JSON.parse((await readBoundedBody(request, 8 * 1024 * 1024)).toString('utf8') || '{}')
+          if (!value || typeof value !== 'object' || Array.isArray(value)) { sendJson(response, 400, { error: 'invalid body' }); return }
+          sendJson(response, 200, await act(value), { 'Cache-Control': 'no-store' })
+        } catch (error) {
+          if (error instanceof SyntaxError) { sendJson(response, 400, { error: 'invalid body' }); return }
+          if (!error?.code || !Number.isInteger(error.status)) console.error(`[history-stores] ${error?.message || error}`)
+          sendJson(response, Number.isInteger(error?.status) ? error.status : 500, { error: Number.isInteger(error?.status) ? error.message : 'The history could not be saved. Try again.', code: error?.code })
         }
         return
       }
@@ -10281,6 +10313,27 @@ function buildWizardServer(options, lifetime) {
           const status = Number.isInteger(error?.status) ? error.status : 502
           sendJson(response, status, { ok: false, error: error?.code || error?.error || 'access_levels_failed' })
         }
+        return
+      }
+      const historyRoute = url.pathname.match(/^\/wizard\/v1\/history-stores(?:\/([a-f0-9]{12})\/readers)?$/u)
+      if (historyRoute) {
+        // Who may read which imported history (issue 1103): GET the list, POST {agent, read} for one history. The owner's
+        // own page only, the same rules as /wizard/v1/private-first.
+        if (!historyStores) { sendJson(response, 404, { error: 'not_found' }); return }
+        if (!ownerLike(principal)) { sendJson(response, 403, { error: 'owner_required' }); return }
+        if (requireAccess && !await accessVerified(request, accessVerifier)) { sendJson(response, 403, { error: 'access_required' }); return }
+        if (request.headers['sec-fetch-site'] === 'cross-site') { sendJson(response, 403, { error: 'cross_origin_request' }); return }
+        if (request.method !== (historyRoute[1] ? 'POST' : 'GET')) { sendJson(response, 405, { error: 'method_not_allowed' }); return }
+        // Before a private history opens to an agent that isn't, the owner reads which company would get what it reads.
+        const withCompanies = async (answer) => ({ ...answer, agents: await Promise.all(answer.agents.map(async (agent) => agent.private ? agent : { ...agent, company: providerCompany(await agentProviderOf(agent.id)) })) })
+        try {
+          if (!historyRoute[1]) { sendJson(response, 200, await withCompanies(historyStores.state()), { 'Cache-Control': 'no-store' }); return }
+          const refused = setupWriteRefusal(request, tailnetIngress)
+          if (refused) { sendJson(response, refused, { error: refused === 415 ? 'json_required' : 'cross_origin_request' }); return }
+          const value = parseJsonBody(await readBoundedBody(request, 4 * 1024))
+          if (!value || typeof value !== 'object' || Array.isArray(value)) { sendJson(response, 400, { error: 'invalid body' }); return }
+          sendJson(response, 200, await withCompanies(historyStores.grant(historyRoute[1], value)), { 'Cache-Control': 'no-store' })
+        } catch (error) { sendJson(response, Number.isInteger(error?.status) ? error.status : 500, { error: error?.code || 'history_stores_failed' }) }
         return
       }
       if (url.pathname === '/wizard/v1/private-mode' || url.pathname.startsWith('/wizard/v1/private-mode/') || url.pathname === '/wizard/v1/privacy-check') {

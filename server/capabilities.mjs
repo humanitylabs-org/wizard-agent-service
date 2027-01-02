@@ -73,6 +73,11 @@ export const BUILTIN_JOBS = [
     example: {}, limits: 'Looks, and puts a card in the chat. Only the owner can start it there.',
   },
   {
+    job: 'older history', tool: 'wizard_history__search', provider: { kind: 'agent-service', id: 'wizard-agent-service', name: 'Older history' },
+    words: ['older history', 'earlier agent', 'old chats', 'old agent', 'imported history'], equivalents: [],
+    example: { query: 'boat berth' }, limits: 'Read-only: what the owner brought in from an earlier agent. wizard_history__read opens one item.',
+  },
+  {
     job: 'time zone', tool: 'wizard_time_zone', provider: { kind: 'agent-service', id: 'wizard-agent-service', name: 'Wizard time zone' },
     words: ['time zone', 'timezone', 'local time', 'travelling', 'today'], equivalents: ['pytz', 'tzlocal'],
     example: {}, limits: 'One zone for schedules, Calendar and reports. Pass time_zone to change it when the owner asks.',
