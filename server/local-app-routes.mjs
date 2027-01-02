@@ -4,8 +4,10 @@
 // app's raw loopback port, which the view-URL check rightly refuses, so the app shows as backend-only. This module serves the same paths on the box's own loopback Wizard address and nothing else:
 //   - only a request that came straight to the box's loopback address (Host 127.0.0.1 / localhost / [::1]), never one
 //     through Tailscale Serve or with any Tailscale or Cloudflare identity header, and only from the owner principal;
-//   - never cross-site (Sec-Fetch-Site), and a write needs no Origin or this same loopback origin;
-//   - the app gets no forwarding or Wizard credential headers, so it sees what it sees on its own loopback port today;
+//   - never cross-site (Sec-Fetch-Site), and a write needs no Origin or this same loopback origin. One exception: what
+//     an app page in the shell's sandboxed frame loads by itself (issue 1097, `sandboxedLoad` below), without cookies;
+//   - the app gets no forwarding or Wizard credential headers, and its own loopback address as Host (and as the Origin
+//     of a same-origin request): the address every app trusts, so it sees what it sees on its own loopback port;
 //   - left out: the shell, agents, apps with an owner proof (they need the owner edge) and the shell's own paths.
 // The target is the app's loopback address from apps.json (`view.local` / `view.url`, alongside boxes, where the Agent
 // Service shares the host network) or its address on the app's gateway network (fresh boxes, where the Agent Service
@@ -26,6 +28,8 @@ const INTERNAL_URL = /^http:\/\/([a-z0-9][a-z0-9-]{0,62}):(\d{1,5})(\/[^\s?#]*)?
 const HOP = new Set(['connection', 'keep-alive', 'proxy-connection', 'proxy-authorization', 'proxy-authenticate', 'te', 'trailer',
   'transfer-encoding', 'upgrade', 'forwarded', 'x-real-ip', 'x-wizard-owner-proof', 'x-wizard-shell-token', 'authorization'])
 const DROP_PREFIX = ['x-forwarded-', 'tailscale-', 'cf-']
+// What a sandboxed app page may load by itself (the same list as the App Manager's owner edge, wam/owner_edge.py).
+const SANDBOXED_FILE_DESTS = new Set(['script', 'style', 'image', 'video', 'audio', 'track', 'font'])
 
 function validPort(text) {
   const n = Number(text)
@@ -37,8 +41,9 @@ function pathOk(path) {
   return !RESERVED.has(path.split('/')[1])
 }
 
-/** One app's local route from its apps.json row, or null: {id, path, strip, target}. `address` 'internal' picks
- *  view.internal (Agent Service in a container), anything else the loopback address. */
+/** One app's local route from its apps.json row, or null: {id, path, strip, target, host}. `address` 'internal' picks
+ *  view.internal (Agent Service in a container), anything else the loopback address. `host` is always the app's own
+ *  loopback address, which it trusts as Host wherever it is reached. */
 export function routeOf(app, address = 'local') {
   if (!app || typeof app !== 'object' || !ID.test(String(app.id || ''))) return null
   const id = app.id
@@ -57,7 +62,8 @@ export function routeOf(app, address = 'local') {
   const path = strip ? `/${id}/` : lp
   if (!pathOk(path)) return null
   // The registered loopback host as written (an app may listen on [::1] only).
-  let origin = `http://${host.toLowerCase()}:${validPort(port)}`
+  const ownHost = `${host.toLowerCase()}:${validPort(port)}`
+  let origin = `http://${ownHost}`
   if (address === 'internal') {
     // The page's address inside the app network: `view.internal` when the App Manager writes one, else the app's own
     // `mcp.internal` when its MCP answers on the same published port as the page (apps.json gives both the one port,
@@ -70,7 +76,7 @@ export function routeOf(app, address = 'local') {
     if (!hit) return null
     origin = `http://${hit[1]}:${validPort(hit[2])}`
   }
-  return { id, path, strip, target: origin }
+  return { id, path, strip, target: origin, host: ownHost }
 }
 
 /** Every local route in apps.json, re-read when the file changes. */
@@ -121,7 +127,23 @@ function refused(request, response, status, text) {
   return true
 }
 
+/**
+ * What an app page in the shell's sandboxed frame loads by itself (issue 1097): 'file', 'page' or ''. That frame has an
+ * opaque origin, so the browser marks the page's own scripts, styles, images, media and fonts, and its move to another
+ * of its pages (Claude's sign-in), cross-site with no Origin or `Origin: null`. Another site's page can send the same,
+ * so such a load goes on without cookies and a page that came this way can't be framed by another site. fetch()/XHR
+ * (destination empty), top-level links, writes, WebSockets and a real foreign Origin are never one.
+ */
+function sandboxedLoad(request) {
+  const { 'sec-fetch-site': site, 'sec-fetch-mode': mode, 'sec-fetch-dest': dest, origin } = request.headers
+  if (!['GET', 'HEAD'].includes(request.method) || site !== 'cross-site' || request.headers.upgrade) return ''
+  if (origin !== undefined && origin !== 'null') return ''
+  if (['no-cors', 'cors'].includes(mode) && SANDBOXED_FILE_DESTS.has(dest)) return 'file'
+  return mode === 'navigate' && dest === 'iframe' ? 'page' : ''
+}
+
 function crossSite(request) {
+  if (sandboxedLoad(request)) return false
   const site = request.headers['sec-fetch-site']
   if (site !== undefined && !['same-origin', 'none'].includes(site)) return true
   if (['GET', 'HEAD', 'OPTIONS'].includes(request.method)) return false
@@ -135,6 +157,9 @@ function upstreamHeaders(request, route, upgrade = false) {
     if (HOP.has(k) || DROP_PREFIX.some(p => k.startsWith(p))) continue
     out[k] = v
   }
+  out.host = route.host
+  if (out.origin === `http://${request.headers.host}`) out.origin = `http://${route.host}`
+  if (sandboxedLoad(request)) delete out.cookie
   if (upgrade) { out.connection = 'Upgrade'; out.upgrade = request.headers.upgrade }
   return out
 }
@@ -143,6 +168,18 @@ function upstreamPath(route, rawUrl) {
   const q = rawUrl.indexOf('?')
   const pathname = q < 0 ? rawUrl : rawUrl.slice(0, q), search = q < 0 ? '' : rawUrl.slice(q)
   return (route.strip ? `/${pathname.slice(route.path.length)}` : pathname) + search
+}
+
+/** The app's answer headers for the browser: its own address in a redirect becomes its Wizard path again. */
+function answerHeaders(request, route, upstream) {
+  const headers = { ...upstream }
+  for (const k of ['connection', 'keep-alive', 'transfer-encoding']) delete headers[k]
+  const own = `http://${route.host}/`
+  if (headers.location?.startsWith(own)) headers.location = (route.strip ? route.path : '/') + headers.location.slice(own.length)
+  if (sandboxedLoad(request) === 'page') {
+    headers['content-security-policy'] = [headers['content-security-policy'], "frame-ancestors 'self'"].filter(Boolean)
+  }
+  return headers
 }
 
 /**
@@ -171,9 +208,7 @@ export function serveLocalAppRoute(request, response, { on, routes, tailnetIngre
   const target = new URL(hit.route.target)
   const up = httpRequest({ hostname: target.hostname.replace(/^\[|\]$/gu, ''), port: target.port, method: request.method, path: upstreamPath(hit.route, rawUrl),
     headers: upstreamHeaders(request, hit.route) }, res => {
-    const headers = { ...res.headers }
-    for (const k of ['connection', 'keep-alive', 'transfer-encoding']) delete headers[k]
-    response.writeHead(res.statusCode || 502, headers)
+    response.writeHead(res.statusCode || 502, answerHeaders(request, hit.route, res.headers))
     res.pipe(response)
   })
   up.on('error', () => {
