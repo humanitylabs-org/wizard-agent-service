@@ -76,7 +76,7 @@ IMPORT_DIR = "Imported"
 SKILL_CATEGORY = "imported"
 MAX_JSON = 768 * 1024 * 1024        # one conversations file, uncompressed
 MAX_TEXT = 4 * 1024 * 1024          # memory/SOUL/SKILL.md/project files
-MAX_DB = 2 * 1024 * 1024 * 1024     # a zipped state.db copied to a private temp file
+DB_HEADROOM = 256 * 1024 * 1024       # disk left free after copying a zipped state.db to a private temp file
 MAX_SKILL_FILE = 1024 * 1024
 MAX_SKILL_TOTAL = 10 * 1024 * 1024
 MAX_ATTACHMENT_CHARS = 4000
@@ -472,16 +472,23 @@ class Source:
     def json(self, name: str, limit: int = MAX_JSON):
         return json.loads(self.read(name, limit).decode("utf-8", errors="replace"))
 
-    def local_copy(self, name: str, limit: int) -> tuple[Path, bool]:
-        """A real file for sqlite: the file itself for folders, a private temp copy for zips."""
+    def local_copy(self, name: str) -> tuple[Path, bool]:
+        """A real file for sqlite: the file itself for folders, a private temp copy for zips. A years-long history is
+        several GB even slimmed, so the disk's free space is the limit, not a fixed size."""
         archive, item = self._names[name]
         if not archive:
             return item, False
-        if self.size(name) > limit:
-            raise ValueError(f"{name} is too large to import")
+        need, free = self.size(name) + DB_HEADROOM, shutil.disk_usage(tempfile.gettempdir()).free
+        if need > free:
+            raise ValueError(f"Opening {name} needs {need / 1e9:.1f} GB of free space on your Wizard, and {free / 1e9:.1f} GB "
+                             "is free. Free up some space and try again.")
         fd, tmp = tempfile.mkstemp(prefix="bring-db-", suffix=".db")
-        with os.fdopen(fd, "wb") as out, archive.open(item) as src:
-            shutil.copyfileobj(src, out, 1024 * 1024)
+        try:
+            with os.fdopen(fd, "wb") as out, archive.open(item) as src:
+                shutil.copyfileobj(src, out, 1024 * 1024)
+        except BaseException:
+            os.unlink(tmp)
+            raise
         return Path(tmp), True
 
     def find(self, basename: str) -> list[str]:
@@ -821,7 +828,7 @@ class HermesChats:
     _path, _temporary = None, False
 
     def __init__(self, src: Source, name: str):
-        self._path, self._temporary = src.local_copy(name, MAX_DB)
+        self._path, self._temporary = src.local_copy(name)
 
     def __iter__(self):
         if self._path is None:
@@ -993,7 +1000,7 @@ def _hermes_facts(src: Source, prefix: str) -> list[dict]:
     name = prefix + FACT_DB
     if name not in src.names():
         return []
-    path, temporary = src.local_copy(name, MAX_DB)
+    path, temporary = src.local_copy(name)
     facts = []
     try:
         con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=30)
@@ -1996,7 +2003,7 @@ def import_facts(args: dict) -> dict:
         target = hermes_home() / FACT_DB
         added, created = [], False
         if not target.exists():
-            local, temporary = src.local_copy(prefix + FACT_DB, MAX_DB)
+            local, temporary = src.local_copy(prefix + FACT_DB)
             try:
                 staging = target.with_name(f".{FACT_DB}.bring-{os.getpid()}")
                 source = sqlite3.connect(f"file:{local}?mode=ro", uri=True, timeout=30)
@@ -2967,7 +2974,7 @@ def history_facts(args: dict) -> dict:
             if store_class is not None:
                 store_class(db_path=str(target)).close()
             else:  # the source's own layout, emptied: the table and its full-text triggers, none of its rows
-                local, temporary = src.local_copy(prefix + FACT_DB, MAX_DB)
+                local, temporary = src.local_copy(prefix + FACT_DB)
                 try:
                     source = sqlite3.connect(f"file:{local}?mode=ro", uri=True, timeout=30)
                     dest = sqlite3.connect(str(target))

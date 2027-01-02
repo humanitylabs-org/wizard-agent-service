@@ -16,6 +16,7 @@ import tempfile
 import time
 import types
 import unittest
+import unittest.mock
 import zipfile
 from pathlib import Path
 
@@ -594,6 +595,21 @@ class LargeHistoryTests(unittest.TestCase):
         # 20 MB (scan) and 35 MB (import) here; chat by chat it stays near 5 MB whatever the history's size.
         self.assertLess(scan_peak, text / 2, scan_peak)
         self.assertLess(import_peak, text / 2, import_peak)
+
+    def test_a_zipped_history_is_limited_by_free_disk_not_a_fixed_size(self):
+        # wizard-importer issue 36: a real history is 2.5 GB even slimmed; a fixed 2 GiB limit refused it.
+        big_history_zip(self.base, sessions=5)
+        real = bd.Source.size
+        sizes = unittest.mock.patch.object(bd.Source, 'size', lambda src, name: 3 * 1024 ** 3 if name == 'state.db' else real(src, name))
+        disk = lambda free: unittest.mock.patch.object(bd.shutil, 'disk_usage', lambda _path: types.SimpleNamespace(free=free))
+        with sizes, disk(10 * 1000 ** 3):
+            scan = self.scan('big-backup.zip')
+            self.assertEqual(scan.get('counts', {}).get('chats'), 5, scan)
+        with sizes, disk(2 * 1000 ** 3):
+            scan = self.scan('big-backup.zip')
+            self.assertFalse(scan['success'])
+            self.assertEqual(scan['error'], 'Opening state.db needs 3.5 GB of free space on your Wizard, and 2.0 GB is free. '
+                                            'Free up some space and try again.')
 
     def test_no_temp_copy_of_the_database_is_left_behind(self):
         big_history_zip(self.base, sessions=5)
