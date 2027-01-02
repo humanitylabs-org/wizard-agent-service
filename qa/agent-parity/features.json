@@ -223,7 +223,8 @@
       "fixture": "separate-history",
       "how_to_test": "Through each kind's own gateway credential and transport: a history brought in for main is open to main only; host-profile, container and restricted have no tool and get no text until the owner lets them in, read it then, and lose both when he takes it back. tests/separate-history.node.mjs runs the real import engine on a privacy-mode box; tests/history-stores.test.ts covers search, parts, redo, Undo and the backup.",
       "source_refs": ["server/history-stores.mjs", "server/service.mjs"],
-      "reference_tests": ["tests/separate-history.node.mjs", "tests/history-stores.test.ts", "qa/agent-parity/server-checks.mjs"]
+      "reference_tests": ["tests/separate-history.node.mjs", "tests/history-stores.test.ts", "qa/agent-parity/server-checks.mjs"],
+      "policy_exemptions": []
     },
     {
       "id": "external-drive-tool",
