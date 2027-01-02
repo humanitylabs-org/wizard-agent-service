@@ -1453,11 +1453,45 @@ class ClaudeLoginFollowsEngineTest(unittest.TestCase):
             with mock.patch.object(Path, "replace", side_effect=PermissionError()), mock.patch.object(ar, "docker_cmd", lambda a: ["docker", *a]):
                 with mock.patch.object(ar.subprocess, "run", run(0)):
                     driver._clean_recipes(agent)
-                with mock.patch.object(ar.subprocess, "run", run(1)), self.assertRaisesRegex(ar.RuntimeFailure, "recipe_write_failed"):
+                with mock.patch.object(ar.subprocess, "run", run(1)), self.assertRaisesRegex(ar.RuntimeFailure, "recipe_unreachable"):
                     driver._clean_recipes(agent)
             cmd, text = calls[0]
             self.assertEqual((cmd[:4], cmd[-1]), (["docker", "exec", "-i", "runtipi"], "/data/apps/wizardapps/agent-phil/docker-compose.yml"))
             self.assertNotIn("claude", text)
+
+    def test_a_recipe_that_cant_be_read_never_restarts_the_agent(self):
+        with tempfile.TemporaryDirectory() as d:
+            driver = self.driver(d, self.VOLUME)
+            self.agent(d); recipe = self.old_recipe(d, "agent-phil")
+            order = self.reconciling(driver, self.runtipi({}))
+            driver._mounts = lambda agent, service: {"/claude": "wizard-ai-accounts-claude"}
+            text = recipe.read_text()
+            with mock.patch.object(Path, "read_text", autospec=True, side_effect=self.closed(recipe)), \
+                    mock.patch.object(ar, "docker_cmd", lambda a: ["docker", *a]):
+                for code, stdout, outcome in ((1, "", "retry"), (0, "{broken", "retry"), (0, text, "restarted")):
+                    done = subprocess.CompletedProcess([], code, stdout, "no")
+                    with mock.patch.object(ar.subprocess, "run", lambda cmd, **kw: done):
+                        self.assertEqual((driver.reconcile_claude_logins(), len(order)), ({"phil": outcome}, 2 * (outcome == "restarted")))
+
+    @staticmethod
+    def closed(closed):
+        real = Path.read_text
+        def read(path, *args, **kw):
+            if path == closed:
+                raise PermissionError(13, "Permission denied")
+            return real(path, *args, **kw)
+        return read
+
+    def test_what_a_running_container_mounts(self):
+        mounts = [{"Type": "volume", "Name": "v", "Source": "/var/lib/docker/v", "Destination": "/a"},
+                  {"Type": "bind", "Source": "/home/owner/.claude", "Destination": "/claude-app"}]
+        with tempfile.TemporaryDirectory() as d:
+            driver, agent = self.driver(d, None), self.agent(d)
+            del driver._mounts
+            for ids, expected in (("one\n", {"/a": "v", "/claude-app": "/home/owner/.claude"}), ("", None), ("one\ntwo\n", None)):
+                answers = {"ps": ids, "inspect": json.dumps(mounts)}
+                with mock.patch.object(ar, "docker", lambda args, **kw: subprocess.CompletedProcess(args, 0, answers[args[0]], "")):
+                    self.assertEqual(driver._mounts(agent, "agent-phil"), expected)
 
     def test_a_restart_that_failed_after_the_files_were_saved_is_tried_again(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1496,17 +1530,19 @@ class ClaudeLoginFollowsEngineTest(unittest.TestCase):
                 self.assertEqual(ar.RestrictedDriver.claude_source(restricted, container), None)   # not restricted
 
     def test_the_engine_source_comes_from_the_running_engines_mount(self):
-        records = [json.dumps({"Config": {"Labels": {"com.docker.compose.service": "wizard-claude-engine"}},
-                               "State": {"Running": True},
-                               "Mounts": [{"Type": "bind", "Source": "/home/owner/.claude", "Destination": "/claude"}]})]
         calls = []
-        def fake(args, **kw):
-            calls.append(args)
-            out = "abc\n" if args[0] == "ps" else "\n".join(records)
-            return subprocess.CompletedProcess(args, 0, out, "")
-        with mock.patch.object(ar, "docker", fake):
+        def engine(folder):
+            record = json.dumps({"Config": {"Labels": {"com.docker.compose.service": "wizard-claude-engine"}}, "State": {"Running": True},
+                                 "Mounts": [{"Type": "bind", "Source": folder, "Destination": "/claude"}]})
+            return mock.patch.object(ar, "docker", lambda args, **kw: (calls.append(args[0]), subprocess.CompletedProcess(
+                args, 0, "abc\n" if args[0] == "ps" else record, ""))[1])
+        with engine("/home/owner/.claude"):
             self.assertEqual(ar.engine_claude_source(ar.load_claude_source(ar.RESTRICTED_DIR)), self.HOST)
-        self.assertEqual([c[0] for c in calls], ["ps", "inspect"])
+        self.assertEqual(calls, ["ps", "inspect"])
+        # CLAUDE_CONFIG_DIR may name any folder, and `wam alongside` binds the engine to it.
+        for folder, found in (("/home/owner/.claude", True), ("/home/owner/claude-work", True), ("/root/.claude", True), ("/", False), ("", False)):
+            with engine(folder):
+                self.assertEqual(ar.running_claude_source(), {"type": "bind", "source": folder} if found else None)
 
 
 def load_tests(loader, tests, pattern):   # issue 1089: the access levels and the main agent, in the one file CI runs here

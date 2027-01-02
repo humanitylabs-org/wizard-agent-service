@@ -269,8 +269,8 @@ class LevelDriver:
             return   # the Claude app is stopped or missing; apply() says so
         login, services["claude-login"], own = claude_login(self.rt, self.image, found, uid, gid)
         volumes.update(own)
-        service["volumes"].append(f"{login}:/run/claude-login:ro")
-        service["environment"]["CLAUDE_SUBSCRIPTION_DIRECTSDK_CONFIG_DIR"] = "/run/claude-login"
+        service["volumes"].append(f"{login}:{self.rt.CLAUDE_LOGIN}:ro")
+        service["environment"][self.rt.CLAUDE_ENV] = self.rt.CLAUDE_LOGIN
         service["depends_on"] = ["claude-login"]
 
     def _chatgpt(self, services: dict, volumes: dict) -> None:

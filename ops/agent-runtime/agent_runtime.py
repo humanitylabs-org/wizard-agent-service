@@ -396,10 +396,11 @@ def load_claude_source(runtime_dir: Path):
     return module
 
 
-def engine_claude_source(module) -> dict | None:
+def engine_claude_source(module, any_folder: bool = False) -> dict | None:
     """The running Claude engine's exact /claude mount, resolved by the vendored claude_source.py (`module`): the
     app's own volume, or the folder it binds (alongside: the host's ~/.claude, wam claude_login.py). None when no
-    single engine runs or Docker can't say. Only mount metadata is read, never the app's env or a token."""
+    single engine runs or Docker can't say. Only mount metadata is read, never the app's env or a token. `any_folder`:
+    the owner's Claude folder may have a name of its own (CLAUDE_CONFIG_DIR), which the vendored resolver refuses."""
     try:
         ids = docker(["ps", "-q", "--filter", "label=com.docker.compose.service=" + module.ENGINE_SERVICE],
                      timeout=30).stdout.split()
@@ -410,14 +411,19 @@ def engine_claude_source(module) -> dict | None:
                '{{json (index .Config.Labels "com.docker.compose.service")}}}},'
                '"State":{"Running":{{json .State.Running}}},"Mounts":{{json .Mounts}}}')
         records = docker(["inspect", "--format", fmt, *ids], timeout=30).stdout.splitlines()
-        return module.resolve([json.loads(line) for line in records])
+        engines = [json.loads(line) for line in records]
+        found = module.resolve(engines)
+        if found or not any_folder or len(engines) != 1:
+            return found
+        binds = [m.get("Source") or "" for m in engines[0]["Mounts"] if m.get("Destination") == CLAUDE_TARGET and m.get("Type") == "bind"]
+        return {"type": "bind", "source": binds[0]} if len(binds) == 1 and len(Path(binds[0]).parts) > 1 and Path(binds[0]).is_absolute() else None
     except (RuntimeFailure, subprocess.TimeoutExpired, ValueError, TypeError):
         return None
 
 
 def running_claude_source() -> dict | None:
     try:
-        return engine_claude_source(load_claude_source(RESTRICTED_DIR))
+        return engine_claude_source(load_claude_source(RESTRICTED_DIR), any_folder=True)
     except (RuntimeFailure, OSError):
         return None
 
@@ -1080,16 +1086,24 @@ class RuntipiDriver:
         it. An agent keeps the recipe it was installed with, and an override can't take a mount away."""
         main, _ = service_names(agent)
         app_id, found = agent["runtime"]["app_id"], []
-        for rel in (Path("apps") / STORE / app_id, Path("repos") / STORE / "apps" / app_id):
+        try:
+            root = Path(self.cli.Config().runtipi_root)
+        except Exception:  # noqa: BLE001  (no wam config: no installed recipe either, as in _builder_source)
+            return found
+        for path in (root / "apps" / STORE / app_id / "docker-compose.yml", root / "repos" / STORE / "apps" / app_id / "docker-compose.yml"):
             try:
-                path = Path(self.cli.Config().runtipi_root) / rel / "docker-compose.yml"
                 text = path.read_text()
-                loads, dumps = _override_codec(text)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                text = self._in_runtipi('cat "$1"', path)
+            loads, dumps = _override_codec(text)
+            try:
                 doc = loads(text)
                 before = copy.deepcopy(doc)
                 strip_claude_login(doc, main)
-            except Exception:  # noqa: BLE001  (no readable recipe there, as in _recipe_service)
-                continue
+            except Exception:  # noqa: BLE001  (never restart an agent for a mount we can't take out)
+                raise RuntimeFailure("recipe_unreadable") from None
             if doc != before:
                 found.append((path, dumps(doc)))
         return found
@@ -1101,14 +1115,18 @@ class RuntipiDriver:
                 fresh.write_text(text)
                 fresh.chmod(path.stat().st_mode & 0o777)
                 fresh.replace(path)
-            except OSError:   # Runtipi wrote it, as root: through its container, like _stock_recipe
-                inside = Path("/data") / path.relative_to(Path(self.cli.Config().runtipi_root))
-                run = subprocess.run(docker_cmd(["exec", "-i", "runtipi", "sh", "-c",
-                                                 'cat > "$1.wizard-tmp" && mv "$1.wizard-tmp" "$1"', "_", str(inside)]),
-                                     input=text, capture_output=True, text=True, timeout=60)
-                if run.returncode:
-                    sys.stderr.write(f"[agent-runtime] could not rewrite {path}: {(run.stderr or '').strip()[:200]}\n")
-                    raise RuntimeFailure("recipe_write_failed") from None
+            except OSError:
+                self._in_runtipi('cat > "$1.wizard-tmp" && mv "$1.wizard-tmp" "$1"', path, text)
+
+    def _in_runtipi(self, script: str, path: Path, text: str = "") -> str:
+        """`script` on one of Runtipi's own files ($1), as root in its container, like _stock_recipe."""
+        inside = Path("/data") / path.relative_to(Path(self.cli.Config().runtipi_root))
+        run = subprocess.run(docker_cmd(["exec", "-i", "runtipi", "sh", "-c", script, "_", str(inside)]),
+                             input=text, capture_output=True, text=True, timeout=60)
+        if run.returncode:
+            sys.stderr.write(f"[agent-runtime] could not reach {path}: {(run.stderr or '').strip()[:200]}\n")
+            raise RuntimeFailure("recipe_unreachable")
+        return run.stdout
 
     def _override(self, agent: dict, rt, claude_source=False) -> None:
         doc = {"services": {}}
