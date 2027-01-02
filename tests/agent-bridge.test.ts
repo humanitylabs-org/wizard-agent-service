@@ -505,7 +505,7 @@ describe('agent bridge: MCP gateway', () => {
     const call = keyed.calls.find((c) => c.method === 'tools/call')
     expect(call.agent).toBe('hermes')
     expect(decodeURIComponent(call.label).length).toBeGreaterThan(0)
-    expect(keyed.calls.filter((c) => c.method !== 'tools/call').every((c) => c.agent === '')).toBe(true)
+    expect(keyed.calls.filter((c) => c.method === 'tools/list').every((c) => c.agent === 'hermes')).toBe(true) // wizard-os issue 2076
     for (const other of [plain, bad]) {
       expect(other.calls.length).toBeGreaterThan(0)
       expect(other.calls.every((c) => c.grant === '' && c.auth === '' && c.agent === '' && c.label === '')).toBe(true)

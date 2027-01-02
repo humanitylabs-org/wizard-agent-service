@@ -5148,11 +5148,13 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
     // Issue 435: tools/list carries SEP-2549 cache hints so Hermes `lazy: true` can register app tools at chat start.
     // A complete discovery is cacheable for a day; an app that cannot answer makes the whole list ttlMs 0.
     const { createServer } = await import('node:http')
+    let asked = null, perAgent = false // what the app was told on its last tools/list; does it list by level?
     const app = createServer((req, res) => {
       let body = ''; req.on('data', c => { body += c }); req.on('end', () => {
         const msg = JSON.parse(body || '{}')
         if (msg.id === undefined) { res.writeHead(202); return res.end() }
-        const result = msg.method === 'tools/list' ? { tools: [{ name: 'make_short', description: 'Synthetic', inputSchema: { type: 'object', properties: {} } }] } : { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'parity-video', version: '1' } }
+        if (msg.method === 'tools/list') asked = { key: req.headers['x-wizard-grant'], agent: req.headers['x-wizard-agent'], since: req.headers['x-wizard-agent-since'] }
+        const result = msg.method === 'tools/list' ? { ...(perAgent ? { _meta: { 'wizard/per_agent': true } } : {}), tools: [{ name: 'make_short', description: 'Synthetic', inputSchema: { type: 'object', properties: {} } }] } : { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'parity-video', version: '1' } }
         res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }))
       })
     })
@@ -5179,6 +5181,19 @@ z.close(); sys.stdout.buffer.write(b.getvalue())`
       assert.ok(healthy.tools.some(t => t.name === 'parity_video__make_short'), `${s.kind}: app tool listed`)
       assert.equal(healthy.ttlMs, 24 * 60 * 60 * 1000, `${s.kind}: complete discovery is cacheable for a day`)
       assert.equal(healthy.cacheScope, 'private')
+      assert.deepEqual(asked, { key: undefined, agent: undefined, since: undefined }, `${s.kind}: an app without a key is told nothing about the agent`)
+      // wizard-os issue 2076: an app we hold a key for is told which agent asks and since when it exists, and a list
+      // made for that agent's level is good for a minute, not a day.
+      const grants = join(osHome, 'grants', 'agent-service.json'), key = 'd4'.repeat(32)
+      mkdirSync(join(osHome, 'grants'), { recursive: true })
+      writeFileSync(grants, JSON.stringify({ outgoing: { 'parity-video': key } }), { mode: 0o600 })
+      perAgent = true; await s.restart()
+      const own = await list()
+      assert.ok(own.tools.some(t => t.name === 'parity_video__make_short'), `${s.kind}: its own list`)
+      assert.equal(own.ttlMs, 60_000, `${s.kind}: a list by level is not kept for a day`)
+      assert.deepEqual([asked.key, asked.agent], [key, s.kind === 'main' ? 'hermes' : s.id], `${s.kind}: the gateway names this agent with its key`)
+      assert.match(String(asked.since), s.kind === 'main' ? /^undefined$/u : /^[1-9]\d{9}$/u, `${s.kind}: when it was made`)
+      rmSync(grants); perAgent = false
       install([video, down], ['parity-video', 'parity-down']); await s.restart()
       const partial = await list()
       assert.ok(partial.tools.some(t => t.name === 'parity_video__make_short'), `${s.kind}: answering app still listed`)
