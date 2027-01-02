@@ -1254,6 +1254,7 @@ def _update(import_id: str, change) -> dict:
 STOPPED = ("It stopped part way: your agent restarted before it finished, often because it ran out of memory. "
            "Undo removes what came in, or tap it again to bring in the rest.")
 _JOURNALS: dict = {}  # (state dir, import id) -> [open file, depth], this process's running imports
+_IMPORT_STEP: dict = {}  # (state dir, import id) -> {"step", "facts"}: the part the Importer's import is on now
 
 
 def _journal_path(import_id: str) -> Path:
@@ -1313,6 +1314,18 @@ def _wrote(import_id: str, rel: str) -> None:
     if item:
         item[0].write(rel + "\n")
         item[0].flush()
+
+
+def _import_progress(import_id: str) -> dict:
+    """Where a running import is, for the imports list (wizard-importer issue 37): the chats written so far, from the
+    journal (so an import in another process counts too), and the part and facts this process is on."""
+    now = _IMPORT_STEP.get((str(_state_dir()), import_id)) or {}
+    try:
+        with open(_journal_path(import_id), encoding="utf-8") as journal:
+            chats = sum("/Chats/" in line for line in journal)
+    except OSError:  # it just finished: the row already says what came in
+        return {}
+    return {"step": now.get("step") or ("chats" if chats else ""), "archived_chats": chats, "facts_added": now.get("facts", 0)}
 
 
 def _is_running(import_id: str) -> bool:
@@ -2038,7 +2051,7 @@ def import_facts(args: dict) -> dict:
                 if staging_left.exists():
                     staging_left.unlink()
         else:
-            added = _merge_facts(target, facts)
+            added = _merge_facts(target, facts, import_id)
         prior = _registry().get(import_id, {}).get("facts_added") or []
         _record(import_id, source=_source_field(path), kind=kind,
                 facts_added=sorted(set(prior) | set(added)), facts_created=created or bool(
@@ -2050,7 +2063,8 @@ def import_facts(args: dict) -> dict:
         src.close()
 
 
-def _merge_facts(target: Path, facts: list[dict]) -> list[str]:
+def _merge_facts(target: Path, facts: list[dict], import_id: str = "") -> list[str]:
+    now = _IMPORT_STEP.get((str(_state_dir()), import_id), {})
     store_class = _fact_store_class()
     con = sqlite3.connect(str(target), timeout=30)
     try:
@@ -2067,6 +2081,7 @@ def _merge_facts(target: Path, facts: list[dict]) -> list[str]:
                 store._conn.execute("UPDATE facts SET trust_score = ? WHERE fact_id = ?", (fact["trust"], fact_id))
                 store._conn.commit()
                 added.append(fact["content"])
+                now["facts"] = len(added)
         finally:
             store.close()
         return added
@@ -2077,6 +2092,7 @@ def _merge_facts(target: Path, facts: list[dict]) -> list[str]:
                 con.execute("INSERT INTO facts (content, category, tags, trust_score) VALUES (?, ?, ?, ?)",
                             (fact["content"], fact["category"], fact["tags"], fact["trust"]))
                 added.append(fact["content"])
+                now["facts"] = len(added)
             except sqlite3.IntegrityError:
                 continue
         con.commit()
@@ -2316,10 +2332,14 @@ def run_import(args: dict) -> dict:
     with _running(import_id):  # from here a hard stop is seen on the next read of the list (issue 15)
         _record(import_id, import_started_at=int(time.time()), import_parts=[name for name, _s in steps], via="importer",
                 import_failed_at=None, import_error=None, import_errors=None)
+        now = _IMPORT_STEP[(str(_state_dir()), import_id)] = {"step": "", "facts": 0}
         try:
             for name, step in steps:
+                now["step"] = name
                 try:
                     done[name] = step()
+                    if name == "facts":  # a store copied whole never counted one by one
+                        now["facts"] = done[name].get("facts_added") or 0
                     if isinstance(done[name], dict) and done[name].get("file_error"):
                         errors[name] = done[name]["file_error"]
                 except (ValueError, OSError, ImportError, zipfile.BadZipFile, json.JSONDecodeError,
@@ -2328,6 +2348,8 @@ def run_import(args: dict) -> dict:
         except BaseException as error:  # anything else (out of memory, a stop): the list says it failed, and why
             _record(import_id, import_failed_at=int(time.time()), import_error=_why(error), import_errors=errors or None)
             raise
+        finally:
+            _IMPORT_STEP.pop((str(_state_dir()), import_id), None)
         made = (done.get("chats", {}).get("chats_written"), done.get("skills", {}).get("documents"),
                 done.get("facts", {}).get("facts_added"), done.get("schedules", {}).get("created")) if history else ()
         _record(import_id, imported_at=int(time.time()), via="importer", import_errors=errors or None,
@@ -2695,13 +2717,18 @@ def _hand_backup_to_later(import_id: str, key: str, info: dict) -> bool:
 def status(_args: dict) -> dict:
     _settle_stopped()
     reg = _registry()
-    return {"imports": [{"import_id": k, **dict(zip(("state", "error"), _state_of(k, v))), **{f: v.get(f) for f in (
+    rows = [{"import_id": k, **dict(zip(("state", "error"), _state_of(k, v))), **{f: v.get(f) for f in (
         "kind", "source", "scanned_at", "archived_at", "chats", "archived_chats", "imported_at", "via")},
+        "started_at": v.get("import_started_at"), "errors": v.get("import_errors") or {},
         "label": SOURCES.get(v.get("kind"), ""), "skills_installed": len(v.get("skills_installed") or []),
         "memories_added": len(v.get("memory_added") or []), "personality": bool(v.get("soul")),
         "facts_added": len(v.get("facts_added") or []), "history": bool(v.get("history")),
         "schedules_created": len(v.get("schedules_created") or []),
-        "about": bool(v.get("about"))} for k, v in reg.items()]}
+        "about": bool(v.get("about"))} for k, v in reg.items()]
+    for row in rows:
+        if row["state"] == "importing":  # so far, not what an earlier run of the same import left
+            row.update(_import_progress(row["import_id"]))
+    return {"imports": rows}
 
 
 # ---------------------------------------------------------------------------- Bring your Wizard (history mode)
@@ -2993,7 +3020,7 @@ def history_facts(args: dict) -> dict:
                     if temporary:
                         os.unlink(local)
             os.chmod(target, 0o600)
-        added = _merge_facts(target, facts)
+        added = _merge_facts(target, facts, import_id)
         prior = _registry().get(import_id, {})
         _record(import_id, facts_added=sorted(set(prior.get("facts_added") or []) | set(added)),
                 facts_created=bool(prior.get("facts_created")) or created)
