@@ -3128,7 +3128,8 @@ def history_schedules(args: dict) -> dict:
         row = {"id": job["id"], "name": job["name"], "schedule": job["schedule"], "prompt": job["prompt"],
                "skills": job["skills"], **({"timezone": job["timezone"]} if job["timezone"] else {})}
         try:
-            answer = _scheduler_call("import-history", {"source": import_id, "agent": agent, "jobs": [row]})
+            answer = _scheduler_call("import-history", {"source": import_id, "agent": agent, "jobs": [row],
+                                                        **({"separate": True} if args.get("separate") else {})})
             result = (answer.get("results") or [{}])[0]
         except Exception as error:  # noqa: BLE001 - one job never loses the others
             result = {"status": f"not imported: {_plain(error) if isinstance(error, OSError) else error}"}
@@ -3178,15 +3179,14 @@ def _history_call(action: str, value: dict, timeout: float = 120) -> dict:
 
 
 def _separate_history() -> dict | None:
-    """The agent the next history goes to, or None while the switch is off. Once it was on, a Service that doesn't answer
-    stops the import: a private history must never fall back into this agent's own memory."""
+    """The agent the next history goes to, or None while the switch is off. Only the Service knows, so on a box that has
+    one, no answer stops the import: a private history must never fall back into this agent's own memory."""
     marker = own_home() / "cache" / "bring-data" / "separate-history"
-    try:
-        answer = _history_call("list", {}, 20) if all(_schedule_service()) else {}
-    except ValueError:
-        if marker.exists():
-            raise
-        return None
+    if not all(_schedule_service()):
+        if marker.exists() or os.environ.get("WIZARD_MCP_TOKEN", "").strip():  # it has one, its address can't be read now
+            raise ValueError(NO_HISTORY_SERVICE)
+        return None  # a Hermes that was never linked to an Agent Service
+    answer = _history_call("list", {}, 20)
     if not answer.get("on"):
         if not read_only():
             marker.unlink(missing_ok=True)
@@ -3300,7 +3300,7 @@ def _separate_steps(path, import_id: str, args: dict, agent: dict, send: _Histor
         steps.append(("about", ["about"], lambda: _separate_about(about, send)))
     if isinstance(args.get("schedules"), list) and args["schedules"]:
         owner = "main" if agent.get("id") == "hermes" else agent.get("id")
-        steps.append(("schedules", [], lambda: history_schedules({"import_id": import_id, "ids": args["schedules"][:50], "agent": owner})))
+        steps.append(("schedules", [], lambda: history_schedules({"import_id": import_id, "ids": args["schedules"][:50], "agent": owner, "separate": True})))
     return steps
 
 
@@ -3356,9 +3356,9 @@ def _run_separate(import_id: str, args: dict, agent: dict) -> dict:
             _IMPORT_STEP.pop((str(_state_dir()), import_id), None)
         if sealed and agent.get("private") and not errors:
             done["export"] = _hand_over_export(import_id, path)
-        counts = sealed.get("counts") or {}
-        _record(import_id, imported_at=int(time.time()), import_errors=errors or None, archived_chats=counts.get("chat", 0),
-                separate_counts=counts)
+        counts = sealed.get("counts")  # nothing sealed this time: what came in before is still there
+        _record(import_id, imported_at=int(time.time()), import_errors=errors or None,
+                **({"archived_chats": counts.get("chat", 0), "separate_counts": counts} if counts else {}))
     return {"import_id": import_id, "done": done, "errors": errors, "separate": agent}
 
 

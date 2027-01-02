@@ -10034,7 +10034,7 @@ function buildWizardServer(options, lifetime) {
               .map(({ id, name, kind, window, when, nextRun, lastRun, thread, enabled }) => ({ id, name, kind, window, when, nextRun, lastRun, thread, enabled })) })
           } else if (action === 'import-history') {
             // The Importer's "Bring your Wizard" (issue 544): an earlier agent's cron jobs the owner ticked, created paused.
-            sendJson(response, 200, importAgentHistorySchedules(scheduler, { source: value.source, agent: value.agent, jobs: value.jobs }))
+            sendJson(response, 200, importAgentHistorySchedules(scheduler, { source: value.source, agent: value.agent, jobs: value.jobs, separate: value.separate === true }))
           } else if (action === 'cancel') {
             const job = scheduler.get(String(value.schedule_id || ''))
             if (job.thread !== sessionId && value.any_thread !== true) { sendJson(response, 409, { error: 'schedule belongs to another thread; pass any_thread' }); return }

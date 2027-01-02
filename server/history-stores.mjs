@@ -209,7 +209,7 @@ export function createHistoryStores({ root, on, agents, mainId, filesRoot = '', 
   async function remove({ import_id: id }) {
     abort({ import_id: id })
     const value = store(id), back = []
-    if (!value) return { ok: true, removed: null, restored: back }
+    if (!value) { rmSync(dir(id), { recursive: true, force: true }); return { ok: true, removed: null, restored: back } }
     for (const path of value.export ?? []) {
       const from = join(dir(id), 'export', basename(path))
       if (!existsSync(from)) continue

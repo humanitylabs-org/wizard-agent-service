@@ -180,6 +180,11 @@ class HistoryTests(unittest.TestCase):
 
         bd._scheduler_call = fake
         self.addCleanup(setattr, bd, '_scheduler_call', real)
+        # No Agent Service here (asking a Hermes on this machine for one would fill self.home): tests/separate-history.node.mjs
+        # has the real one.
+        linked = unittest.mock.patch.object(bd, '_schedule_service', return_value=('', ''))
+        linked.start()
+        self.addCleanup(linked.stop)
 
     def tearDown(self):
         for k, v in self.env.items():
@@ -228,7 +233,7 @@ class HistoryTests(unittest.TestCase):
         blob = self.written() + json.dumps(scan) + json.dumps(result) + json.dumps(self.facts_here())
         for never in (CANARY, 'SECOND PROFILE', 'second-skill', 'evil'):
             self.assertNotIn(never, blob)
-        self.assertEqual(list((self.home / 'skills').rglob('SKILL.md')), [])  # no active skill, nothing from plugins/
+        self.assertFalse((self.home / 'skills').exists())             # no active skill, nothing from plugins/
         self.assertFalse((self.home / 'SOUL.md').exists())            # the history, not the agent
         self.assertNotIn('personality', result['done'])
 

@@ -26,6 +26,7 @@ INSERT INTO facts VALUES (1, 'The boat is moored at berth Quillon-77', 'general'
 with zipfile.ZipFile(out, 'w') as z:
     z.write(state, 'state.db'); z.write(facts, 'memory_store.db')
     z.writestr('SOUL.md', 'You are Old Faithful.'); z.writestr('memories/USER.md', 'Lives near Lake Orrin.')
+    z.writestr('cron/jobs.json', '{"jobs": [{"id": "job1", "name": "Water plants", "prompt": "Say water", "skills": ["brew"], "schedule": {"kind": "cron", "expr": "0 9 * * *"}, "enabled": true}]}')
     z.writestr('skills/tea/brew/SKILL.md', '---\\nname: brew\\ndescription: Oolong\\n---\\nUse 92 degrees.')
 import os; os.unlink(state); os.unlink(facts)
 `
@@ -36,10 +37,10 @@ print('\\n' + (bd.handle if sys.argv[2] == 'tool' else lambda a: bd.handle_app(s
 `
 const python = promisify(execFile)
 
-async function box(t, separateHistory, files = '') {
-  const s = await scene('container', { agentBridge: true, mcpToken: MAIN_KEY, agentGatewayUrl: 'http://gateway/wizard/mcp', bridgeWriteSkills: false, bridgeWatchMs: 0, separateHistory })
+async function box(t, separateHistory) {
+  const s = await scene('container', { agentBridge: true, mcpToken: MAIN_KEY, agentGatewayUrl: 'http://gateway/wizard/mcp', bridgeWriteSkills: false, bridgeWatchMs: 0, separateHistory, followUpParity: true })
   t.after(() => s.close())
-  const os = join(s.root, 'os'), home = join(s.root, 'standard-home'), filesRoot = files || join(s.root, 'files')
+  const os = join(s.root, 'os'), home = join(s.root, 'standard-home'), filesRoot = join(s.root, 'files')
   mkdirSync(home, { recursive: true }); mkdirSync(join(filesRoot, 'Inbox'), { recursive: true })
   const agentFile = join(os, 'agents', s.id, 'agent.json')
   const setAgent = (change) => writeFileSync(agentFile, JSON.stringify({ ...JSON.parse(readFileSync(agentFile, 'utf8')), ...change }))
@@ -73,8 +74,11 @@ test('privacy mode: the private agent reads the history, the standard agent only
   const scan = await b.engine('scan', { path: 'Inbox/old.zip', history: true })
   assert.equal(scan.into, 'Private Main Agent', 'said before anything is brought in')
   assert.deepEqual(scan.separate, { id: b.s.id, label: 'Private Main Agent', private: true })
-  const done = await b.engine('import', { import_id: scan.import_id, chats: true, skills: 'all', facts: true, about: { facts: ['Likes the Zephyr Lantern festival'], text: '' } })
+  const done = await b.engine('import', { import_id: scan.import_id, chats: true, skills: 'all', facts: true, schedules: ['job1'], about: { facts: ['Likes the Zephyr Lantern festival'], text: '' } })
   assert.deepEqual(done.errors, {})
+  const jobs = (await (await fetch(`${b.s.origin()}/wizard/v1/schedules`, { headers: b.s.ownerHeaders })).json()).schedules
+  assert.deepEqual(jobs.map((job) => [job.agent, job.enabled]), [[b.s.id, false]], JSON.stringify(done.done.schedules))
+  assert.match(jobs[0].prompt, /wizard_history__search/u); assert.doesNotMatch(jobs[0].prompt, /Files\/Imported/u)
   assert.equal(done.done.chats.chats_written, 1); assert.equal(done.done.facts.facts_added, 2); assert.equal(done.done.skills.documents, 1)
   assert.deepEqual(done.done.export, { moved: true })
 
@@ -126,6 +130,11 @@ test('a standard main agent gets the same separate history, outside its own memo
 
 test('the main agent changed after the preview, or the Service is away: nothing lands anywhere else', async (t) => {
   const b = await box(t, true)
+  const first = b.s.origin
+  b.s.origin = () => 'http://127.0.0.1:9' // the very first import: nobody ever said the switch is on
+  const early = await b.engine('scan', { path: 'Inbox/old.zip', history: true })
+  b.s.origin = first
+  assert.equal(early.success, false); assert.match(early.error, /can't be reached/u)
   const scan = await b.engine('scan', { path: 'Inbox/old.zip', history: true })
   b.setMain('hermes')
   const refused = await b.engine('import', { import_id: scan.import_id, chats: true, facts: true })
@@ -136,6 +145,17 @@ test('the main agent changed after the preview, or the Service is away: nothing 
   b.s.origin = origin
   assert.equal(away.success, false); assert.match(away.error, /can't be reached/u)
   assert.ok(!existsSync(join(b.filesRoot, 'Imported')))
+})
+
+test('a second run that brings nothing new keeps what the list says', async (t) => {
+  const b = await box(t, true)
+  b.setMain('hermes')
+  const scan = await b.engine('scan', { path: 'Inbox/old.zip', history: true })
+  await b.engine('import', { import_id: scan.import_id, chats: true, facts: true })
+  await b.engine('import', { import_id: scan.import_id, schedules: ['job1'] })
+  const [row] = (await b.engine('status')).imports
+  assert.deepEqual([row.archived_chats, row.facts_added, row.schedules_created], [1, 2, 1])
+  assert.equal(await b.knows('standard'), 3)
 })
 
 test('switched off, the import does exactly what it did', async (t) => {

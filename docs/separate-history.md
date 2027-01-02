@@ -32,8 +32,9 @@ agent that may read one also gets a line in its run note, so it searches before 
 ## Worth knowing
 
 - The preview names the agent. If the main agent changes before the import starts, the import stops and asks to look again.
-- If the Service does not answer while the switch is on, the import stops. It never falls back to the old way.
+- On a box with an Agent Service, no answer from it stops the import, whatever the switch says: only the Service knows the
+  switch, so the engine never guesses and never falls back to the old way.
 - A history brought in the old way has to be undone before the same backup comes in this way, and the other way round.
 - Until the import is done the backup lies in Files › Inbox, where the standard agent can read it. A source folder on the box
-  stays where it is. The Importer says so when the backup could not be taken out.
+  stays where it is. To bring in a part that was left out at first, undo the import: the backup is back in Files then. The Importer says so when the backup could not be taken out.
 - What an agent already wrote in a chat stays in that chat after the owner takes the access back.
