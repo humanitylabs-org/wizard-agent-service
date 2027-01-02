@@ -28,6 +28,11 @@ const APP_TOOLS_CACHE_MS = 60_000
 // How long a client may reuse a COMPLETE tools/list (SEP-2549 ttlMs, read by Hermes `lazy: true` from its schema
 // cache at chat start). apps.json changes still send list_changed; an incomplete list is sent with ttlMs 0.
 export const TOOLS_LIST_TTL_MS = 24 * 60 * 60 * 1000
+// wizard-os issue 2076: an app that answers tools/list with `_meta: {"wizard/per_agent": true}` lists by the calling
+// agent's own level, which the owner can change at any time. A list holding such an app is only good this long, so the
+// agent's next chat sees the change.
+export const PER_AGENT_META = 'wizard/per_agent'
+export const PER_AGENT_TTL_MS = APP_TOOLS_CACHE_MS
 // Issue 623: a session that was served a tools/list without a running app's tools is rechecked on this backoff
 // (then every last step) until the app answers, and is sent tools/list_changed when its tools (re)appear.
 export const TOOLS_RECHECK_MS = [10_000, 30_000, 60_000, 120_000, 300_000]
@@ -563,7 +568,7 @@ export function createAgentBridge({
   let mtime = null
   let apps = []
   let registryApps = [] // apps.json as the App Manager wrote it (bridgeApps keeps only the apps with tools)
-  const toolCache = new Map() // app id -> { tools, at }
+  const toolCache = new Map() // app id, plus the agent for an app we hold a key for -> { tools, at }
   const clients = new Map()
   const sessions = new Map() // session id -> { streams: Set<response> }
 
@@ -631,10 +636,11 @@ export function createAgentBridge({
   // When a later discovery finds tools for an app that session got without them (it was failing, slow or empty),
   // the session is sent tools/list_changed so the agent re-lists instead of silently missing the app.
   const toolSig = (tools) => tools.map((t) => t.name).sort().join('\n')
-  function toolsAppeared(appId, sig) {
+  function toolsAppeared(appId, sig, agentId = null) {
     if (!sig) return 0
     let sent = 0, told = 0
     for (const s of sessions.values()) {
+      if (agentId && s.agent !== agentId) continue // this list is another agent's
       if (!s.served?.has(appId) || s.served.get(appId) === sig || s.told?.get(appId) === sig) continue
       ;(s.told ||= new Map()).set(appId, sig)
       const n = writeChanged(s)
@@ -649,10 +655,14 @@ export function createAgentBridge({
   const servedStale = (s, appId, names) => Boolean(s?.served?.has(appId) && names?.length && s.served.get(appId) !== [...names].sort().join('\n'))
 
   let recheckTimer = null, recheckTries = 0
+  // [app, agent] pairs some session still lacks tools for; an app without a key answers once for every agent.
   const pendingApps = () => {
-    const out = new Set()
-    for (const s of sessions.values()) for (const [id, sig] of s.served || []) if (!sig || s.partial?.has(id)) out.add(id)
-    return apps.filter((app) => out.has(app.id) && app.status === 'running')
+    const out = new Map()
+    for (const s of sessions.values()) for (const [id, sig] of s.served || []) {
+      const app = !sig || s.partial?.has(id) ? apps.find((a) => a.id === id && a.status === 'running') : null
+      if (app) out.set(toolSlot(app, s.agent), [app, s.agent])
+    }
+    return [...out.values()]
   }
   function scheduleRecheck(fresh) {
     if (!recheckMs?.length) return
@@ -666,7 +676,7 @@ export function createAgentBridge({
       const due = pendingApps()
       if (!due.length) return
       // Ask the apps themselves: the gateway's own short cache may still hold the failed or empty answer.
-      await Promise.all(due.map((app) => discoverTools(app, { fresh: true }).catch(() => null)))
+      await Promise.all(due.map(([app, agentId]) => discoverTools(app, { fresh: true, agentId }).catch(() => null)))
       if (pendingApps().length) scheduleRecheck(false)
     }, delay)
     recheckTimer.unref?.()
@@ -693,33 +703,39 @@ export function createAgentBridge({
 
   // One app's tools plus whether that list can be trusted as complete: a stopped, failing, malformed, filtered or
   // paginated discovery is not (issue 435), so it must never be advertised to clients as cacheable.
-  async function discoverTools(app, { fresh = false } = {}) {
-    const cached = toolCache.get(app.id)
+  // An app we hold a key for is told which agent asks (the same headers as tools/call), so it can list only what that
+  // agent's own level allows (wizard-os issue 2076); its list is kept per agent. Any other app answers once for all.
+  async function discoverTools(app, { fresh = false, agentId = GATEWAY_MAIN_AGENT } = {}) {
+    const keyed = Boolean(gatewayGrants.key(app.id))
+    const slot = toolSlot(app, agentId)
+    const cached = toolCache.get(slot)
     if (app.status !== 'running') return { tools: cached?.tools ?? [], at: 0, complete: false }
     if (cached && !fresh && Date.now() - cached.at < APP_TOOLS_CACHE_MS) return cached
     try {
-      const result = await client(app).request('tools/list', {})
+      const result = await client(app).request('tools/list', {}, keyed ? agentHeaders(agentId) : {})
       if (!Array.isArray(result?.tools)) throw new Error('invalid tools/list response')
       const tools = result.tools.filter((t) => typeof t?.name === 'string' && /^[A-Za-z0-9_.-]{1,64}$/u.test(t.name))
       // This gateway does not follow downstream pages, so page one alone is not complete.
-      const entry = { tools, at: Date.now(), complete: tools.length === result.tools.length && result.nextCursor == null }
+      const entry = { tools, at: Date.now(), complete: tools.length === result.tools.length && result.nextCursor == null, perAgent: keyed && result._meta?.[PER_AGENT_META] === true }
       // A discovery begun before apps.json was replaced must not warm the new registry's cache.
       if (apps.includes(app)) {
-        toolCache.set(app.id, entry)
-        if (entry.complete) for (const s of sessions.values()) s.partial?.delete(app.id)
-        toolsAppeared(app.id, toolSig(tools))
+        toolCache.set(slot, entry)
+        if (entry.complete) for (const s of sessions.values()) if (!keyed || s.agent === agentId) s.partial?.delete(app.id)
+        toolsAppeared(app.id, toolSig(tools), keyed ? agentId : null)
       }
       return entry
     } catch (error) {
       log(`tools/list ${app.id} failed: ${clean(error?.message, 120)}`)
       const entry = { tools: cached?.tools ?? [], at: Date.now() - (APP_TOOLS_CACHE_MS - 10_000), complete: false } // retry in ~10 s
-      if (apps.includes(app)) toolCache.set(app.id, entry)
+      if (apps.includes(app)) toolCache.set(slot, entry)
       return entry
     }
   }
 
-  async function appTools(app) {
-    return (await discoverTools(app)).tools
+  const toolSlot = (app, agentId) => (gatewayGrants.key(app.id) ? `${app.id}\n${agentId}` : app.id)
+
+  async function appTools(app, agentId = GATEWAY_MAIN_AGENT) {
+    return (await discoverTools(app, { agentId })).tools
   }
 
   /** The apps one agent may use (#58). */
@@ -737,6 +753,19 @@ export function createAgentBridge({
   }
 
   /**
+   * Who is calling, for an app we hold a key for. `X-Wizard-Agent-Since` is when the owner made this agent (epoch
+   * seconds, 0 = not known, so before that was kept): an app with a level per agent can tell an agent that was there
+   * before its update from a new one (wizard-os issue 2076). The main agent is always there and sends none.
+   */
+  const agentHeaders = (agentId) => {
+    const headers = { 'X-Wizard-Agent': agentId, 'X-Wizard-Agent-Label': encodeURIComponent(agentLabel(agentId)) }
+    if (agentId === GATEWAY_MAIN_AGENT) return headers
+    let agent = null
+    try { agent = agents()?.read?.(agentId) } catch { agent = null }
+    return agent ? { ...headers, 'X-Wizard-Agent-Since': String(Math.max(0, Math.floor(Number(agent.created_at) || 0))) } : headers
+  }
+
+  /**
    * wizard-messenger issue 895: the AI provider the calling agent runs on ('claude', 'chatgpt', 'tinfoil', ...), so an app
    * can tell the people its owner talks to which kind of AI reads their chat. Like the agent headers it goes only with
    * the grant key. Nothing when it can't be told: the app then says plain "cloud agent".
@@ -747,9 +776,9 @@ export function createAgentBridge({
     return PROVIDER_SLUG.test(value) ? { 'X-Wizard-Agent-Provider': value } : {}
   }
 
-  async function collectNames(list = apps) {
+  async function collectNames(list = apps, agentId = GATEWAY_MAIN_AGENT) {
     const out = {}
-    await Promise.all(list.map(async (app) => { out[app.id] = (await appTools(app)).map((t) => t.name) }))
+    await Promise.all(list.map(async (app) => { out[app.id] = (await appTools(app, agentId)).map((t) => t.name) }))
     return out
   }
 
@@ -762,7 +791,7 @@ export function createAgentBridge({
 
   async function toolNames(agentId = GATEWAY_MAIN_AGENT) {
     refresh()
-    return collectNames(visible(agentId))
+    return collectNames(visible(agentId), agentId)
   }
 
   function metaTool() {
@@ -780,15 +809,17 @@ export function createAgentBridge({
     refresh()
     const generation = apps
     const mine = visible(agentId)
-    const lists = await Promise.all(mine.map(async (app) => [app, await discoverTools(app)]))
+    const lists = await Promise.all(mine.map(async (app) => [app, await discoverTools(app, { agentId })]))
     refresh()
     const current = visible(agentId)
     let complete = apps === generation && current.length === mine.length && current.every((app, i) => app === mine[i])
     const out = [metaTool(), ...(builtins?.list?.(agentId) || []), ...(builtins?.closed?.(agentId) ? [] : shared.list())]
     const served = new Map(), partial = new Set()
+    let perAgent = false
     for (const [app, entry] of lists) {
       if (!current.includes(app)) continue // never return a revoked or replaced app's tools
       if (!entry.complete) { complete = false; partial.add(app.id) }
+      if (entry.perAgent) perAgent = true
       served.set(app.id, toolSig(entry.tools))
       const tag = `[${app.name} · ${(app.jobs.length ? app.jobs : ['other']).map(jobWords).join(', ')}]`
       for (const t of entry.tools) {
@@ -797,7 +828,7 @@ export function createAgentBridge({
         out.push({ ...t, name, description: `${tag} ${clean(t.description, 1000)}`.trim(), inputSchema: t.inputSchema && typeof t.inputSchema === 'object' ? t.inputSchema : { type: 'object', properties: {} } })
       }
     }
-    return { tools: out, ttlMs: complete ? TOOLS_LIST_TTL_MS : 0, cacheScope: 'private', served, partial }
+    return { tools: out, ttlMs: complete ? (perAgent ? PER_AGENT_TTL_MS : TOOLS_LIST_TTL_MS) : 0, cacheScope: 'private', served, partial }
   }
 
   /** The tools/list reply for one MCP session; remembers what that session got (issue 623). */
@@ -910,7 +941,7 @@ export function createAgentBridge({
       c.timeoutMs = callTimeoutMs
       try {
         result = await c.request('tools/call', { name: tool, arguments: args && typeof args === 'object' ? args : {} },
-          { 'X-Wizard-Agent': agentId, 'X-Wizard-Agent-Label': encodeURIComponent(agentLabel(agentId)), ...(await agentProvider(agentId)) })
+          { ...agentHeaders(agentId), ...(await agentProvider(agentId)) })
         ok = !result?.isError
       } catch (error) {
         const reason = error?.rpc ? clean(error.message, 200) : error?.name === 'AbortError' ? 'it did not answer in time' : 'it is not reachable'
@@ -952,7 +983,7 @@ export function createAgentBridge({
     if (allowed && !allowed.has(app.id)) return { state: app.private ? 'missing' : 'denied' }
     if (app.status !== 'running') return { state: 'stopped' }
     if (!gatewayGrants.key(app.id)) return { state: 'no_key' }
-    const found = await discoverTools(app, { fresh: true })
+    const found = await discoverTools(app, { fresh: true, agentId })
     return found.complete ? { state: 'ok', name: app.name, tools: found.tools } : { state: 'unreachable' }
   }
 

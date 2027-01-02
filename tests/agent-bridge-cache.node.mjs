@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync, rmSync, renameSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync, renameSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
@@ -214,4 +214,56 @@ test('a built-in tool served only while its file is there: sessions hear of it c
   writeFileSync(second, '{}'); assert.ok(await waitFor(() => s.changed() === 3), 'every such file counts')
   rmSync(second); assert.ok(await waitFor(() => s.changed() === 4))
   writeFileSync(second, '{}'); assert.ok(await waitFor(() => s.changed() === 5), 'told when it comes back')
+})
+
+// wizard-os issue 2076: an app holding the gateway's key is asked per agent, and may answer by that agent's level.
+test('an app with a key is asked for each agent\'s own tool list, and only that agent hears of a change', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'bridge-per-agent-')), path = join(root, 'apps.json')
+  writeFileSync(path, JSON.stringify({ apps: [app('mail'), app('hello')] }))
+  mkdirSync(join(root, 'grants'))
+  writeFileSync(join(root, 'grants', 'agent-service.json'), JSON.stringify({ outgoing: { mail: 'ab'.repeat(32) } }), { mode: 0o600 })
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const asked = [], open = new Set(['hermes'])
+  const bridge = createAgentBridge({ appsJsonPath: path, osHome: root, token: 'synthetic-main', writeSkills: false, watchIntervalMs: 0,
+    agentForToken: token => ({ 'synthetic-old': 'old', 'synthetic-undated': 'undated' })[token] || '',
+    agents: () => ({ read: id => ({ old: { id, label: 'Old one', created_at: 1_700_000_000.5 }, undated: { id, label: 'Undated' } })[id] || null }),
+    fetchImpl: async (url, { headers, body }) => {
+      const message = JSON.parse(body), id = new URL(url).hostname.split('.')[0]
+      const agent = headers['X-Wizard-Agent']
+      if (message.method === 'tools/list') asked.push([id, agent, headers['X-Wizard-Agent-Since'], Boolean(headers['X-Wizard-Grant'])])
+      const result = message.method !== 'tools/list' ? {}
+        : id === 'hello' ? { tools: [tool] } : { tools: [{ ...tool, name: 'status' }, ...(open.has(agent) ? [{ ...tool, name: 'read' }] : [])], _meta: { 'wizard/per_agent': true } }
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }), { headers: { 'Content-Type': 'application/json' } })
+    } })
+  t.after(() => { bridge.close(); rmSync(root, { recursive: true, force: true }) })
+  const post = async (token, message, sid) => {
+    const raw = Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, ...message }))
+    let text, headers
+    await bridge.handle({ method: 'POST', headers: { authorization: ['Bearer', token].join(' '), ...(sid ? { 'mcp-session-id': sid } : {}) }, async *[Symbol.asyncIterator]() { yield raw } },
+      { writeHead(_code, h = {}) { headers = h }, end(value) { text = value } })
+    return { headers, result: JSON.parse(text).result }
+  }
+  const names = value => value.tools.map(x => x.name).filter(n => /^(mail|hello)__/u.test(n)).sort()
+  const main = (await post('synthetic-main', { method: 'tools/list' })).result
+  const old = (await post('synthetic-old', { method: 'tools/list' })).result
+  const undated = (await post('synthetic-undated', { method: 'tools/list' })).result
+  assert.deepEqual(names(main), ['hello__echo', 'mail__read', 'mail__status'])
+  assert.deepEqual([names(old), names(undated)], [['hello__echo', 'mail__status'], ['hello__echo', 'mail__status']])
+  assert.deepEqual(asked.filter(x => x[0] === 'mail'), [['mail', 'hermes', undefined, true], ['mail', 'old', '1700000000', true], ['mail', 'undated', '0', true]])
+  assert.deepEqual(asked.filter(x => x[0] === 'hello'), [['hello', undefined, undefined, false]], 'an app without a key is asked once, for everyone')
+  assert.equal(old.ttlMs, 60_000, 'a list by level is asked for again at the next chat')
+  // The owner lets `old` read: only its own session is told.
+  const attach = async token => {
+    const sid = (await post(token, { method: 'initialize', params: {} })).headers['Mcp-Session-Id'], frames = []
+    await bridge.handle({ method: 'GET', headers: { authorization: ['Bearer', token].join(' '), 'mcp-session-id': sid }, on(event, fn) { if (event === 'close') t.after(fn) } }, { writeHead() {}, write(f) { frames.push(f) }, end() {} })
+    await post(token, { method: 'tools/list' }, sid)
+    return { sid, told: () => frames.filter(f => f.includes('list_changed')).length }
+  }
+  const a = await attach('synthetic-old'), b = await attach('synthetic-undated')
+  open.add('old'); now += 60_001
+  await post('synthetic-old', { method: 'tools/call', params: { name: 'wizard_apps', arguments: {} } }, a.sid)
+  await post('synthetic-undated', { method: 'tools/call', params: { name: 'wizard_apps', arguments: {} } }, b.sid)
+  assert.deepEqual([a.told(), b.told()], [1, 0])
+  assert.deepEqual(names((await post('synthetic-old', { method: 'tools/list' }, a.sid)).result), ['hello__echo', 'mail__read', 'mail__status'])
 })
