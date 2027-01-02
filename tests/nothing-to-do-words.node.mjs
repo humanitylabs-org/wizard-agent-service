@@ -40,7 +40,9 @@ The fix is waiting for the nightly run
 Keyboard prep starts after version 2 ships
 Prep starts once version 2 is out
 The import resumes when the server is back
-Waiting for the phone release, then testing continues`.split('\n')
+Waiting for the phone release, then testing continues
+Nothing to do yet; I'll update your phone tonight
+Nothing needed from you. Glenn will send it tomorrow`.split('\n')
 
 const STEPS = `Phone update for everyone is ready. Reply ship to send it
 Two desk layouts to choose from. Pick A or B
@@ -91,7 +93,14 @@ Your box is out of space. Nothing to do automatically, free some space
 No reply needed if A is fine, otherwise reply B
 Let me know which one. Nothing else needed
 Waiting for the bank to send a code, enter it in Money
-Waiting for the release. Plug in the phone`.split('\n')
+Waiting for the release. Plug in the phone
+Nothing to do on the server; the next step is to restart your phone
+Nothing to do on the server; what remains is to restart the phone
+Nothing to do here. A restart of the phone is needed
+Nothing to do on the server. Afterwards restart your phone
+Nothing needed on the server; the contract must be signed
+Nothing to do yet; only the signature is missing
+Waiting for the build. The phone needs a restart`.split('\n')
 
 for (const ask of NOTHING) test(`an update: ${ask}`, () => assert.equal(nothingToDo(ask), true))
 for (const ask of STEPS) test(`still a step: ${ask}`, () => assert.equal(nothingToDo(ask), false))

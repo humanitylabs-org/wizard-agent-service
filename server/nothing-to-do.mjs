@@ -32,6 +32,7 @@ const OWNER_GIVES = /\b(?:you|your|yours|owner|owner's|user|user's|approv\w*|per
 // ... unless the sentence says whose it is ("Waiting for Glenn's answer", "Waiting on Miguel to approve").
 const SOMEONE_ELSES = /\b([Ww]ait(?:ing|s) (?:on|for)) (?!You|Your)\p{Lu}[\p{L}-]+(?:'s (?:approval|decision|choice|go-ahead|okay|ok|reply|answer|confirmation|signature)| to (?!be )\w+)/gu
 
+const STEP = '(?:reply|answer|respond|say|tell|let|pick|choose|decide|approve|accept|confirm|sign|log|install|update|scan|tap|click|press|open|enter|send|pay|review|read|test|try|check|connect|reconnect|restart|reboot|plug|unplug|allow|grant|give|add|set|call|email|message|upload|share|download|buy|book|select|switch|turn|type|paste|unlock|renew|verify|provide|submit|merge|fill|free|clear|complete|invite|ask|write|go|use|visit|look|watch|listen|delete|remove|cancel|run|start|stop|schedule|move|rate|vote|order|return|charge|top|transfer|register|create|make|finish|authori[sz]e|enable|disable|link|pair|join|leave|record|take|put|get|bring|print|post|swap|replace|change|reset|retry|dismiss|claim|reserve|upgrade|subscribe)'
 // The rest of the text still asks for something.
 const WANTS = new RegExp([
   '\\?',
@@ -43,10 +44,13 @@ const WANTS = new RegExp([
   '\\b(?:waiting|waits) (?:on|for) (?:you|your)\\b',
   '\\b(?:except|other than|apart from|besides|beyond|aside from)\\b',
   '\\b(?:for|awaiting|needs?) (?:approval|review|a decision|sign-?off|confirmation)\\b',
+  // A need or a step named inside a sentence: "the next step is to restart your phone", "a restart is needed".
+  '\\b(?:needed|required|must|should|has to|have to|needs (?:a|an|to)|missing|next step|last step|(?:step|thing) (?:left|remains|remaining))\\b',
+  `\\b(?:is|are|was|remains|left|have|time|try|remember|want) to ${STEP}\\b`,
+  `(?<!\\b(?:will|'ll|can't|not) )\\b${STEP} (?:your|it|them)\\b`,
   '\\b(?:expired|declined|locked out|signed out|logged out|access denied)\\b',
   '(?:^|\\W)(?:[a-z]|\\d)\\)? or (?:[a-z]|\\d)(?=$|\\W)',
 ].join('|'), 'iu')
-const STEP = '(?:reply|answer|respond|say|tell|let|pick|choose|decide|approve|accept|confirm|sign|log|install|update|scan|tap|click|press|open|enter|send|pay|review|read|test|try|check|connect|reconnect|restart|reboot|plug|unplug|allow|grant|give|add|set|call|email|message|upload|share|download|buy|book|select|switch|turn|type|paste|unlock|renew|verify|provide|submit|merge|fill|free|clear|complete|invite|ask|write|go|use|visit|look|watch|listen|delete|remove|cancel|run|start|stop|schedule|move|rate|vote|order|return|charge|top|transfer|register|create|make|finish|authori[sz]e|enable|disable|link|pair|join|leave|record|take|put|get|bring|print|post|swap|replace|change|reset|retry|dismiss|claim|reserve|upgrade|subscribe)'
 // Many of those words are nouns too: "Update goes out tonight" is news, "Update the app" is a step.
 const NEWS = "(?! (?:is|are|was|were|will|has|have|had|goes|starts?|begins?|runs?|ships?|lands?|continues?|follows?|comes?|arrives?|finishes|resumes?|happens?|stays?|still|in progress|after|once|when)\\b|'s\\b)"
 const LEAD = '(?:(?:please|just|only|simply|then|now|next|so|and|but|or|first|instead|otherwise|to|when ready) )*'
