@@ -7,6 +7,8 @@
 // the box catches up, never one per merge. A box whose timer never ran (no status file) carries no field.
 // A deploy that only waits for the heavy queue (issue 644) is `heavy-busy`: shown in health, sent to nobody. Only a
 // wait longer than any heavy job may run is `heavy-stuck`, and that notice names the job holding the queue.
+// Each notice carries the key `follow-main:<cause>`; once the box is current again the Service takes those notices back,
+// so they leave the owner's inbox by themselves (notifications issue 73, its switch alerts-self-check).
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
@@ -64,6 +66,9 @@ export function ownerCause(status) {
   return (status.failures ?? 0) >= FOLLOW_MAIN_OWNER_FAILURES ? status.cause : ''
 }
 
+/** The condition a behind notice is about, as the notifications app keeps it. */
+export const followMainKey = cause => `follow-main:${cause}`
+
 /** Plain words for the owner: how far behind, since when, why, and the one step he can take. */
 export function behindMessage(status) {
   if (status.state === 'stale') {
@@ -88,20 +93,25 @@ export function createFollowMain({ statusPath, notifier = null, now = Date.now, 
   const sentPath = statusPath ? join(dirname(statusPath), 'follow-main-notified.json') : ''
   // The causes the owner already heard about in this behind episode (cleared once the box is current again).
   let sent = null
+  // The causes of an ended episode whose notice is still to be taken back (the notifications app was not reachable).
+  let over = new Set()
   const sentKeys = () => {
     if (sent !== null) return sent
+    const names = list => new Set((Array.isArray(list) ? list : []).map(String))
     try {
       const data = JSON.parse(readFileSync(sentPath, 'utf8'))
-      sent = new Set((Array.isArray(data.keys) ? data.keys : []).map(String))
+      sent = names(data.keys)
+      over = names(data.over)
     } catch { sent = new Set() }
     return sent
   }
-  const remember = keys => {
+  const remember = (keys, ended = over) => {
     sent = keys
+    over = ended
     try {
       mkdirSync(dirname(sentPath), { recursive: true })
       const tmp = `${sentPath}.${process.pid}.tmp`
-      writeFileSync(tmp, JSON.stringify({ keys: [...keys], at: new Date(now()).toISOString() }) + '\n')
+      writeFileSync(tmp, JSON.stringify({ keys: [...keys], ...(over.size ? { over: [...over] } : {}), at: new Date(now()).toISOString() }) + '\n')
       renameSync(tmp, sentPath)
     } catch { /* kept in memory; at worst one repeat after a restart */ }
   }
@@ -116,6 +126,20 @@ export function createFollowMain({ statusPath, notifier = null, now = Date.now, 
     }
     return found
   }
+  /** Take back the notices of an ended episode; what fails stays in `over` for the next tick. */
+  async function retract(s) {
+    if (!over.size || !notifier?.resolve || !notifier.available?.('main')) return
+    const note = `This Wizard caught up with main${s.main ? ` (${s.main.slice(0, 7)})` : ''}.`
+    for (const cause of [...over]) {
+      try {
+        await notifier.resolve({ agent: 'main', key: followMainKey(cause), note })
+        remember(sentKeys(), new Set([...over].filter(c => c !== cause)))
+      } catch {
+        log('[follow-main] behind notice not taken back yet: notifications unavailable')
+        return
+      }
+    }
+  }
   return {
     /** null on a box that does not follow main; otherwise { state, live, main, behind_by, behind_since, reason }. */
     health() {
@@ -127,7 +151,9 @@ export function createFollowMain({ statusPath, notifier = null, now = Date.now, 
       const s = status()
       if (!s) return null
       if (s.state === 'current') {
-        if (sentKeys().size) remember(new Set()) // caught up: the next episode of the same cause is news again
+        // Caught up: the next episode of the same cause is news again, and this one's notices are no longer true.
+        if (sentKeys().size) remember(new Set(), new Set([...over, ...sentKeys()]))
+        await retract(s)
         return null
       }
       const behindAt = Date.parse(s.behind_since ?? '')
@@ -136,8 +162,9 @@ export function createFollowMain({ statusPath, notifier = null, now = Date.now, 
       if (!late || !key) return null
       if (sentKeys().has(key) || !notifier?.available?.('main')) return null
       try {
-        await notifier.send({ agent: 'main', title: 'Wizard is behind', message: behindMessage(s) })
-        remember(new Set([...sentKeys(), key]))
+        await notifier.send({ agent: 'main', title: 'Wizard is behind', message: behindMessage(s), resolveKey: followMainKey(key) })
+        // Behind again with the same key before the old notice was taken back: that would now take back this one too.
+        remember(new Set([...sentKeys(), key]), new Set([...over].filter(c => c !== key)))
         log('[follow-main] owner told the box is behind main')
         return key
       } catch {
