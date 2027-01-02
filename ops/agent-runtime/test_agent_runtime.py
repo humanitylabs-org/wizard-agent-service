@@ -64,6 +64,7 @@ class ClaudeLoginMountTest(unittest.TestCase):
         self.assertEqual((source["target"], source["read_only"], copy), ("/claude-app", True, "claude-login-1001:/run/login"))
         self.assertEqual(doc["volumes"][source["source"]], {"external": True, "name": "wizard-ai-accounts-claude"})
         self.assertEqual((seeder["network_mode"], seeder["cap_drop"], seeder["image"]), ("none", ["ALL"], "img"))
+        self.assertEqual((seeder["stop_grace_period"], seeder["tmpfs"]), ("1s", ["/opt/data"]))   # a quick stop, no volume left behind
 
     def test_no_claude_app_no_login(self):
         self.assertNotIn("volumes", self.doc("standard", "anthropic", None))

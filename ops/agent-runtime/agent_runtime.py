@@ -452,7 +452,9 @@ def add_claude_login(doc: dict, main: str, image: str, found: dict, uid: int, gi
         waits[name] = {"condition": "service_started"}
     else:
         waits.append(name)
-    doc["services"][name] = {**service, "stop_grace_period": "1s"}   # it has nothing to finish: never hold up a stop
+    # It has nothing to finish, so it never holds up a stop. The image declares /opt/data a volume: without a tmpfs there
+    # every stop and start of the app would leave another unused volume on the box.
+    doc["services"][name] = {**service, "stop_grace_period": "1s", "tmpfs": ["/opt/data"]}
     doc.setdefault("volumes", {}).update(volumes)
     doc[CLAUDE_MARK] = {"service": main, "environment": [CLAUDE_ENV], "volumes": [mount], "seeder": name,
                         "logins": sorted(volumes)}
